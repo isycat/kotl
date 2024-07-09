@@ -1,0 +1,65 @@
+= Generating AST Diagrams
+
+It is possible to generate https://mermaid.js.org/[mermaid] code from Kotlite codes to render an AST diagram.
+
+Below is an example.
+
+[source, kotlin]
+----
+val mermaidCode = kotliteAstNodeMermaidDiagram("""
+    val cache = mutableMapOf<Int, Long>()
+    fun fib(i: Int): Long {
+        if (i < 0) throw Exception("Invalid i: ${'$'}i")
+        if (i <= 1) return i.toLong()
+        if (i in cache) {
+            return cache[i]!!
+        }
+        return (fib(i - 2) + fib(i - 1)).also {
+            cache[i] = it
+        }
+    }
+    val a = fib(19) // 4181L
+""".trimIndent())
+println(mermaidCode, MermaidFlowchartDirection.LeftToRight)
+----
+
+For the above code snippet, after passing to mermaid, the generated diagram looks like this.
+
+[mermaid, width=3000]
+----
+flowchart LR
+1398066479["Script"]-->1343396494["Property Node `cache`"]
+1343396494["Property Node `cache`"]-- initial value -->2132125384["Function Call"]-- function -->-1041544215["Variable Reference Node `mutableMapOf`"]
+2132125384["Function Call"]-- "type argument [0]" -->864832062["Type Int"]
+2132125384["Function Call"]-- "type argument [1]" -->993966510["Type Long"]
+1398066479["Script"]-->1372587862["Function Node `fib` modifiers=[]"]-- type -->1863034431["Type Long"]
+1372587862["Function Node `fib` modifiers=[]"]--body-->-1790171878["Block Node"]-->533753999["If Node"]-- condition -->-1325171201["Binary Op <"]-->1021116937["Variable Reference Node `i`"]
+-1325171201["Binary Op <"]-->-1227450520["Integer 0"]
+533753999["If Node"]-- true -->192028609["Block Node"]-->-833158011["Throw"]-->657053332["Function Call"]-- function -->1318661944["Variable Reference Node `Exception`"]
+657053332["Function Call"]-- "argument[0]" -->-230446862["Function Argument Node #0 `null`"]-->-1857382320["String Node"]
+-1857382320["String Node"]-->-666761325["String Node `Invalid i: `"]
+-1857382320["String Node"]-->296798982["String Field Identifier Node `i`"]
+-1790171878["Block Node"]-->-533143166["If Node"]-- condition -->1978032620["Binary Op <="]-->1226913301["Variable Reference Node `i`"]
+1978032620["Binary Op <="]-->-779941687["Integer 1"]
+-533143166["If Node"]-- true -->747057751["Block Node"]-->303597778["Return Node ``"]-->-539759904["Function Call"]-- function -->-1218896702["Navigation Node"]-- subject -->-1983436237["Variable Reference Node `i`"]
+-1218896702["Navigation Node"]-- access -->-427547335["Class Member Reference Node `toLong`"]
+-1790171878["Block Node"]-->-2093563025["If Node"]-- condition -->-1229183801["Infix Function Call in"]-->-1229676995["Variable Reference Node `i`"]
+-1229183801["Infix Function Call in"]-->550280282["Variable Reference Node `cache`"]
+-2093563025["If Node"]-- true -->970177818["Block Node"]-->672781067["Return Node ``"]-->-168374112["Unary Op !!"]-->418328113["Index Op Node"]-- subject -->1659520956["Variable Reference Node `cache`"]
+418328113["Index Op Node"]-- "argument[0]" -->-871659737["Variable Reference Node `i`"]
+-1790171878["Block Node"]-->1802800373["Return Node ``"]-->488420725["Function Call"]-- function -->1354003526["Navigation Node"]-- subject -->1226127308["Binary Op +"]-->-329987349["Function Call"]-- function -->926126112["Variable Reference Node `fib`"]
+-329987349["Function Call"]-- "argument[0]" -->1039123555["Function Argument Node #0 `null`"]-->-37179867["Binary Op -"]-->908161212["Variable Reference Node `i`"]
+-37179867["Binary Op -"]-->1772351285["Integer 2"]
+1226127308["Binary Op +"]-->2055201827["Function Call"]-- function -->-1123987982["Variable Reference Node `fib`"]
+2055201827["Function Call"]-- "argument[0]" -->618801608["Function Argument Node #0 `null`"]-->-1525615015["Binary Op -"]-->2026775091["Variable Reference Node `i`"]
+-1525615015["Binary Op -"]-->-476558959["Integer 1"]
+1354003526["Navigation Node"]-- access -->-895029272["Class Member Reference Node `also`"]
+488420725["Function Call"]-- "argument[0]" -->553512247["Function Argument Node #0 `null`"]-->-298471642["Lambda Node"]-->-40052033["Block Node"]-->-751516554["Assignment Node `=`"]-- subject -->-1326970903["Index Op Node"]-- subject -->772097879["Variable Reference Node `cache`"]
+-1326970903["Index Op Node"]-- "argument[0]" -->-593383682["Variable Reference Node `i`"]
+-751516554["Assignment Node `=`"]-- value -->-1901070750["Variable Reference Node `it`"]
+1398066479["Script"]-->719195493["Property Node `a`"]
+719195493["Property Node `a`"]-- initial value -->1855139351["Function Call"]-- function -->1416669203["Variable Reference Node `fib`"]
+1855139351["Function Call"]-- "argument[0]" -->1901727200["Function Argument Node #0 `null`"]-->-543414180["Integer 19"]
+
+
+----

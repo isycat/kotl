@@ -1,0 +1,433 @@
+= Language
+
+Kotlite parser implementation mostly conforms to https://kotlinlang.org/spec/syntax-and-grammar.html[the official Kotlin 1.9 documentation]. Thus, the supported syntax and precedence resolutions are supposed to be equivalent to Kotlin 1.9.
+
+== Differences from https://kotlinlang.org/docs/home.html[Kotlin]
+
+[cols="65a,30a,5"]
+|===
+|Kotlin 1.9|Kotlite Script|Kotlite API
+
+3+|*Basic Data Types*
+|Byte|✓|
+|Short|✕|
+|Int|✓|
+|Long|✓|
+|Float|✕|
+|Double|✓|
+|Unsigned Numbers|✕|
+|Boolean|✓|
+|Char|✓|
+|String|✓|
+|Array|Not supported except ByteArray. List is a replacement.|
+|Pair|✓|
+|Triple|✕|
+|Throwable|✓|
+|Unit|✓|
+3+|*Literal Constants*
+|Decimals|✓|
+|Long - `L`|✓|
+|Hex - `0x`|✕|
+|Binary - `0b`|✕|
+|`e` notation (e.g. `1.2e10`)|✕|
+|`_` in numbers|✕|
+|Character escapes (\t, \b, \n, \r, \', \", \\, \$)|✓|
+|Unicode literal (e.g. \u0000)|✓|
+|UTF-16 surrogate pair characters in String literals|✓|
+|Multiline Strings (""")|✓|
+|String Templates ($)|✓|
+|Nested String Templates (e.g. `"is ${if (isEnabled) "at ${location.describe()}" else "N/A"}"}"`)|✓|
+3+|*Syntax*
+|Using spaces and symbols in identifiers (e.g. variable/function names)|✕|
+|Single-line comment (//)|✓|
+|Block comments (/* ... */)|✓|
+|Nested block comments|✕|
+|Extra new line characters within an expression|✓|
+3+|*Operators*
+|Bitwise Operations (shl, shr, ushr, and, or, xor, inv)|✕|
+|Boolean Logic (&&, \|\|, !)|✓|
+|Arithmetics (+, -, *, /, %)|✓|
+|Comparisons (<, >, <=, >=)|✓|
+|Equality (==, !=)|✓|
+|Reference Equality (===, !==)|✕|
+
+|Type Checks (is, !is)
+|
+.✓ (with difference)
+[%collapsible]
+====
+Besides the root type, Kotlite checks whether all the type arguments are assignable to the subject's one as well.
+
+Kotlin does not check.
+====
+|
+
+|Type Casts (as, as?)
+|.✓|
+
+|In operators (in, !in)|✓|
+|To operator (`to`)|✓|
+|Spread operator (*)|✕|
+3+|*Control Flow*
+|If expressions|✓|
+
+|When expressions with optional `val` and condition variances
+|.✓ (with difference)
+[%collapsible]
+====
+Kotlite always requires an `else` block.
+
+Kotlin does not require when it is not necessary.
+====
+|
+
+|For loops|✓|
+|While loops|✓|
+|Do-while loops|✓|
+|Break and Continue|✓|
+|Normal Returns|✓|
+|Labelling loops|✕|
+|Automatic Labels for loops|✕|
+|Automatic Labels for lambdas|✕|
+|Manually labelling lambdas|✓|
+|Break and Continue Labels|✕|
+|Return to Labels|✓|
+|Return to functions outside enclosing inline functions|✕|
+|Throw exceptions|✓|
+|Try expressions|✓|
+|Try-catch-finally|✓|
+|Catch exceptions which are thrown outside interpreter scope|✓|
+3+|*Properties*
+|val/var with optional initial values|✓|
+|Shadow variables|✓|
+|Custom getters and setters|✕|✓
+|Backing fields for custom getters and setters|✕|
+|`const`, `lateinit` modifiers|✕|
+|Delegation (`by` keyword)|✕|
+|Destructuring declarations|✕|
+3+|*Functions, Infix and Operator Functions*
+|Normal functions|✓|
+|Local functions|✓|
+|Value parameters with default expression|✓|
+|Named arguments|✓|
+|Single-expression functions (e.g. `fun f() = 10`)|✓|
+
+|Variable number of arguments (`vararg` modifier)
+|.✓ (with difference)
+[%collapsible]
+====
+In Kotlin, `vararg` argument is provided as a type of `Array<T>`.
+
+In Kotlite, it is provided as `List<T>`.
+====
+|
+
+|Overloading functions|✓|
+|Infix functions|✓|
+|Infix calls|✓|
+|Tail recursive functions (`tailrec fun`)|✕|
+|Inline functions|✕|
+|Overloading unary operators (+, -, !, ++, --)|✕|
+|Overloading arithmetic binary operators (+, -, *, /, %)|✓|
+|Overloading range operators (.., ..<)|✓|
+|Overloading "in" operators (in, !in)|✓|
+|Overloading indexed access operators ([], []=)|✓|
+|Overloading invoke operators (`()`)|✕|
+|Overloading augmented assignments (+=, -=, *=, /=, %=)|✓|
+|Overloading equality operators (==, !=)|✓|
+|Overloading comparison operators (>, <, >=, <=)|✓|
+|Suspending functions|✕|
+|*Packages and Imports*
+2+|✕
+3+|*Class Foundations*
+|Primary constructor with optional val/var declarations|✓|
+|Secondary constructors|✕|
+|(Multiple) `init` blocks|✓|
+|Member properties|✓|
+|Member properties with custom getters and setters|✓|
+|Backing fields of member properties with custom getters and setters|✕|
+|Member functions|✓|
+|Overloading member functions|✓|
+|Visibility modifiers (public/private/protected/internal)|✕|
+|Reference to other classes that are declared after this class|✕|
+|Store companion object references into a field|✕|
+3+|*Class Inheritance*
+|Passing values and type arguments to super class constructors|✓|
+|Inheriting members from super classes and interfaces|✓|
+|`open` modifier|✓|
+|`final` modifier|✕|
+
+|Overriding functions
+|.✓ (with difference)
+[%collapsible]
+====
+In Kotlin, default values and names of parameters of `open` functions cannot be overridden.
+
+In Kotlite, it is possible.
+
+In the future, Kotlite may follow Kotlin.
+====
+|
+
+|Overriding properties|✓|
+|Implicit `this`|✓|
+|`super` keyword|✓|
+|Calling super functions|✓|
+|Calling super properties|✓|
+|Abstract functions|✓|
+|Abstract properties|✕|
+|Delegations|✕|
+|Overriding functions from the "Any" class|✓|
+|`this` expression with diamond|✕|
+|`super` expression with diamond|✕|
+3+|*Class Variations*
+|Nested classes|✕|
+|Inner classes|✕|
+|Abstract classes|✓|
+|Sealed classes|✕|
+
+|Enum classes
+|.Partial
+[%collapsible]
+====
+In Kotlite, only optional primary constructor with property declarations is supported. Other form of member declarations is not supported.
+
+For example, the following is supported:
+
+[source, kotlin]
+----
+enum class MyEnum(val value: Int, val label: String) {
+    A(3, "aaa"), B(5, "bb")
+}
+
+enum class Enum2 {
+    A, B, C
+}
+----
+
+====
+|
+
+|Data classes|✕|
+|Value classes|✕|
+|Object classes|✕|
+|Companion objects|Only available for extension functions and properties|
+|Annotation classes|✕|
+|Anonymous classes|✕|
+3+|*Interfaces*
+|Abstract functions|✓|
+|Functions with body|✕|
+|Abstract properties|✕|
+|(Multiple) interfaces inheritance|✓|
+|Functional interfaces (`fun interface`)|✕|
+|Sealed interfaces|✕|
+3+|*Extensions*
+|Extension functions|✓|
+|Extension operator functions|✓|
+|Extension properties|✕|✓
+|Nullable receiver extensions|✓|
+|Companion object extensions|✓|
+|Generic type parameter as the receiver of extension functions (e.g. `fun <T: Any> T.f()`)|✓|
+|Extension functions as class members|✓|
+|Resolving calls to extension functions of super classes/interfaces|✓|
+3+|*Generics*
+|Type parameters in classes|✓|
+|Type parameters in interfaces|✓|
+|Type parameters in non-class functions|✓|
+|Type parameters in (generic) class member functions|✓|
+|Type parameters in extension functions|✓|
+|Nested generic types|✓|
+|Use type parameter as receiver of extension functions|✕|
+|`in`, `out` type projections|✕|
+|Star projection (`<*>`)|✓|
+|Upper bounds of type parameters (e.g. `T : Base`)|✓|
+|Recursive upper bounds of type parameters (e.g. `T : Comparable<T>`)|✓|
+|Definitely non-nullable types (e.g. `T & Any`)|✕|
+|`where` generic constraints|✕|
+
+|Type erasure
+|.Different
+[%collapsible]
+====
+In Kotlin, type argument is not preserved.
+
+In Kotlite, it is behaved as if type argument is erased, but it is preserved in runtime.
+====
+|
+
+|Unchecked casts|✓|
+|Underscore as type arguments|✕|
+|Reified type parameters|No as there is no type erasure|
+|*Type Alias*
+2+|✕
+3+|*Null Safety*
+|Nullable types (e.g. `String?`)|✓|
+|Non-nullable types (e.g. `String`)|✓|
+|Safe call operator (`?.`)|✓|
+|Elvis operator (`?:`)|✓|
+|NPE operator (`!!`)|✓|
+|Safe casts (`as?`)|✓|
+3+|*Lambdas and Higher-order Functions*
+|Lambda expressions|✓|
+|Anonymous functions|✕|
+|Returning and storing lambda literals|✓|
+|Passing trailing lambdas to functions|✓|
+|Implicit single parameter `it`|✓|
+|Underscore as unused variable names|✓|
+|Destructuring value arguments in lambdas|✕|
+|Accessing variables and functions declared in the enclosing closures|✓|
+|Nested lambdas|✓|
+|Labelling lambdas|✓|
+|Function types with receiver in function value parameters (e.g. `fun f(g: Int.() -> Unit)`)|✓|
+|Function literials with receiver (e.g. `val f: Int.() -> Unit`)|✕|
+|Function reference (`::`)|✕|
+3+|*Checking Before Execution*
+|Type checking|✓|
+|Checking of non-exist variables, functions or classes|✓|
+|Checking of illegal writes to read-only properties|✓|
+|Checking of ambiguous function calls|✓|
+|Checking of type arguments not conforming to upper bound conditions|✓|
+|Detect incompatible types on `is` and `as` operators|✕|
+3+|*Type Inference*
+|Types of property declarations (val/var)|✓|
+|Return types of if and when expressions|✓|
+|Return types of single-expression functions|✓|
+|Infer lambda vaule parameter types|✓|
+|Infer lambda return types|✓|
+|Type arguments of generic function calls|✓|
+|Type arguments of generic class constructors|✓|
+|Receiver of generic extension functions|✓|
+|Infer nested types recursively|✓|
+|Cyclic type inference error detection|✓|
+|Identify a nullable type is non-nullable after asserting it is non-null|✕|
+|Identify a super type is a subtype after asserting it is a subtype|✕|
+|Unwrap types of unnecessary safe call operator (`?.`)|✕|
+|*Annotations*
+2+|✕
+|*Reflection*
+2+|✕
+|*Coroutines*
+2+|✕
+|*Asynchronous Programming*
+2+|✕
+|*Interoperability with Java and other languages*
+2+|✕
+|===
+
+== Runtime Behaviour Differences
+
+[cols="50a,25a,25a"]
+|===
+|Code|Kotlin 1.9|Kotlite
+
+|.Generics with `as?` operator
+[source, kotlin]
+----
+open class A<T> {
+    fun <X> cast(value: X): T? = value as? T
+}
+class B : A<String>()
+class C : A<Int>()
+val x = B()
+val y = C()
+val a = x.cast("abc")
+val b = x.cast(123)
+val c = y.cast("abc")
+val d = y.cast(123)
+val e = y.cast(null)
+println("$a $b $c $d $e")
+----
+
+|Throws exception:
+[source]
+----
+java.lang.ClassCastException: java.lang.Integer cannot be cast to java.lang.String
+----
+
+|Output:
+[source]
+----
+abc null null 123 null
+----
+
+|.Generics with `as?` operator
+[source, kotlin]
+----
+open class A<T> {
+    fun <X> cast(value: X): X? = value as? T as? X
+}
+class B : A<String>()
+class C : A<Int>()
+val x = B()
+val y = C()
+val a = x.cast("abc")
+val b = x.cast(123)
+val c = y.cast("abc")
+val d = y.cast(123)
+val e = y.cast(null)
+println("$a $b $c $d $e")
+----
+
+|Output:
+[source]
+----
+abc 123 abc 123 null
+----
+
+|Output:
+[source]
+----
+abc null null 123 null
+----
+
+|.Property resolutions in local classes
+[source, kotlin]
+----
+fun main() {
+    var a: Int = -10
+    class MyCls {
+        var a: Int = 1
+        var b: Int
+            get() = a
+            set(value) {
+                a = value
+            }
+    }
+    val o: MyCls = MyCls()
+    val x: Int = o.a
+    o.b = 20
+    val y: Int = o.a
+    o.b = 6
+    val z: Int = o.a
+    println("a = $a; z = $z")
+}
+
+main()
+----
+
+|Output:
+[source]
+----
+a = 6; z = 1
+----
+
+|Output:
+[source]
+----
+a = -10; z = 6
+----
+
+|===
+
+== Intended Differences
+
+In Kotlin, member functions always have a higher priority than extension functions.
+
+Currently, since the only way to provide custom class functions in Kotlite is to provide extension functions, extension functions with below signatures are treated as special functions and have a higher priority than member functions. Return types are not in consideration in the process of identifying special functions.
+
+[source, kotlin]
+----
+fun equals(Any?)
+fun hashCode()
+fun toString()
+----
