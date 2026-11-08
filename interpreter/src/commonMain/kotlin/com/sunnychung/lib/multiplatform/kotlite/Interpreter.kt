@@ -142,6 +142,13 @@ open class Interpreter(val rootNode: ASTNode, val executionEnvironment: Executio
 
     private var steps = 0L
 
+    /**
+     * Where the source writes the call to a function or extension property the embedding application provides, while
+     * that call runs: its code reads it on entry, to say where a failure it reports comes from.
+     */
+    var hostCallPosition: SourcePosition = SourcePosition.NONE
+        private set
+
     fun ASTNode.eval(): Any {
         if (++steps > executionEnvironment.limits.steps) {
             throw ExecutionLimitException("the script ran for more than ${executionEnvironment.limits.steps} steps", position)
@@ -876,6 +883,7 @@ open class Interpreter(val rootNode: ASTNode, val executionEnvironment: Executio
 
             // execute function
             val returnValue = try {
+                hostCallPosition = callPosition
                 val result = functionNode.execute(this, subject, arguments.toList() as List<RuntimeValue>, typeArgumentsInDataType.toMap())
                 if (returnType is UnitType) {
                     UnitValue
@@ -1403,6 +1411,7 @@ open class Interpreter(val rootNode: ASTNode, val executionEnvironment: Executio
             val typeArgumentsMap = extensionProperty.typeArgumentsMap(obj.type())
 
             extensionProperty.getter?.let { getter ->
+                hostCallPosition = position
                 return getter(this@Interpreter, obj, typeArgumentsMap)
             }
         }

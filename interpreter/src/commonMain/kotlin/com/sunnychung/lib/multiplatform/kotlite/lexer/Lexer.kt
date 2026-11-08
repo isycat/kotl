@@ -1,5 +1,6 @@
 package com.sunnychung.lib.multiplatform.kotlite.lexer
 
+import com.sunnychung.lib.multiplatform.kotlite.error.ParseException
 import com.sunnychung.lib.multiplatform.kotlite.extension.compareString
 import com.sunnychung.lib.multiplatform.kotlite.extension.removeAfterIndex
 import com.sunnychung.lib.multiplatform.kotlite.log
@@ -152,18 +153,18 @@ open class Lexer(val filename: String, val code: String, val isParseComment: Boo
                 false
             }
             if (!hasDot || !nextChar()!!.isDigit()) { // is an integral number
-                if (number.removeSuffix("L").length > 19) throw RuntimeException("Number `$number` is too big.")
+                if (number.removeSuffix("L").length > 19) throw ParseException(position = makeSourcePosition(), message = "Number `$number` is too big.")
                 if (number.endsWith("L") || compareString(number, "2147483647") > 0) { // FIXME -2147483648 should not be casted to Long
-                    val value = number.removeSuffix("L").toLongOrNull() ?: throw RuntimeException("Long `$number` is invalid.")
+                    val value = number.removeSuffix("L").toLongOrNull() ?: throw ParseException(position = makeSourcePosition(), message = "Long `$number` is invalid.")
                     return Token(TokenType.Long, value, position, makeSourcePosition())
                 } else {
-                    val value = number.toIntOrNull() ?: throw RuntimeException("Integer `$number` is invalid.")
+                    val value = number.toIntOrNull() ?: throw ParseException(position = makeSourcePosition(), message = "Integer `$number` is invalid.")
                     return Token(TokenType.Integer, value, position, makeSourcePosition())
                 }
             }
             advanceChar() // eat the '.'
             val decimal = readInteger()
-            val value = "$number.$decimal".toDoubleOrNull() ?: throw RuntimeException("Double `$number` is invalid.")
+            val value = "$number.$decimal".toDoubleOrNull() ?: throw ParseException(position = makeSourcePosition(), message = "Double `$number` is invalid.")
             return Token(TokenType.Double, value, position, makeSourcePosition())
         } finally {
             backward()
@@ -186,7 +187,7 @@ open class Lexer(val filename: String, val code: String, val isParseComment: Boo
                     val hex = (1..4).map { advanceChar() }.joinToString("")
                     var code = hex.toInt(16)
                     if (isDecodeSurrogatePair && code in (0xD800 .. 0xDFFF)) { // surrogates
-                        if (advanceChar() != '\\' || advanceChar() != 'u') throw RuntimeException("Expect another \\u for a surrogate pair")
+                        if (advanceChar() != '\\' || advanceChar() != 'u') throw ParseException(position = makeSourcePosition(), message = "Expect another \\u for a surrogate pair")
                         val lowSurrogateHex = (1..4).map { advanceChar() }.joinToString("")
                         val lowSurrogateCode = lowSurrogateHex.toInt(16)
                         // decode according to https://en.wikipedia.org/wiki/UTF-16#Examples
@@ -194,7 +195,7 @@ open class Lexer(val filename: String, val code: String, val isParseComment: Boo
                     }
                     hexToUtf8String(code)
                 }
-                else -> throw RuntimeException("Unsupported escape \\${currentChar()}")
+                else -> throw ParseException(position = makeSourcePosition(), message = "Unsupported escape \\${currentChar()}")
             }
         } else {
             currentChar()
@@ -287,7 +288,7 @@ open class Lexer(val filename: String, val code: String, val isParseComment: Boo
                                 }
                             }
 //                        return Token(TokenType.Operator, c.toString(), position)
-                            throw UnsupportedOperationException("Operator `$c` is not supported")
+                            throw ParseException(position = makeSourcePosition(), message = "Operator `$c` is not supported")
                         }
 
                         c in setOf('.', '?') -> {
@@ -333,7 +334,7 @@ open class Lexer(val filename: String, val code: String, val isParseComment: Boo
                             advanceChar()
                             val char = readChar(isDecodeSurrogatePair = false).first()
                             if (advanceChar() != '\'') {
-                                throw RuntimeException("Invalid char literal")
+                                throw ParseException(position = makeSourcePosition(), message = "Invalid char literal")
                             }
                             return Token(TokenType.Char, char, position, makeSourcePosition())
                         }
