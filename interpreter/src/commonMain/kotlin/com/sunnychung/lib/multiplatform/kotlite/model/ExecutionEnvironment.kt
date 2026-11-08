@@ -10,6 +10,7 @@ class ExecutionEnvironment(
     private val extensionPropertyRegistrationFilter: (ExtensionProperty) -> Boolean = { true },
     private val globalPropertyRegistrationFilter: (GlobalProperty) -> Boolean = { true },
     private val classRegistrationFilter: (String) -> Boolean = { true },
+    val limits: ExecutionLimits = ExecutionLimits.NONE,
 ) {
     private val builtinFunctions: MutableList<CustomFunctionDeclarationNode> = mutableListOf()
     private val extensionProperties: MutableList<ExtensionProperty> = mutableListOf()

@@ -40,7 +40,8 @@ class BooleanValue(val value: Boolean, symbolTable: SymbolTable) : PrimitiveValu
     }
 }
 
-class LongValue(override val value: Long, symbolTable: SymbolTable) : NumberValue<Long>, PrimitiveValue(symbolTable) {
+/** A number; [literal] is where the source writes it, when it is a literal and not computed. */
+class LongValue(override val value: Long, symbolTable: SymbolTable, val literal: SourcePosition? = null) : NumberValue<Long>, PrimitiveValue(symbolTable) {
 
     override fun primitiveType(rootSymbolTable: SymbolTable) = rootSymbolTable.LongType
     override fun convertToString() = value.toString()
