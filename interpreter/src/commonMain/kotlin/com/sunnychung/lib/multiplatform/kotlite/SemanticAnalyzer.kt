@@ -140,6 +140,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         .toMap()
 
     val supportedOperatorFunctionNames = setOf(
+        "unaryPlus",
+        "unaryMinus",
+        "not",
         "get",
         "set",
         "hasNext",
@@ -424,6 +427,25 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         node!!.visit(modifier = modifier)
         if (operator in setOf("pre++", "pre--", "post++", "post--") && node is VariableReferenceNode) {
             checkPropertyWriteAccess(this, (node as VariableReferenceNode).variableName)
+        }
+        val functionName = UNARY_OPERATOR_FUNCTIONS[operator] ?: return
+        val subjectType = node!!.type(ResolveTypeModifier(isSkipGenerics = true))
+        if (subjectType.name in BUILT_IN_UNARY_SUBJECTS) return
+        if (currentScope.findMatchingCallables(
+                currentSymbolTable = currentScope,
+                originalName = functionName,
+                receiverType = subjectType.toDataType(),
+                arguments = emptyList(),
+                modifierFilter = SearchFunctionModifier.OperatorFunctionOnly,
+            ).isNotEmpty()
+        ) {
+            call = FunctionCallNode(
+                function = NavigationNode(position, node!!, ".", ClassMemberReferenceNode(position, functionName)),
+                arguments = emptyList(),
+                declaredTypeArguments = emptyList(),
+                position = position,
+                modifierFilter = SearchFunctionModifier.OperatorFunctionOnly,
+            ).also { it.visit(modifier = modifier) }
         }
     }
 
@@ -2754,6 +2776,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
     fun UnaryOpNode.type(modifier: ResolveTypeModifier = ResolveTypeModifier()): TypeNode {
         type?.let { return it }
+        call?.let { return it.type(modifier = modifier).also { type = it } }
         return if (operator == "!!") {
             node!!.type(modifier = modifier).copy(isNullable = false)
         } else {
@@ -3064,3 +3087,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         return type
     }
 }
+
+/** The operator functions unary `+`, `-` and `!` call on classes that declare them. */
+private val UNARY_OPERATOR_FUNCTIONS = mapOf("+" to "unaryPlus", "-" to "unaryMinus", "!" to "not")
+
+/** The types the interpreter applies unary operators to itself. */
+private val BUILT_IN_UNARY_SUBJECTS = setOf("Int", "Long", "Double", "Byte", "Boolean")

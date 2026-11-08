@@ -1,6 +1,7 @@
 package com.sunnychung.lib.multiplatform.kotlite
 
 import com.sunnychung.lib.multiplatform.kotlite.error.EvaluateNullPointerException
+import com.sunnychung.lib.multiplatform.kotlite.error.ExecutionLimitException
 import com.sunnychung.lib.multiplatform.kotlite.error.EvaluateRuntimeException
 import com.sunnychung.lib.multiplatform.kotlite.error.EvaluateTypeCastException
 import com.sunnychung.lib.multiplatform.kotlite.error.IdentifierClassifier
@@ -139,7 +140,12 @@ open class Interpreter(val rootNode: ASTNode, val executionEnvironment: Executio
 
     fun symbolTable() = callStack.currentSymbolTable()
 
+    private var steps = 0L
+
     fun ASTNode.eval(): Any {
+        if (++steps > executionEnvironment.limits.steps) {
+            throw ExecutionLimitException("the script ran for more than ${executionEnvironment.limits.steps} steps", position)
+        }
         return when (this) {
             is AssignmentNode -> this.eval()
             is BinaryOpNode -> this.eval()
@@ -299,6 +305,7 @@ open class Interpreter(val rootNode: ASTNode, val executionEnvironment: Executio
     }
 
     fun UnaryOpNode.eval(): RuntimeValue {
+        call?.let { return it.eval() as RuntimeValue }
         val result = node!!.eval()
         if (operator == "!!") {
             if (result === NullValue) {
@@ -762,6 +769,9 @@ open class Interpreter(val rootNode: ASTNode, val executionEnvironment: Executio
             ),
         )
 
+        if (callStack.functionCallDepth >= executionEnvironment.limits.callDepth) {
+            throw ExecutionLimitException("calls nest deeper than ${executionEnvironment.limits.callDepth}", callPosition)
+        }
         callStack.push(
             functionFullQualifiedName = functionNode.name,
             isFunctionCall = true,
@@ -1570,6 +1580,8 @@ open class Interpreter(val rootNode: ASTNode, val executionEnvironment: Executio
                 }
             }
             throw e
+        } catch (e: ExecutionLimitException) {
+            throw e
         } catch (e: Throwable) {
             for (catch in catchBlocks) {
                 if (catch.catchType.name == "Throwable") {
@@ -1767,9 +1779,9 @@ open class Interpreter(val rootNode: ASTNode, val executionEnvironment: Executio
 
     fun StringLiteralNode.eval() = StringValue(content)
 
-    fun IntegerNode.eval() = IntValue(value)
-    fun LongNode.eval() = LongValue(value)
-    fun DoubleNode.eval() = DoubleValue(value)
+    fun IntegerNode.eval() = IntValue(value, symbolTable(), position)
+    fun LongNode.eval() = LongValue(value, symbolTable(), position)
+    fun DoubleNode.eval() = DoubleValue(value, symbolTable(), position)
     fun BooleanNode.eval() = BooleanValue(value)
     fun CharNode.eval() = CharValue(value)
     fun NullNode.eval() = NullValue

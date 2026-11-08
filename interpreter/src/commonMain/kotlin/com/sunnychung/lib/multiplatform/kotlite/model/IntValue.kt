@@ -2,7 +2,8 @@ package com.sunnychung.lib.multiplatform.kotlite.model
 
 import com.sunnychung.lib.multiplatform.kotlite.extension.fullClassName
 
-class IntValue(override val value: Int, symbolTable: SymbolTable) : NumberValue<Int>, PrimitiveValue(symbolTable) {
+/** A number; [literal] is where the source writes it, when it is a literal and not computed. */
+class IntValue(override val value: Int, symbolTable: SymbolTable, val literal: SourcePosition? = null) : NumberValue<Int>, PrimitiveValue(symbolTable) {
     override fun primitiveType(rootSymbolTable: SymbolTable) = rootSymbolTable.IntType
 
     override fun equals(other: Any?): Boolean {

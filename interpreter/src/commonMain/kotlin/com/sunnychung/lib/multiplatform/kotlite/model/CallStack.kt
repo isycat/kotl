@@ -57,7 +57,12 @@ class CallStack {
             .map { "${it.functionFullQualifiedName ?: "<anonymous>"} (${it.callPosition.filename}:${it.callPosition.lineNum}:${it.callPosition.col})" }
     }
 
+    /** Function calls in progress. */
+    var functionCallDepth = 0
+        private set
+
     fun push(functionFullQualifiedName: String?, scopeType: ScopeType, callPosition: SourcePosition, isFunctionCall: Boolean = false) {
+        if (isFunctionCall) functionCallDepth++
         activationRecords += ActivationRecord(
             functionFullQualifiedName = functionFullQualifiedName,
             callPosition = callPosition,
@@ -70,6 +75,7 @@ class CallStack {
 
     fun pop(scopeType: ScopeType) {
         val ar = activationRecords.removeLast()
+        if (ar.isFunctionCall) functionCallDepth--
         if (ar.scopeType != scopeType) {
             throw IllegalStateException("A wrong scope is completed")
         }
