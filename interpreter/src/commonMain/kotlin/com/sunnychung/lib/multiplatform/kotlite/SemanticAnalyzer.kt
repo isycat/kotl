@@ -115,6 +115,22 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     var variableDefIndex = 0
     val symbolRecorders = mutableListOf<SymbolReferenceSet>()
 
+    private val literalsReadSet = mutableSetOf<Int>()
+
+    /**
+     * The source offsets of the number literals whose value, not only whose type, the analysis depended on, such as an
+     * `Int` literal assigned to a `Byte`. An analysis can run again with other literal values (see [Interpreter]) only
+     * while these literals keep theirs.
+     */
+    val literalsRead: Set<Int> get() = literalsReadSet
+
+    /** Notes that whether [value] fits [subjectType] depends on the value of the literal it is, if it is one. */
+    private fun readLiteralAssignedTo(value: ASTNode?, subjectType: DataType) {
+        if (!(subjectType isPrimitiveTypeOf PrimitiveTypeName.Byte)) return
+        val literal = (value as? UnaryOpNode)?.node ?: value
+        if (literal is IntegerNode) literalsReadSet += literal.position.index
+    }
+
     // a cache of common types for optimization. not a must to use them
     val typeRegistry = listOf(
         TypeNode(SourcePosition.NONE, "Any", null, false),
@@ -653,6 +669,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
         }
 
+        readLiteralAssignedTo(value, subjectType)
         if (subjectType isPrimitiveTypeOf PrimitiveTypeName.Byte && value is IntegerNode) {
             if (value.value in Byte.MIN_VALUE .. Byte.MAX_VALUE) {
                 return // ok to assign Int to Byte if it is within acceptable range of bytes
@@ -721,6 +738,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 inferredType = initialValue.type()
             }
             val subjectType = type.toDataType()
+            readLiteralAssignedTo(initialValue, subjectType)
             if (isValidIntegerLiteralAssignToByte(initialValue, subjectType)) {
                 // ok
             } else if (!subjectType.isAssignableFrom(valueType) && subjectType != valueType) {

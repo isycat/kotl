@@ -112,7 +112,7 @@ import com.sunnychung.lib.multiplatform.kotlite.util.ClassMemberResolver
 /**
  * Evaluates [rootNode], analysed with [executionEnvironment]. [literals] gives numbers for literals by the offset where the
  * source writes them, in place of the values parsed: a script whose literals alone changed runs again on the tree already
- * parsed and checked, since a literal's value never changes what the analysis decided.
+ * parsed and checked, as long as the literals whose value the analysis read ([SemanticAnalyzer.literalsRead]) keep theirs.
  */
 open class Interpreter(
     val rootNode: ASTNode,

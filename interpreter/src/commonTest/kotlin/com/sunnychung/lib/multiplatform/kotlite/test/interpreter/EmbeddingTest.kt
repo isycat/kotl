@@ -162,4 +162,20 @@ class EmbeddingTest {
         val written = Interpreter(tree, env, mapOf(code.indexOf("2.5") to 7.25)).also { it.eval() }
         assertEquals("at ${code.indexOf("2.5")}", (written.symbolTable().findPropertyByDeclaredName("written") as StringValue).value)
     }
+
+    @Test
+    fun theAnalysisSaysWhichLiteralsItReadTheValueOf() {
+        val code = "val b: Byte = 12\nval i: Int = 300"
+        val analyzer = SemanticAnalyzer(Parser(Lexer("<Test>", code)).script(), environment())
+        analyzer.analyze()
+        assertEquals(setOf(code.indexOf("12")), analyzer.literalsRead, "whether 12 fits a Byte depends on its value")
+    }
+
+    @Test
+    fun theParserSaysWhereItReadNumberLiterals() {
+        val code = "val a = 1 // 2\nval s = \"3 \${4L}\"\nval d = 5.5"
+        val parser = Parser(Lexer("<Test>", code))
+        parser.script()
+        assertEquals(setOf("1", "4L", "5.5").map(code::indexOf).toSet(), parser.literalPositions, "code only: not comments or string text")
+    }
 }
