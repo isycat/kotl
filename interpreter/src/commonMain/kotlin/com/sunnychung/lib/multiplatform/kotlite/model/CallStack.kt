@@ -15,6 +15,10 @@ class CallStack {
             parent = null,
             scopeLevel = 0
         )
+        pushGlobalScope()
+    }
+
+    private fun pushGlobalScope() {
         activationRecords += ActivationRecord(
             functionFullQualifiedName = ":global",
             callPosition = SourcePosition(BuiltinFilename.GLOBAL, 1, 1),
@@ -23,6 +27,14 @@ class CallStack {
             parent = activationRecords.last(),
             scopeLevel = 1
         )
+    }
+
+    /** Drops everything above the built-in scope, a run left unfinished included, and starts an empty global scope. */
+    internal fun resetGlobalScope(): SymbolTable {
+        while (activationRecords.size > 1) activationRecords.removeLast()
+        functionCallDepth = 0
+        pushGlobalScope()
+        return currentSymbolTable()
     }
 
     internal fun builtinScope() = activationRecords[0].symbolTable

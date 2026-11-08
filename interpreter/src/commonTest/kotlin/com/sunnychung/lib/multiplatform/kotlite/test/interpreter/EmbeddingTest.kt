@@ -164,6 +164,37 @@ class EmbeddingTest {
     }
 
     @Test
+    fun oneInterpreterRunsItsTreeAgainAsANewRun() {
+        val code = """
+            class Counter(val start: Int) { fun next(): Int = start + 1 }
+            fun Int.twice(): Int = this * 2
+            fun depth(n: Int): Int = if (n == 0) 0 else 1 + depth(n - 1)
+            var total = 0
+            var i = 0
+            while (i < 3) { total += Counter(i).next().twice(); i++ }
+            val levels = depth(5)
+            val written = 2.5.written
+        """.trimIndent()
+        val env = environment(ExecutionLimits(steps = 5_000, callDepth = 20))
+        val tree = Parser(Lexer("<Test>", code)).script()
+        SemanticAnalyzer(tree, env).analyze()
+        val interpreter = Interpreter(tree, env)
+        fun total() = (interpreter.symbolTable().findPropertyByDeclaredName("total") as IntValue).value
+        interpreter.eval()
+        assertEquals(12, total())
+        interpreter.reset(mapOf(code.indexOf("3)") to 5))
+        interpreter.eval()
+        assertEquals(30, total(), "a new run with the loop's bound as the next edit writes it, its declarations made again")
+        interpreter.reset(mapOf(code.indexOf("5)") to 500))
+        assertFailsWith<ExecutionLimitException> { interpreter.eval() }
+        interpreter.reset()
+        interpreter.eval()
+        assertEquals(12, total(), "a run stopped deep in calls leaves nothing behind")
+        assertEquals(5, (interpreter.symbolTable().findPropertyByDeclaredName("levels") as IntValue).value)
+        assertEquals("at ${code.indexOf("2.5")}", (interpreter.symbolTable().findPropertyByDeclaredName("written") as StringValue).value)
+    }
+
+    @Test
     fun theAnalysisSaysWhichLiteralsItReadTheValueOf() {
         val code = "val b: Byte = 12\nval i: Int = 300"
         val analyzer = SemanticAnalyzer(Parser(Lexer("<Test>", code)).script(), environment())
