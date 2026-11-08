@@ -81,6 +81,11 @@ open class Parser(protected val lexer: Lexer) {
 
     internal var currentToken: Token
 
+    private val literalPositionSet = mutableSetOf<Int>()
+
+    /** The source offsets of the number literals parsed as code, outside strings and comments. */
+    val literalPositions: Set<Int> get() = literalPositionSet
+
     /**
      * Current token index
      */
@@ -1072,14 +1077,17 @@ open class Parser(protected val lexer: Lexer) {
             }
             TokenType.Integer -> {
                 eat(TokenType.Integer)
+                literalPositionSet += currentToken.position.index
                 return IntegerNode(currentToken.position, currentToken.value as Int)
             }
             TokenType.Long -> {
                 eat(TokenType.Long)
+                literalPositionSet += currentToken.position.index
                 return LongNode(currentToken.position, currentToken.value as Long)
             }
             TokenType.Double -> {
                 eat(TokenType.Double)
+                literalPositionSet += currentToken.position.index
                 return DoubleNode(currentToken.position, currentToken.value as Double)
             }
             TokenType.Char -> {
