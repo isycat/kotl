@@ -1,0 +1,139 @@
+package com.sunnychung.lib.multiplatform.kotlite.test.interpreter
+
+import com.sunnychung.lib.multiplatform.kotlite.KotliteInterpreter
+import com.sunnychung.lib.multiplatform.kotlite.error.ExecutionLimitException
+import com.sunnychung.lib.multiplatform.kotlite.error.ParseException
+import com.sunnychung.lib.multiplatform.kotlite.error.SemanticException
+import com.sunnychung.lib.multiplatform.kotlite.model.CustomFunctionDefinition
+import com.sunnychung.lib.multiplatform.kotlite.model.SourcePosition
+import com.sunnychung.lib.multiplatform.kotlite.model.DoubleValue
+import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
+import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionLimits
+import com.sunnychung.lib.multiplatform.kotlite.model.ExtensionProperty
+import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
+import com.sunnychung.lib.multiplatform.kotlite.model.StringValue
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+
+/** What an application embedding the interpreter relies on: literals it can trace to the source, and limits. */
+class EmbeddingTest {
+    /** `n.written` names where the source writes the literal `n` is, or says it is computed. */
+    private fun environment(limits: ExecutionLimits = ExecutionLimits.NONE) = ExecutionEnvironment(limits = limits).apply {
+        listOf("Int", "Double").forEach { type ->
+            registerExtensionProperty(
+                ExtensionProperty(declaredName = "written", receiver = type, type = "String", getter = { interpreter, subject, _ ->
+                    val literal = when (subject) {
+                        is IntValue -> subject.literal
+                        is DoubleValue -> subject.literal
+                        else -> null
+                    }
+                    StringValue(literal?.let { "at ${it.index}" } ?: "computed", interpreter.symbolTable())
+                }),
+            )
+        }
+    }
+
+    private fun stringOf(code: String, property: String, env: ExecutionEnvironment = environment()): String {
+        val interpreter = interpreter(code, isDebug = false, executionEnvironment = env)
+        interpreter.eval()
+        return (interpreter.symbolTable().findPropertyByDeclaredName(property) as StringValue).value
+    }
+
+    @Test
+    fun numbersKeepTheLiteralTheyWereWrittenAs() {
+        val code = "val a = 20.written\nval x = 2.5\nval b = x.written\nval c = (10 + 10).written"
+        assertEquals("at 8", stringOf(code, "a"))
+        assertEquals("at 27", stringOf(code, "b"), "a value keeps its literal through a variable")
+        assertEquals("computed", stringOf(code, "c"))
+    }
+
+    @Test
+    fun aSignedLiteralIsStillTheLiteral() {
+        val code = "val n = -2.5\nval d = n.written\nval m = -(2.5 + 1.0)\nval e = m.written"
+        assertEquals("at 9", stringOf(code, "d"))
+        assertEquals("computed", stringOf(code, "e"))
+    }
+
+    @Test
+    fun anEndlessLoopStopsAtTheStepLimit() {
+        val failure = assertFailsWith<ExecutionLimitException> {
+            interpreter("var i = 0\nwhile (true) { i++ }", isDebug = false, executionEnvironment = environment(ExecutionLimits(steps = 10_000))).eval()
+        }
+        assertEquals("the script ran for more than 10000 steps", failure.message)
+    }
+
+    @Test
+    fun scriptsCannotCatchALimit() {
+        val code = """
+            var caught = 0
+            while (true) {
+                try {
+                    while (true) { caught += 0 }
+                } catch (e: Throwable) {
+                    caught += 1
+                }
+            }
+        """.trimIndent()
+        assertFailsWith<ExecutionLimitException> {
+            interpreter(code, isDebug = false, executionEnvironment = environment(ExecutionLimits(steps = 10_000))).eval()
+        }
+    }
+
+    @Test
+    fun endlessRecursionStopsAtTheCallDepthLimit() {
+        val failure = assertFailsWith<ExecutionLimitException> {
+            interpreter(
+                "fun f(n: Int): Int = f(n + 1)\nval x = f(0)",
+                isDebug = false,
+                executionEnvironment = environment(ExecutionLimits(callDepth = 50)),
+            ).eval()
+        }
+        assertEquals("calls nest deeper than 50", failure.message)
+    }
+
+    @Test
+    fun unaryOperatorsCallTheOperatorFunctionsAClassDeclares() {
+        val code = """
+            class V(val x: Int) {
+                operator fun unaryMinus(): V = V(-x)
+                operator fun unaryPlus(): V = V(x + 100)
+            }
+            val minus = (-V(3)).x
+            val plus = (+V(3)).x
+        """.trimIndent()
+        val interpreter = interpreter(code, isDebug = false)
+        interpreter.eval()
+        assertEquals(-3, (interpreter.symbolTable().findPropertyByDeclaredName("minus") as IntValue).value)
+        assertEquals(103, (interpreter.symbolTable().findPropertyByDeclaredName("plus") as IntValue).value)
+    }
+
+    @Test
+    fun errorsSayWhereTheSourceIsWrong() {
+        val semantic = assertFailsWith<SemanticException> {
+            KotliteInterpreter("s", "val a = 1\nval b: String = a", ExecutionEnvironment())
+        }
+        assertEquals(10, semantic.position.index, "a mismatch in a declaration is reported where the declaration starts")
+        val lexical = assertFailsWith<ParseException> { KotliteInterpreter("s", "val c = '\\q'", ExecutionEnvironment()) }
+        assertEquals(10, lexical.position?.index)
+    }
+
+    @Test
+    fun providedFunctionsKnowWhereTheirCallIsWritten() {
+        val env = ExecutionEnvironment().apply {
+            registerFunction(
+                CustomFunctionDefinition(
+                    position = SourcePosition.NONE,
+                    receiverType = null,
+                    functionName = "here",
+                    returnType = "Int",
+                    parameterTypes = emptyList(),
+                    executable = { interpreter, _, _, _ -> IntValue(interpreter.providedCallPosition.index, interpreter.symbolTable()) },
+                ),
+            )
+        }
+        val interpreter = interpreter("val x = 1\nval at = here()", isDebug = false, executionEnvironment = env)
+        interpreter.eval()
+        assertEquals(23, (interpreter.symbolTable().findPropertyByDeclaredName("at") as IntValue).value, "a call is where its arguments open")
+    }
+}
