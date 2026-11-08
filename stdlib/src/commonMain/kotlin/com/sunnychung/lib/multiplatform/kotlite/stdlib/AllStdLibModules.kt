@@ -17,7 +17,5 @@ class AllStdLibModules(outputToConsoleFunction: (String) -> Unit = { print(it) }
         MathLibModule(),
         ByteLibModule(),
         RangeLibModule(),
-        KDateTimeLibModule(),
-        UuidLibModule(),
     )
 )

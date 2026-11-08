@@ -107,7 +107,7 @@ data class NothingType(override val isNullable: Boolean) : DataType {
  */
 class AnyType(isNullable: Boolean = false) : ObjectType(AnyClass.clazz, emptyList(), isNullable, emptyList()) {
     override val name: String = "Any"
-    override val descriptiveName: String = "Any${if (isNullable) "?" else ""}" // if this line is absent, a strange Kotlin bug evaluates this field to be a String literal of "null"
+    override val descriptiveName: String = "Any${if (isNullable) "?" else ""}"
 
     override fun copyOf(isNullable: Boolean): ObjectType = if (this.isNullable == isNullable) this else AnyType(isNullable)
 
@@ -140,8 +140,11 @@ open class ObjectType(val clazz: ClassDefinition, val arguments: List<DataType>,
         }
     }
 
-    override val name: String = clazz.fullQualifiedName.removeSuffix("?")
-    override val descriptiveName: String = "${name}${
+    // Built from this class's own values, never from the open [name]: a subclass's override is not set yet while this
+    // constructor runs, which Kotlin/Wasm reads as a null string.
+    private val className: String = clazz.fullQualifiedName.removeSuffix("?")
+    override val name: String = className
+    override val descriptiveName: String = "${className}${
         arguments.emptyToNull()?.let { "<${it.joinToString(", ") { it.descriptiveName }}>" } ?: ""
     }${if (isNullable) "?" else ""}"
 
