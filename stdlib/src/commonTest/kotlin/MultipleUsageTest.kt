@@ -2,7 +2,7 @@ import com.sunnychung.lib.multiplatform.kotlite.KotliteInterpreter
 import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
 import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.CollectionsLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.KDateTimeLibModule
+import com.sunnychung.lib.multiplatform.kotlite.stdlib.TextLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.RangeLibModule
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -43,7 +43,7 @@ class MultipleUsageTest {
                     }
                 """.trimIndent(),
                 executionEnvironment = ExecutionEnvironment().apply {
-                    install(KDateTimeLibModule())
+                    install(TextLibModule())
                     install(CollectionsLibModule())
                 }
             )

@@ -1,3 +1,16 @@
+# kotl
+
+kotl is a fork of [Kotlite](https://github.com/sunny-chung/kotlite) by Sunny Chung (MIT, kept in `LICENSE`), the
+interpreter dittoCAD runs Kotlin scripts with, in the app itself on every platform. The fork builds with Kotlin 2.4.21
+and Gradle 9.4 for the JVM and the browser (Wasm) only: no Node, no JavaScript, Android or Apple targets.
+
+```
+./gradlew :interpreter:jvmTest :interpreter:wasmJsD8Test :stdlib:jvmTest :stdlib:wasmJsD8Test
+```
+
+The Wasm tests run in V8 on its own; Gradle fetches it into `build/tools`. Kotlite's own documentation follows; its
+build, demo, publishing and the date-time and UUID modules are not part of the fork.
+
 # Kotlite & Kotlite Interpreter
 
 _A lite embedded Kotlin interpreter_

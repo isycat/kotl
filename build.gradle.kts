@@ -1,16 +1,29 @@
+import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
+import org.jetbrains.kotlin.gradle.targets.wasm.binaryen.BinaryenEnvSpec
+import org.jetbrains.kotlin.gradle.targets.wasm.binaryen.BinaryenPlugin
+import org.jetbrains.kotlin.gradle.targets.wasm.d8.D8EnvSpec
+import org.jetbrains.kotlin.gradle.targets.wasm.d8.D8Plugin
+
 plugins {
-    kotlin("multiplatform") version "1.9.23" apply false
-    kotlin("jvm") version "1.9.23" apply false
-    id("com.android.application") version "8.2.0" apply false
+    kotlin("multiplatform") apply false
+    kotlin("jvm") apply false
 }
 
-group = "io.github.sunny-chung"
+/** Tools Kotlin downloads for the build (V8, which runs the Wasm tests), kept in the build's own folder. */
+val tools = layout.buildDirectory.dir("tools")
 
-val projectGroup = group
 subprojects {
-    group = projectGroup
-}
+    group = "com.github.isycat.kotl"
+    version = "0.1.0"
 
-repositories { // needed by commonizer
-    mavenCentral()
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
+        maxHeapSize = "1g"
+    }
+
+    @OptIn(ExperimentalWasmDsl::class)
+    plugins.withType<D8Plugin> { the<D8EnvSpec>().installationDirectory.set(tools.map { it.dir("d8") }) }
+
+    @OptIn(ExperimentalWasmDsl::class)
+    plugins.withType<BinaryenPlugin> { the<BinaryenEnvSpec>().installationDirectory.set(tools.map { it.dir("binaryen") }) }
 }

@@ -1,3 +1,4 @@
 package com.sunnychung.lib.multiplatform.kotlite.extension
 
-expect val Any.fullClassName: String
+val Any.fullClassName: String
+    get() = this::class.qualifiedName ?: this::class.simpleName ?: "<anonymous>"

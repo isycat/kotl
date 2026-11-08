@@ -9,72 +9,47 @@ sealed interface NumberValue<T> : ComparableRuntimeValueHolder<T, Number>, Runti
         if (!(num1.type() isPrimitiveTypeOf PrimitiveTypeName.Long) && !(num2.type() isPrimitiveTypeOf PrimitiveTypeName.Long)) return null
         if (num1.type() isPrimitiveTypeOf PrimitiveTypeName.Double && num2.type() isPrimitiveTypeOf PrimitiveTypeName.Double) return null
 
-        fun NumberValue<*>.unbox(): Long {
-            return if (this is IntValue) this.value.toLong() else (this as LongValue).value
-        }
+        fun NumberValue<*>.unbox(): Long = (this as? IntValue)?.value?.toLong() ?: (this as LongValue).value
 
         return LongValue(operation(num1.unbox(), num2.unbox()), (this as PrimitiveValue).rootSymbolTable)
     }
 
-    operator fun plus(other: NumberValue<*>): NumberValue<*> {
-        if (type() isPrimitiveTypeOf PrimitiveTypeName.Int && other.type() isPrimitiveTypeOf PrimitiveTypeName.Int) {
-            this as IntValue
-            if (other.type() isPrimitiveTypeOf PrimitiveTypeName.Int) {
-                other as IntValue
-                return IntValue(value + other.value, rootSymbolTable)
-            } else if (other.type() isPrimitiveTypeOf PrimitiveTypeName.Byte) {
-                other as ByteValue
-                return IntValue(value + other.value, rootSymbolTable)
+    // The operands are read through locals rather than smart casts of `this`: Kotlin/Wasm 2.4.21 emits an invalid
+    // ref.cast for a smart-cast `this` read inside this generic interface, which V8 refuses to compile.
+    operator fun plus(other: NumberValue<*>): NumberValue<*> =
+        arithmetic(other, bytes = true, ints = Int::plus, longs = Long::plus, doubles = Double::plus, intLeftOnly = false)
+
+    operator fun minus(other: NumberValue<*>): NumberValue<*> =
+        arithmetic(other, bytes = true, ints = Int::minus, longs = Long::minus, doubles = Double::minus, intLeftOnly = true)
+
+    operator fun times(other: NumberValue<*>): NumberValue<*> =
+        arithmetic(other, bytes = false, ints = Int::times, longs = Long::times, doubles = Double::times, intLeftOnly = false)
+
+    operator fun div(other: NumberValue<*>): NumberValue<*> =
+        arithmetic(other, bytes = false, ints = Int::div, longs = Long::div, doubles = Double::div, intLeftOnly = false)
+
+    operator fun rem(other: NumberValue<*>): NumberValue<*> =
+        arithmetic(other, bytes = false, ints = Int::rem, longs = Long::rem, doubles = Double::rem, intLeftOnly = false)
+
+    private fun arithmetic(
+        other: NumberValue<*>,
+        bytes: Boolean,
+        ints: (Int, Int) -> Int,
+        longs: (Long, Long) -> Long,
+        doubles: (Double, Double) -> Double,
+        intLeftOnly: Boolean,
+    ): NumberValue<*> {
+        val left: NumberValue<*> = this
+        val symbols = (left as PrimitiveValue).rootSymbolTable
+        if (left is IntValue && (intLeftOnly || other is IntValue)) {
+            when (other) {
+                is IntValue -> return IntValue(ints(left.value, other.value), symbols)
+                is ByteValue -> if (bytes) return IntValue(ints(left.value, other.value.toInt()), symbols)
+                else -> Unit
             }
         }
-        longOp(this, other) { a, b -> a + b }?.let { return it }
-        val result = value.toDouble() + other.value.toDouble()
-        return DoubleValue(result, (this as PrimitiveValue).rootSymbolTable)
-    }
-    operator fun minus(other: NumberValue<*>): NumberValue<*> {
-        if (type() isPrimitiveTypeOf PrimitiveTypeName.Int) {
-            this as IntValue
-            if (other.type() isPrimitiveTypeOf PrimitiveTypeName.Int) {
-                other as IntValue
-                return IntValue(value - other.value, rootSymbolTable)
-            } else if (other.type() isPrimitiveTypeOf PrimitiveTypeName.Byte) {
-                other as ByteValue
-                return IntValue(value - other.value, rootSymbolTable)
-            }
-        }
-        longOp(this, other) { a, b -> a - b }?.let { return it }
-        val result = value.toDouble() - other.value.toDouble()
-        return DoubleValue(result, (this as PrimitiveValue).rootSymbolTable)
-    }
-    operator fun times(other: NumberValue<*>): NumberValue<*> {
-        if (type() isPrimitiveTypeOf PrimitiveTypeName.Int && other.type() isPrimitiveTypeOf PrimitiveTypeName.Int) {
-            this as IntValue
-            other as IntValue
-            return IntValue(value * other.value, rootSymbolTable)
-        }
-        longOp(this, other) { a, b -> a * b }?.let { return it }
-        val result = value.toDouble() * other.value.toDouble()
-        return DoubleValue(result, (this as PrimitiveValue).rootSymbolTable)
-    }
-    operator fun div(other: NumberValue<*>): NumberValue<*> {
-        if (type() isPrimitiveTypeOf PrimitiveTypeName.Int && other.type() isPrimitiveTypeOf PrimitiveTypeName.Int) {
-            this as IntValue
-            other as IntValue
-            return IntValue(value / other.value, rootSymbolTable)
-        }
-        longOp(this, other) { a, b -> a / b }?.let { return it }
-        val result = value.toDouble() / other.value.toDouble()
-        return DoubleValue(result, (this as PrimitiveValue).rootSymbolTable)
-    }
-    operator fun rem(other: NumberValue<*>): NumberValue<*> {
-        if (type() isPrimitiveTypeOf PrimitiveTypeName.Int && other.type() isPrimitiveTypeOf PrimitiveTypeName.Int) {
-            this as IntValue
-            other as IntValue
-            return IntValue(value % other.value, rootSymbolTable)
-        }
-        longOp(this, other) { a, b -> a % b }?.let { return it }
-        val result = value.toDouble() % other.value.toDouble()
-        return DoubleValue(result, (this as PrimitiveValue).rootSymbolTable)
+        longOp(left, other, longs)?.let { return it }
+        return DoubleValue(doubles(left.value.toDouble(), other.value.toDouble()), symbols)
     }
 
 //    override fun compareTo(other: NumberValue<*>): Int {
@@ -90,15 +65,8 @@ sealed interface NumberValue<T> : ComparableRuntimeValueHolder<T, Number>, Runti
         if (other !is ComparableRuntimeValueHolder<T, Number>) {
             throw RuntimeException("Compare target is not a ComparableRuntimeValueHolder but ${other::class.fullClassName}")
         }
-        return if (this !is DoubleValue) {
-            val thisValue = value.toLong()
-            val otherValue = other.value.toLong()
-            thisValue.compareTo(otherValue)
-        } else {
-            val thisValue = value.toDouble()
-            val otherValue = other.value.toDouble()
-            thisValue.compareTo(otherValue)
-        }
+        val (left, right) = (value as Number) to (other.value as Number)
+        return if (this is DoubleValue) left.toDouble().compareTo(right.toDouble()) else left.toLong().compareTo(right.toLong())
     }
 
     override fun convertToString() = (value as Number).toString()

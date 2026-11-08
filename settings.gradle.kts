@@ -1,28 +1,34 @@
 pluginManagement {
     repositories {
-        mavenCentral()
         gradlePluginPortal()
-        google()
-//        mavenLocal()
+        mavenCentral()
+    }
+    plugins {
+        kotlin("multiplatform") version "2.4.21"
+        kotlin("jvm") version "2.4.21"
     }
 }
 
 plugins {
-    id("org.gradle.toolchains.foojay-resolver-convention") version "0.5.0"
+    id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
 }
 
-rootProject.name = "kotlite"
-include(":kotlite-interpreter")
-include(":kotlite-stdlib")
-include(":kotlite-stdlib-processor-plugin")
-include(":kotlite-apidoc")
-include(":kotlite-demo")
-//includeBuild("./stdlib-processor-gradle-plugin")
-includeBuild("convention-plugins")
+dependencyResolutionManagement {
+    repositories {
+        mavenCentral()
+    }
+}
 
-project(":kotlite-interpreter").projectDir = File("$rootDir/interpreter")
-project(":kotlite-stdlib").projectDir = File("$rootDir/stdlib")
-project(":kotlite-stdlib-processor-plugin").projectDir = File("$rootDir/stdlib-processor-gradle-plugin")
-project(":kotlite-apidoc").projectDir = File("$rootDir/apidoc")
-project(":kotlite-demo").projectDir = File("$rootDir/demo")
+rootProject.name = "kotl"
 
+// When another build includes this one, its outputs go to build/included-by/<including build's folder>-<path hash>/
+// so builds that run at the same time never write the same files.
+generateSequence(gradle) { it.parent }.last().takeIf { it !== gradle }?.startParameter?.let { start ->
+    val root = (start.projectDir ?: start.currentDir).canonicalFile
+    val folder = "build/included-by/${root.name}-${"%08x".format(root.path.hashCode())}"
+    gradle.beforeProject { layout.buildDirectory.set(layout.projectDirectory.dir(folder)) }
+}
+
+include(":interpreter")
+include(":stdlib")
+include(":stdlib-generator")
