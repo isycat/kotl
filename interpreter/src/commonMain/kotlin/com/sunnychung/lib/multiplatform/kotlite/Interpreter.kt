@@ -146,7 +146,7 @@ open class Interpreter(val rootNode: ASTNode, val executionEnvironment: Executio
      * Where the source writes the call to a function or extension property the embedding application provides, while
      * that call runs: its code reads it on entry, to say where a failure it reports comes from.
      */
-    var hostCallPosition: SourcePosition = SourcePosition.NONE
+    var providedCallPosition: SourcePosition = SourcePosition.NONE
         private set
 
     fun ASTNode.eval(): Any {
@@ -311,6 +311,22 @@ open class Interpreter(val rootNode: ASTNode, val executionEnvironment: Executio
         }
     }
 
+    /** [value], keeping the position of the literal [operand] when it is one: `-2.5` is still a number written in the source. */
+    private fun signedLiteral(value: NumberValue<*>, operand: ASTNode?): NumberValue<*> {
+        val literal = when (operand) {
+            is IntegerNode -> operand.position
+            is LongNode -> operand.position
+            is DoubleNode -> operand.position
+            else -> return value
+        }
+        return when (value) {
+            is IntValue -> IntValue(value.value, symbolTable(), literal)
+            is LongValue -> LongValue(value.value, symbolTable(), literal)
+            is DoubleValue -> DoubleValue(value.value, symbolTable(), literal)
+            else -> value
+        }
+    }
+
     fun UnaryOpNode.eval(): RuntimeValue {
         call?.let { return it.eval() as RuntimeValue }
         val result = node!!.eval()
@@ -322,8 +338,8 @@ open class Interpreter(val rootNode: ASTNode, val executionEnvironment: Executio
         }
         return when (result) {
             is NumberValue<*> -> when (operator) {
-                "+" -> IntValue(0) + result
-                "-" -> IntValue(0) - result
+                "+" -> signedLiteral(IntValue(0) + result, node)
+                "-" -> signedLiteral(IntValue(0) - result, node)
                 "pre++" -> {
                     val newValue = result + IntValue(1)
                     node!!.write(newValue)
@@ -883,7 +899,7 @@ open class Interpreter(val rootNode: ASTNode, val executionEnvironment: Executio
 
             // execute function
             val returnValue = try {
-                hostCallPosition = callPosition
+                providedCallPosition = callPosition
                 val result = functionNode.execute(this, subject, arguments.toList() as List<RuntimeValue>, typeArgumentsInDataType.toMap())
                 if (returnType is UnitType) {
                     UnitValue
@@ -1411,7 +1427,7 @@ open class Interpreter(val rootNode: ASTNode, val executionEnvironment: Executio
             val typeArgumentsMap = extensionProperty.typeArgumentsMap(obj.type())
 
             extensionProperty.getter?.let { getter ->
-                hostCallPosition = position
+                providedCallPosition = position
                 return getter(this@Interpreter, obj, typeArgumentsMap)
             }
         }
