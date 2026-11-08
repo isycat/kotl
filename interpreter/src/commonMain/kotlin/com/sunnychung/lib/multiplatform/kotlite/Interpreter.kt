@@ -109,7 +109,16 @@ import com.sunnychung.lib.multiplatform.kotlite.model.WhenSubjectNode
 import com.sunnychung.lib.multiplatform.kotlite.model.WhileNode
 import com.sunnychung.lib.multiplatform.kotlite.util.ClassMemberResolver
 
-open class Interpreter(val rootNode: ASTNode, val executionEnvironment: ExecutionEnvironment) {
+/**
+ * Evaluates [rootNode], analysed with [executionEnvironment]. [literals] gives numbers for literals by the offset where the
+ * source writes them, in place of the values parsed: a script whose literals alone changed runs again on the tree already
+ * parsed and checked, since a literal's value never changes what the analysis decided.
+ */
+open class Interpreter(
+    val rootNode: ASTNode,
+    val executionEnvironment: ExecutionEnvironment,
+    private val literals: Map<Int, Number> = emptyMap(),
+) {
 
     internal val callStack = CallStack()
     internal val globalScope = callStack.currentSymbolTable()
@@ -1804,9 +1813,9 @@ open class Interpreter(val rootNode: ASTNode, val executionEnvironment: Executio
 
     fun StringLiteralNode.eval() = StringValue(content)
 
-    fun IntegerNode.eval() = IntValue(value, symbolTable(), position)
-    fun LongNode.eval() = LongValue(value, symbolTable(), position)
-    fun DoubleNode.eval() = DoubleValue(value, symbolTable(), position)
+    fun IntegerNode.eval() = IntValue(literals[position.index]?.toInt() ?: value, symbolTable(), position)
+    fun LongNode.eval() = LongValue(literals[position.index]?.toLong() ?: value, symbolTable(), position)
+    fun DoubleNode.eval() = DoubleValue(literals[position.index]?.toDouble() ?: value, symbolTable(), position)
     fun BooleanNode.eval() = BooleanValue(value)
     fun CharNode.eval() = CharValue(value)
     fun NullNode.eval() = NullValue

@@ -1,6 +1,10 @@
 package com.sunnychung.lib.multiplatform.kotlite.test.interpreter
 
+import com.sunnychung.lib.multiplatform.kotlite.Interpreter
 import com.sunnychung.lib.multiplatform.kotlite.KotliteInterpreter
+import com.sunnychung.lib.multiplatform.kotlite.Parser
+import com.sunnychung.lib.multiplatform.kotlite.SemanticAnalyzer
+import com.sunnychung.lib.multiplatform.kotlite.lexer.Lexer
 import com.sunnychung.lib.multiplatform.kotlite.error.ExecutionLimitException
 import com.sunnychung.lib.multiplatform.kotlite.error.ParseException
 import com.sunnychung.lib.multiplatform.kotlite.error.SemanticException
@@ -135,5 +139,27 @@ class EmbeddingTest {
         val interpreter = interpreter("val x = 1\nval at = here()", isDebug = false, executionEnvironment = env)
         interpreter.eval()
         assertEquals(23, (interpreter.symbolTable().findPropertyByDeclaredName("at") as IntValue).value, "a call is where its arguments open")
+    }
+
+    @Test
+    fun oneAnalysisRunsAgainWithOtherLiteralValues() {
+        val code = "var total = 0\nvar i = 0\nwhile (i < 4) {\n    total += i * 10\n    i++\n}\nval scaled = total * 1.5\nval written = 2.5.written"
+        val env = environment()
+        val tree = Parser(Lexer("<Test>", code)).script()
+        SemanticAnalyzer(tree, env).analyze()
+        fun run(literals: Map<Int, Number>): Pair<Int, Double> {
+            val interpreter = Interpreter(tree, env, literals)
+            interpreter.eval()
+            val symbols = interpreter.symbolTable()
+            return (symbols.findPropertyByDeclaredName("total") as IntValue).value to
+                (symbols.findPropertyByDeclaredName("scaled") as DoubleValue).value
+        }
+        assertEquals(60 to 90.0, run(emptyMap()))
+        val until = code.indexOf("4")
+        val factor = code.indexOf("1.5")
+        assertEquals(150 to 300.0, run(mapOf(until to 6, factor to 2.0)), "the literals as the next edit writes them")
+        assertEquals(60 to 90.0, run(emptyMap()), "a run leaves the tree as the analysis left it")
+        val written = Interpreter(tree, env, mapOf(code.indexOf("2.5") to 7.25)).also { it.eval() }
+        assertEquals("at ${code.indexOf("2.5")}", (written.symbolTable().findPropertyByDeclaredName("written") as StringValue).value)
     }
 }
