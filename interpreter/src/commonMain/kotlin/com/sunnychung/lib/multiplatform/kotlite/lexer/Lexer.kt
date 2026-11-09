@@ -84,17 +84,32 @@ open class Lexer(val filename: String, val code: String, val isParseComment: Boo
 
     internal fun Char.isFieldIdentifierChar() = isIdentifierChar() && this !in setOf('$')
 
-    internal fun readInteger(): String {
+    /** Digits, with underscores between them as Kotlin allows (`1_000`): the digits alone. */
+    internal fun readDigits(): String {
         val sb = StringBuilder()
-        while (currentChar()?.isDigit() == true) {
-            sb.append(currentChar()!!)
-            advanceChar() // TODO better structure
-        }
-        if (currentChar() == 'L') {
-            sb.append(currentChar()!!)
+        while (true) {
+            val c = currentChar() ?: break
+            when {
+                c.isDigit() -> sb.append(c)
+                c == '_' && sb.isNotEmpty() && isDigitAfterUnderscores() -> Unit
+                else -> break
+            }
             advanceChar()
         }
         return sb.toString()
+    }
+
+    private fun isDigitAfterUnderscores(): Boolean {
+        var ahead = 0
+        while (nextChar(ahead) == '_') ++ahead
+        return nextChar(ahead)?.isDigit() == true
+    }
+
+    /** Whether an exponent starts here: `e` or `E`, an optional sign, then a digit. */
+    private fun isExponentAhead(): Boolean {
+        if (currentChar() != 'e' && currentChar() != 'E') return false
+        val sign = if (nextChar() == '+' || nextChar() == '-') 1 else 0
+        return nextChar(1 + sign)?.isDigit() == true
     }
 
     internal fun readIdentifier(): String {
@@ -145,26 +160,36 @@ open class Lexer(val filename: String, val code: String, val isParseComment: Boo
     internal fun readNumber(): Token {
         try {
             val position = makeSourcePosition()
-            val number = readInteger()
-            val hasDot = if (currentChar() == '.') {
-                true
+            val number = readDigits()
+            val isLong = currentChar() == 'L'
+            if (isLong) advanceChar()
+            val fraction = if (!isLong && currentChar() == '.' && nextChar()?.isDigit() == true) {
+                advanceChar() // eat the '.'
+                ".${readDigits()}"
             } else {
-                // TODO throw error if not followed by whitespaces, symbols or EOF
-                false
+                ""
             }
-            if (!hasDot || !nextChar()!!.isDigit()) { // is an integral number
-                if (number.removeSuffix("L").length > 19) throw ParseException(position = makeSourcePosition(), message = "Number `$number` is too big.")
-                if (number.endsWith("L") || compareString(number, "2147483647") > 0) { // FIXME -2147483648 should not be casted to Long
-                    val value = number.removeSuffix("L").toLongOrNull() ?: throw ParseException(position = makeSourcePosition(), message = "Long `$number` is invalid.")
+            val exponent = if (!isLong && isExponentAhead()) {
+                val sign = nextChar()?.takeIf { it == '+' || it == '-' }?.toString() ?: ""
+                advanceChar() // eat the 'e'
+                if (sign.isNotEmpty()) advanceChar()
+                "e$sign${readDigits()}"
+            } else {
+                ""
+            }
+            if (fraction.isEmpty() && exponent.isEmpty()) { // is an integral number
+                if (number.length > 19) throw ParseException(position = makeSourcePosition(), message = "Number `$number` is too big.")
+                if (isLong || compareString(number, "2147483647") > 0) { // FIXME -2147483648 should not be casted to Long
+                    val value = number.toLongOrNull() ?: throw ParseException(position = makeSourcePosition(), message = "Long `$number` is invalid.")
                     return Token(TokenType.Long, value, position, makeSourcePosition())
                 } else {
                     val value = number.toIntOrNull() ?: throw ParseException(position = makeSourcePosition(), message = "Integer `$number` is invalid.")
                     return Token(TokenType.Integer, value, position, makeSourcePosition())
                 }
             }
-            advanceChar() // eat the '.'
-            val decimal = readInteger()
-            val value = "$number.$decimal".toDoubleOrNull() ?: throw ParseException(position = makeSourcePosition(), message = "Double `$number` is invalid.")
+            val written = "$number$fraction$exponent"
+            val value = written.toDoubleOrNull()?.takeIf { it.isFinite() }
+                ?: throw ParseException(position = makeSourcePosition(), message = "Double `$written` is out of range.")
             return Token(TokenType.Double, value, position, makeSourcePosition())
         } finally {
             backward()
