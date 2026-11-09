@@ -117,11 +117,14 @@ import com.sunnychung.lib.multiplatform.kotlite.util.ClassMemberResolver
 open class Interpreter(
     val rootNode: ASTNode,
     val executionEnvironment: ExecutionEnvironment,
-    private val literals: Map<Int, Number> = emptyMap(),
+    literals: Map<Int, Number> = emptyMap(),
 ) {
+    private var literals: Map<Int, Number> = literals
+
 
     internal val callStack = CallStack()
-    internal val globalScope = callStack.currentSymbolTable()
+    internal var globalScope = callStack.currentSymbolTable()
+        private set
 
     init {
         val classes = mutableListOf<ClassDefinition>()
@@ -131,10 +134,7 @@ open class Interpreter(
             classes += it
         }
         callStack.builtinScope().init()
-        executionEnvironment.getGlobalProperties(globalScope).forEach {
-            it.attachToInterpreter(this)
-            globalScope.putPropertyHolder(it.transformedName!!, it.isMutable, it.accessor)
-        }
+        declareGlobalProperties()
         executionEnvironment.getBuiltinFunctions(globalScope).forEach {
             callStack.provideBuiltinFunction(it)
         }
@@ -145,6 +145,27 @@ open class Interpreter(
         classes.forEach { // do this again after registering functions again to make the post-resolution logic works
             it.attachToInterpreter(this)
         }
+    }
+
+    private fun declareGlobalProperties() {
+        executionEnvironment.getGlobalProperties(globalScope).forEach {
+            it.attachToInterpreter(this)
+            globalScope.putPropertyHolder(it.transformedName!!, it.isMutable, it.accessor)
+        }
+    }
+
+    /**
+     * Prepares a new run of the tree, with [literals] in place of the values parsed. The script's own declarations,
+     * its step count and its call stack start afresh; what the environment registered when this interpreter was made
+     * is kept, so a run costs only its evaluation rather than registering every class and function again.
+     */
+    fun reset(literals: Map<Int, Number> = emptyMap()) {
+        this.literals = literals
+        steps = 0
+        providedCallPosition = SourcePosition.NONE
+        globalScope = callStack.resetGlobalScope()
+        declareGlobalProperties()
+        globalScope.init()
     }
 
     fun symbolTable() = callStack.currentSymbolTable()
