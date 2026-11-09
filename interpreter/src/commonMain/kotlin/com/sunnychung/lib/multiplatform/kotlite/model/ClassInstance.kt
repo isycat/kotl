@@ -152,11 +152,18 @@ open class ClassInstance(
      * This method should not make use of parentInstance to avoid logic errors, e.g. same type parameter name resolved
      * to an unexpected type.
      */
-    private fun DataType.resolveTypeParameter(): DataType {
-        if (this !is TypeParameterType) return this
-        return typeArgumentByName[name]?.let {
+    private fun DataType.resolveTypeParameter(): DataType = when (this) {
+        is TypeParameterType -> typeArgumentByName[name]?.let {
             it.copyOf(isNullable = it.isNullable || isNullable)
         } ?: TODO()
+        // `(T) -> Int` of a `Box<Int>` is `(Int) -> Int`: a lambda the instance keeps is checked as this instance types it.
+        is FunctionType -> FunctionType(
+            arguments = arguments.map { it.resolveTypeParameter() },
+            returnType = returnType.resolveTypeParameter(),
+            isNullable = isNullable,
+            receiverType = receiverType?.resolveTypeParameter(),
+        )
+        else -> this
     }
 
     override fun compareTo(other: ComparableRuntimeValue<Comparable<Any>, Any>): Int {

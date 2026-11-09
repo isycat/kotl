@@ -654,6 +654,10 @@ open class Interpreter(
                     else -> throw UnsupportedOperationException()
                 }
 
+                if (function is VariableReferenceNode && function.ownerRef != null && callableType == CallableType.Property) {
+                    // `f(x)` in a member, `f` a property of the instance holding a lambda: `this.f` read, then called.
+                    return callHeld(function.eval(), replaceArguments)
+                }
                 if (function is VariableReferenceNode && function.ownerRef != null) {
                     return this.copy(
                         function = NavigationNode(
@@ -758,6 +762,8 @@ open class Interpreter(
 
                         return evalClassMemberAnyFunctionCall(subject as RuntimeValue, function, replaceArguments = replaceArguments)
                     }
+                    // `box.f(x)`, `f` a property holding a lambda: read, then called.
+                    CallableType.Property -> return callHeld(function.eval(), replaceArguments)
                     else -> {}
                 }
                 throw RuntimeException("Class Function `${function.member.name}` not found")
@@ -774,6 +780,14 @@ open class Interpreter(
         }
     }
 
+    /** Calls the lambda a property holds. */
+    private fun FunctionCallNode.callHeld(held: RuntimeValue, replaceArguments: Map<Int, RuntimeValue>): RuntimeValue =
+        if (held is LambdaValue) {
+            evalFunctionCall(held.value, extraSymbols = held.symbolRefs, replaceArguments = replaceArguments)
+        } else {
+            throw RuntimeException("${held.type()} is not callable")
+        }
+
     fun FunctionCallNode.evalFunctionCall(functionNode: CallableNode, extraSymbols: SymbolTable? = null, replaceArguments: Map<Int, RuntimeValue> = emptyMap()): RuntimeValue {
         return evalFunctionCall(this, functionNode, emptyMap(), emptyList(), extraSymbols, replaceArguments).result
     }
@@ -786,10 +800,12 @@ open class Interpreter(
         extraSymbols: SymbolTable? = null,
         replaceArguments: Map<Int, RuntimeValue> = emptyMap(),
         subject: RuntimeValue? = null,
+        /** The values of the arguments the caller evaluated already, by their index among the arguments. */
+        evaluated: Map<Int, RuntimeValue> = emptyMap(),
     ): FunctionCallResult {
         // TODO optimize to remove most loops
         val varargIndex = varargIndexOf(functionNode.valueParameters)
-        val values = callNode.arguments.mapIndexed { i, a -> replaceArguments[i] ?: a.value.eval() as RuntimeValue }
+        val values = callNode.arguments.mapIndexed { i, a -> evaluated[i] ?: replaceArguments[i] ?: a.value.eval() as RuntimeValue }
         val parameters = argumentParameters(
             argumentNames = callNode.arguments.map { it.name },
             isLastArgumentLambda = values.lastOrNull() is LambdaValue,
@@ -1201,6 +1217,10 @@ open class Interpreter(
 //    }
 
     fun FunctionCallNode.evalClassMemberAnyFunctionCall(subject: RuntimeValue, function: FunctionDeclarationNode, replaceArguments: Map<Int, RuntimeValue> = emptyMap()): RuntimeValue {
+        // The arguments are the caller's, evaluated before the call enters the receiver's scope: `box.of(this)` passes the
+        // caller's `this`. A lambda is made where it always was, as the functions that call it expect.
+        val values = arguments.indices.filter { arguments[it].value !is LambdaLiteralNode }
+            .associateWith { replaceArguments[it] ?: arguments[it].value.eval() as RuntimeValue }
         return evalClassMemberAnyFunctionCall(position, subject, function.receiver, function) { typeResolutions ->
             evalFunctionCall(
                 callNode = this.copy(function = function),
@@ -1209,6 +1229,7 @@ open class Interpreter(
                 extraTypeResolutions = typeResolutions /* type arguments */,
                 replaceArguments = replaceArguments,
                 subject = subject,
+                evaluated = values,
             )
         }
     }
