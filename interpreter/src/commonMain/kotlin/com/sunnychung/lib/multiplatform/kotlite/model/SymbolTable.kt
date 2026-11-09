@@ -18,17 +18,10 @@ open class SymbolTable(
     val isInitOnCreate: Boolean = true,
 ) {
     init {
+        // A table being made cannot be among its parent's ancestors, so only the immediate cycle can occur here; a
+        // walk up the whole chain on every scope (every call, every block) cost more than the scope itself.
         if (parentScope == this) {
             throw RuntimeException("There is an immediate cycle in symbol table hierarchy")
-        }
-
-        val visitedParents = mutableSetOf(this)
-        var parent = parentScope
-        while (parent != null) {
-            if (parent in visitedParents) {
-                throw RuntimeException("There is a cycle in symbol table hierarchy")
-            }
-            parent = parent.parentScope
         }
     }
 
@@ -68,35 +61,37 @@ open class SymbolTable(
     }
 
     internal lateinit var rootScope: SymbolTable
+
+    private fun hasRootScope() = ::rootScope.isInitialized
     val AnyType get() = AnyType()
-    lateinit var IntType: PrimitiveType
-        private set
-    lateinit var LongType: PrimitiveType
-        private set
-    lateinit var DoubleType: PrimitiveType
-        private set
-    lateinit var BooleanType: PrimitiveType
-        private set
-    lateinit var StringType: PrimitiveType
-        private set
-    lateinit var CharType: PrimitiveType
-        private set
-    lateinit var ByteType: PrimitiveType
-        private set
-    lateinit var NullableIntType: PrimitiveType
-        private set
-    lateinit var NullableLongType: PrimitiveType
-        private set
-    lateinit var NullableDoubleType: PrimitiveType
-        private set
-    lateinit var NullableBooleanType: PrimitiveType
-        private set
-    lateinit var NullableStringType: PrimitiveType
-        private set
-    lateinit var NullableCharType: PrimitiveType
-        private set
-    lateinit var NullableByteType: PrimitiveType
-        private set
+    private lateinit var ownIntType: PrimitiveType
+    val IntType: PrimitiveType get() = rootScope.ownIntType
+    private lateinit var ownLongType: PrimitiveType
+    val LongType: PrimitiveType get() = rootScope.ownLongType
+    private lateinit var ownDoubleType: PrimitiveType
+    val DoubleType: PrimitiveType get() = rootScope.ownDoubleType
+    private lateinit var ownBooleanType: PrimitiveType
+    val BooleanType: PrimitiveType get() = rootScope.ownBooleanType
+    private lateinit var ownStringType: PrimitiveType
+    val StringType: PrimitiveType get() = rootScope.ownStringType
+    private lateinit var ownCharType: PrimitiveType
+    val CharType: PrimitiveType get() = rootScope.ownCharType
+    private lateinit var ownByteType: PrimitiveType
+    val ByteType: PrimitiveType get() = rootScope.ownByteType
+    private lateinit var ownNullableIntType: PrimitiveType
+    val NullableIntType: PrimitiveType get() = rootScope.ownNullableIntType
+    private lateinit var ownNullableLongType: PrimitiveType
+    val NullableLongType: PrimitiveType get() = rootScope.ownNullableLongType
+    private lateinit var ownNullableDoubleType: PrimitiveType
+    val NullableDoubleType: PrimitiveType get() = rootScope.ownNullableDoubleType
+    private lateinit var ownNullableBooleanType: PrimitiveType
+    val NullableBooleanType: PrimitiveType get() = rootScope.ownNullableBooleanType
+    private lateinit var ownNullableStringType: PrimitiveType
+    val NullableStringType: PrimitiveType get() = rootScope.ownNullableStringType
+    private lateinit var ownNullableCharType: PrimitiveType
+    val NullableCharType: PrimitiveType get() = rootScope.ownNullableCharType
+    private lateinit var ownNullableByteType: PrimitiveType
+    val NullableByteType: PrimitiveType get() = rootScope.ownNullableByteType
 
     protected fun initPrimitiveTypes() {
         fun getPrimitiveClass(typeName: PrimitiveTypeName, isNullable: Boolean): ClassDefinition {
@@ -121,41 +116,27 @@ open class SymbolTable(
         }
 
         if (scopeLevel == 0) {
-            IntType = getPrimitiveType(PrimitiveTypeName.Int, isNullable = false)
-            LongType = getPrimitiveType(PrimitiveTypeName.Long, isNullable = false)
-            DoubleType = getPrimitiveType(PrimitiveTypeName.Double, isNullable = false)
-            BooleanType = getPrimitiveType(PrimitiveTypeName.Boolean, isNullable = false)
-            StringType = getPrimitiveType(PrimitiveTypeName.String, isNullable = false)
-            CharType = getPrimitiveType(PrimitiveTypeName.Char, isNullable = false)
-            ByteType = getPrimitiveType(PrimitiveTypeName.Byte, isNullable = false)
-            NullableIntType = getPrimitiveType(PrimitiveTypeName.Int, isNullable = true)
-            NullableLongType = getPrimitiveType(PrimitiveTypeName.Long, isNullable = true)
-            NullableDoubleType = getPrimitiveType(PrimitiveTypeName.Double, isNullable = true)
-            NullableBooleanType = getPrimitiveType(PrimitiveTypeName.Boolean, isNullable = true)
-            NullableStringType = getPrimitiveType(PrimitiveTypeName.String, isNullable = true)
-            NullableCharType = getPrimitiveType(PrimitiveTypeName.Char, isNullable = true)
-            NullableByteType = getPrimitiveType(PrimitiveTypeName.Byte, isNullable = true)
-        } else {
-            IntType = rootScope.IntType
-            LongType = rootScope.LongType
-            DoubleType = rootScope.DoubleType
-            BooleanType = rootScope.BooleanType
-            StringType = rootScope.StringType
-            CharType = rootScope.CharType
-            ByteType = rootScope.ByteType
-            NullableIntType = rootScope.NullableIntType
-            NullableLongType = rootScope.NullableLongType
-            NullableDoubleType = rootScope.NullableDoubleType
-            NullableBooleanType = rootScope.NullableBooleanType
-            NullableStringType = rootScope.NullableStringType
-            NullableCharType = rootScope.NullableCharType
-            NullableByteType = rootScope.NullableByteType
+            ownIntType = getPrimitiveType(PrimitiveTypeName.Int, isNullable = false)
+            ownLongType = getPrimitiveType(PrimitiveTypeName.Long, isNullable = false)
+            ownDoubleType = getPrimitiveType(PrimitiveTypeName.Double, isNullable = false)
+            ownBooleanType = getPrimitiveType(PrimitiveTypeName.Boolean, isNullable = false)
+            ownStringType = getPrimitiveType(PrimitiveTypeName.String, isNullable = false)
+            ownCharType = getPrimitiveType(PrimitiveTypeName.Char, isNullable = false)
+            ownByteType = getPrimitiveType(PrimitiveTypeName.Byte, isNullable = false)
+            ownNullableIntType = getPrimitiveType(PrimitiveTypeName.Int, isNullable = true)
+            ownNullableLongType = getPrimitiveType(PrimitiveTypeName.Long, isNullable = true)
+            ownNullableDoubleType = getPrimitiveType(PrimitiveTypeName.Double, isNullable = true)
+            ownNullableBooleanType = getPrimitiveType(PrimitiveTypeName.Boolean, isNullable = true)
+            ownNullableStringType = getPrimitiveType(PrimitiveTypeName.String, isNullable = true)
+            ownNullableCharType = getPrimitiveType(PrimitiveTypeName.Char, isNullable = true)
+            ownNullableByteType = getPrimitiveType(PrimitiveTypeName.Byte, isNullable = true)
         }
     }
 
     init {
         if (parentScope != null || scopeLevel == 0) {
-            rootScope = findScope(0)
+            // The root of a table is its parent's root, known already; finding it walked the whole chain.
+            rootScope = parentScope?.takeIf { scopeLevel != 0 && it.hasRootScope() }?.rootScope ?: findScope(0)
 
             if (isInitOnCreate && scopeLevel > 1) { // user scopes
                 init()
