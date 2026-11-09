@@ -3,6 +3,9 @@ package com.sunnychung.lib.multiplatform.kotlite.model
 import com.sunnychung.lib.multiplatform.kotlite.Interpreter
 import com.sunnychung.lib.multiplatform.kotlite.annotation.ModifyByAnalyzer
 
+/** A script's own extension property, as its accessors' extension functions and the property calling them. */
+class ScriptExtensionProperty(val getter: FunctionDeclarationNode, val setter: FunctionDeclarationNode?, val property: ExtensionProperty)
+
 class ExtensionProperty(
     val declaredName: String,
     val typeParameters: List<TypeParameter> = emptyList(),

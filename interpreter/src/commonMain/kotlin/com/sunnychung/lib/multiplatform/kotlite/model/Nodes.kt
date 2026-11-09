@@ -168,6 +168,8 @@ data class PropertyDeclarationNode(
     /** What the property is delegated to, written after `by`. */
     val delegate: ASTNode? = null,
     @ModifyByAnalyzer var delegation: PropertyDelegation? = null,
+    /** A script's extension property, `val Int.twice: Int get() = this * 2`: its accessors as extension functions. */
+    @ModifyByAnalyzer var extension: ScriptExtensionProperty? = null,
 ) : ASTNode {
     val type: TypeNode
         get() = declaredType ?: inferredType ?: throw SemanticException(position, "Could not infer type for property `$name`")

@@ -43,6 +43,8 @@ import com.sunnychung.lib.multiplatform.kotlite.model.ElvisOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.EnumEntryNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
 import com.sunnychung.lib.multiplatform.kotlite.model.ExtensionProperty
+import com.sunnychung.lib.multiplatform.kotlite.model.TypeParameter
+import com.sunnychung.lib.multiplatform.kotlite.model.ScriptExtensionProperty
 import com.sunnychung.lib.multiplatform.kotlite.model.FindCallableResult
 import com.sunnychung.lib.multiplatform.kotlite.model.ForNode
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionBodyFormat
@@ -820,6 +822,10 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             visitDelegated(modifier, isClassProperty)
             return
         }
+        if (receiver != null && accessors != null && !isClassProperty) {
+            visitExtension(modifier)
+            return
+        }
         if (declaredModifiers.contains(PropertyModifier.override)) {
             inferredModifiers += PropertyModifier.open
         }
@@ -876,6 +882,58 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         currentScope.registerTransformedSymbol(position, IdentifierClassifier.Property, transformedRefName!!, name)
 
         evaluateAndRegisterReturnType(this)
+    }
+
+    /**
+     * `val Int.twice: Int get() = this * 2`, a script's extension property: its getter, and setter for a `var`, are
+     * extension functions of the receiver, and the property, found as the provided ones are, calls them.
+     */
+    private fun PropertyDeclarationNode.visitExtension(modifier: Modifier) {
+        val receiver = receiver!!
+        val type = declaredType ?: throw SemanticException(position, "Extension property `$name` must declare its type")
+        if (initialValue != null) throw SemanticException(position, "Extension property `$name` cannot have an initial value")
+        val getterBody = accessors!!.getter?.body ?: throw SemanticException(position, "Extension property `$name` must have a getter")
+        if (isMutable && accessors.setter == null) throw SemanticException(position, "Extension property `$name` must have a setter")
+        val getter = FunctionDeclarationNode(
+            position = position,
+            name = "get-$name",
+            receiver = receiver,
+            declaredReturnType = type,
+            valueParameters = emptyList(),
+            body = getterBody,
+            typeParameters = typeParameters,
+        )
+        getter.visit(modifier = modifier)
+        val setter = accessors.setter?.let { written ->
+            FunctionDeclarationNode(
+                position = written.position,
+                name = "set-$name",
+                receiver = receiver,
+                declaredReturnType = TypeNode(written.position, "Unit", null, false),
+                valueParameters = written.valueParameters.map { it.copy(declaredType = it.declaredType ?: type) },
+                body = written.body,
+                typeParameters = typeParameters,
+            ).also { it.visit(modifier = modifier) }
+        }
+        fun typeArgumentsOf(typeArgs: Map<String, DataType>): Array<TypeNode> =
+            typeParameters.map { typeArgs[it.name]?.toTypeNode() ?: TypeNode(position, "Any", null, true) }.toTypedArray()
+        val property = ExtensionProperty(
+            declaredName = name,
+            typeParameters = typeParameters.map { TypeParameter(it.name, it.typeUpperBound?.descriptiveName()) },
+            receiver = receiver.descriptiveName(),
+            type = type.descriptiveName(),
+            getter = { interpreter, subject, typeArgs ->
+                interpreter.evalClassMemberAnyFunctionCall(position, subject, getter, emptyArray(), typeArgumentsOf(typeArgs))
+            },
+            setter = setter?.let { function ->
+                { interpreter, subject, value, typeArgs ->
+                    interpreter.evalClassMemberAnyFunctionCall(position, subject, function, arrayOf(value), typeArgumentsOf(typeArgs))
+                }
+            },
+        )
+        property.generateTransformedName()
+        currentScope.declareExtensionProperty(position, property.transformedName!!, property)
+        extension = ScriptExtensionProperty(getter, setter, property)
     }
 
     /**

@@ -454,6 +454,12 @@ open class Interpreter(
 
     fun PropertyDeclarationNode.eval() {
         val symbolTable = callStack.currentSymbolTable()
+        extension?.let { extension ->
+            extension.getter.eval()
+            extension.setter?.eval()
+            symbolTable.declareExtensionProperty(position, extension.property.transformedName!!, extension.property)
+            return
+        }
         val name = transformedRefName!!
         delegation?.let { delegation ->
             delegation.holder.eval()
@@ -1240,7 +1246,9 @@ open class Interpreter(
     }
 
     fun evalClassMemberAnyFunctionCall(position: SourcePosition, subject: RuntimeValue, function: CallableNode, arguments: Array<RuntimeValue?>, typeArguments: Array<TypeNode> = emptyArray()): RuntimeValue {
-        return evalClassMemberAnyFunctionCall(position, subject, subject.type().toTypeNode(), function) { typeResolutions ->
+        // An extension function names its receiver as it declares it, as a call written in the script does.
+        val receiverType = (function as? FunctionDeclarationNode)?.receiver ?: subject.type().toTypeNode()
+        return evalClassMemberAnyFunctionCall(position, subject, receiverType, function) { typeResolutions ->
             evalFunctionCall(
                 arguments = arguments,
                 typeArguments = typeArguments,
