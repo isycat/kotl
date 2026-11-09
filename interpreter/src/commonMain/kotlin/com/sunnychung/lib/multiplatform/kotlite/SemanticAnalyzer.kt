@@ -1277,6 +1277,19 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
     }
 
+    /**
+     * The type of the lambda [navigation]'s member property holds, when the member is such a property and no function of
+     * that name is there to call: `box.f(x)` calls what `box.f` holds, as Kotlin calls a property of a function type.
+     */
+    private fun heldLambdaType(navigation: NavigationNode, modifier: Modifier): FunctionTypeNode? = runCatching {
+        val subjectType = navigation.subject.type().toDataType().let { if (navigation.operator == "?.") it.copyOf(isNullable = false) else it }
+        val clazz = currentScope.findClass(subjectType.resolveTypeParameterAsUpperBound().nameWithNullable)?.first ?: return@runCatching null
+        val name = navigation.member.name
+        if (clazz.findMemberPropertyWithoutAccessor(name) == null || clazz.findMemberFunctionsByDeclaredName(name).isNotEmpty()) return@runCatching null
+        navigation.visit(modifier = modifier)
+        (navigation.type() as? FunctionTypeNode)?.takeIf { !it.isNullable }
+    }.getOrNull()
+
     /** Gives a generic call written where a type is expected that type, to infer what its own arguments leave open. */
     private fun expect(node: ASTNode?, type: TypeNode?) {
         if (node is FunctionCallNode && node.declaredTypeArguments.isEmpty() && type != null && !(type.name == "Unit" && !type.isNullable)) {
@@ -1479,7 +1492,13 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
 
             is NavigationNode -> {
-                /*val receiverType =*/ function.visit(modifier = modifier, IdentifierClassifier.Function)
+                // `box.f(x)`, `f` a property holding a lambda and no function of the name: the property read, and what it holds called.
+                val held = try {
+                    /*val receiverType =*/ function.visit(modifier = modifier, IdentifierClassifier.Function)
+                    null
+                } catch (failure: SemanticException) {
+                    heldLambdaType(function, modifier) ?: throw failure
+                }
 //                val lookupReceiverTypes = listOf(receiverType)
                 val receiverType = function.subject.type().unboxClassTypeAsCompanion().toDataType()
                 val lookupReceiverTypes = if (!receiverType.isNullable || function.operator == ".") {
@@ -1557,6 +1576,10 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 if (resolutions.size > 1) {
                     throw SemanticException(position, "Ambiguous function call for `${function.member.name}`. ${resolutions.size} candidates match:\n${resolutions.joinToString("") { "- ${it.toDisplayableSignature()}\n" }}")
                 }
+                if (held != null) {
+                    callableType = CallableType.Property
+                    FunctionInfo(valueParameters = held.parameterTypes.orEmpty(), typeParameters = emptyList(), receiverType = null, returnType = held.returnType!!)
+                } else {
                 val resolution = resolutions.firstOrNull()
                     ?: throw SemanticException(position, "No matching function `${function.member.name}` found for type ${receiverType.nameWithNullable}")
 
@@ -1622,6 +1645,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     receiverType = resolution.receiverType,
                     returnType = returnType
                 )
+                }
             }
 
             else -> { // including `{ ... }()`, `f!!()`, etc.
