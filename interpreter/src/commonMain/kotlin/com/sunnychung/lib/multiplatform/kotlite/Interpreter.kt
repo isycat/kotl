@@ -11,6 +11,7 @@ import com.sunnychung.lib.multiplatform.kotlite.error.controlflow.NormalReturnEx
 import com.sunnychung.lib.multiplatform.kotlite.extension.emptyToNull
 import com.sunnychung.lib.multiplatform.kotlite.extension.fullClassName
 import com.sunnychung.lib.multiplatform.kotlite.extension.isValidIntegerLiteralAssignToByte
+import com.sunnychung.lib.multiplatform.kotlite.extension.isValidIntegerLiteralAssignToLong
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeArguments
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeToUpperBound
 import com.sunnychung.lib.multiplatform.kotlite.model.ASTNode
@@ -469,8 +470,12 @@ open class Interpreter(
         if (initialValue != null) {
             var value = initialValue.eval()
             symbolTable.declareProperty(position, name, type, isMutable)
-            if (isValidIntegerLiteralAssignToByte(initialValue, symbolTable().assertToDataType(type))) {
+            val declared = symbolTable().assertToDataType(type)
+            if (isValidIntegerLiteralAssignToByte(initialValue, declared)) {
                 value = ByteValue((value as IntValue).value.toByte(), symbolTable())
+            } else if (isValidIntegerLiteralAssignToLong(initialValue, declared)) {
+                // The literal stays where it is written, as a Long one would.
+                value = (value as IntValue).let { LongValue(it.value.toLong(), symbolTable(), it.literal) }
             }
             symbolTable.assign(name, value as RuntimeValue)
         } else {

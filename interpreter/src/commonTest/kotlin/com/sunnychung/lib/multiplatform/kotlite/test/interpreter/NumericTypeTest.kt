@@ -45,6 +45,18 @@ class NumericTypeTest {
 /** Underscores and exponents in number literals reach the program as the numbers they write. */
 class NumberLiteralFormTest {
     @Test
+    fun anIntegerLiteralDeclaresALongAsKotlinTypesIt() {
+        val interpreter = interpreter("""
+            val a: Long = 4
+            val b: Long = -7
+            val c = a + b
+        """.trimIndent(), isDebug = false)
+        interpreter.eval()
+        val symbolTable = interpreter.callStack.currentSymbolTable()
+        assertEquals(listOf(4L, -7L, -3L), listOf("a", "b", "c").map { (symbolTable.findPropertyByDeclaredName(it) as LongValue).value })
+    }
+
+    @Test
     fun underscoresAndExponentsAreTheNumbersTheyWrite() {
         val interpreter = interpreter("""
             val a: Int = 1_000 + 2

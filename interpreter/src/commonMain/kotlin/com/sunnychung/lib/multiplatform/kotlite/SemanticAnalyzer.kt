@@ -6,6 +6,7 @@ import com.sunnychung.lib.multiplatform.kotlite.error.SemanticException
 import com.sunnychung.lib.multiplatform.kotlite.error.TypeMismatchException
 import com.sunnychung.lib.multiplatform.kotlite.extension.emptyToNull
 import com.sunnychung.lib.multiplatform.kotlite.extension.isValidIntegerLiteralAssignToByte
+import com.sunnychung.lib.multiplatform.kotlite.extension.isValidIntegerLiteralAssignToLong
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterType
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeArguments
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeToUpperBound
@@ -778,7 +779,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
             val subjectType = type.toDataType()
             readLiteralAssignedTo(initialValue, subjectType)
-            if (isValidIntegerLiteralAssignToByte(initialValue, subjectType)) {
+            if (isValidIntegerLiteralAssignToByte(initialValue, subjectType) || isValidIntegerLiteralAssignToLong(initialValue, subjectType)) {
                 // ok
             } else if (!subjectType.isAssignableFrom(valueType) && subjectType != valueType) {
                 throw TypeMismatchException(position, subjectType.descriptiveName, valueType.descriptiveName)
