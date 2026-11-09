@@ -167,6 +167,7 @@ open class Interpreter(
         classes.forEach { // do this again after registering functions again to make the post-resolution logic works
             it.attachToInterpreter(this)
         }
+        callStack.builtinScope().openTypeCache()
     }
 
     private fun declareGlobalProperties() {
