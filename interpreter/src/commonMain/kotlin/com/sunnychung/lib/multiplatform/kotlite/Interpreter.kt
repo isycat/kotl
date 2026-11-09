@@ -73,6 +73,8 @@ import com.sunnychung.lib.multiplatform.kotlite.model.LongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LongValue
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
+import com.sunnychung.lib.multiplatform.kotlite.model.argumentParameters
+import com.sunnychung.lib.multiplatform.kotlite.model.varargIndexOf
 import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyNode
 import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyValue
 import com.sunnychung.lib.multiplatform.kotlite.model.RuntimeValueAccessor
@@ -769,29 +771,28 @@ open class Interpreter(
         subject: RuntimeValue? = null,
     ): FunctionCallResult {
         // TODO optimize to remove most loops
-        val isVararg =
-            functionNode.valueParameters.firstOrNull()?.modifiers?.contains(FunctionValueParameterModifier.vararg)
-                ?: false
-        val callArguments = if (isVararg) {
-            callNode.arguments.map { a -> a.value.eval() as RuntimeValue? }.toTypedArray()
-        } else {
-            val callArguments = arrayOfNulls<RuntimeValue>(functionNode.valueParameters.size)
-            callNode.arguments.forEachIndexed { i, a ->
-                val value = replaceArguments[i] ?: a.value.eval() as RuntimeValue
-                val index = if (a.name != null) {
-                    functionNode.valueParameters.indexOfFirst { it.name == a.name }
-                } else if (i == callNode.arguments.lastIndex && value is LambdaValue) {
-                    functionNode.valueParameters.lastIndex
-                } else {
-                    a.index
-                }
-                if (index < 0) throw RuntimeException("Named argument `${a.name}` could not be found.")
-                callArguments[index] = value
+        val varargIndex = varargIndexOf(functionNode.valueParameters)
+        val values = callNode.arguments.mapIndexed { i, a -> replaceArguments[i] ?: a.value.eval() as RuntimeValue }
+        val parameters = argumentParameters(
+            argumentNames = callNode.arguments.map { it.name },
+            isLastArgumentLambda = values.lastOrNull() is LambdaValue,
+            parameterNames = functionNode.valueParameters.map { it.name },
+            varargIndex = varargIndex,
+        )
+        val callArguments = arrayOfNulls<RuntimeValue>(functionNode.valueParameters.size)
+        val varargValues = ArrayList<RuntimeValue>()
+        values.forEachIndexed { i, value ->
+            when (val index = parameters[i]) {
+                varargIndex -> varargValues += value
+                -1 -> throw RuntimeException("Named argument `${callNode.arguments[i].name}` could not be found.")
+                else -> callArguments[index] = value
             }
-            callArguments
         }
 
-        return evalFunctionCall(callArguments, callNode.typeArguments.toTypedArray(), callNode.position, functionNode, extraScopeParameters, extraTypeResolutions, extraSymbols, replaceArguments, subject)
+        return evalFunctionCall(
+            callArguments, callNode.typeArguments.toTypedArray(), callNode.position, functionNode, extraScopeParameters,
+            extraTypeResolutions, extraSymbols, replaceArguments, subject, varargValues.takeIf { varargIndex >= 0 },
+        )
     }
 
     fun evalFunctionCall(
@@ -803,19 +804,27 @@ open class Interpreter(
         extraTypeResolutions: List<TypeParameterNode>,
         extraSymbols: SymbolTable? = null,
         replaceArguments: Map<Int, RuntimeValue> = emptyMap(),
-        subject: RuntimeValue? = null
+        subject: RuntimeValue? = null,
+        /** The values a call gives the vararg parameter, the vararg's own place in [arguments] left empty. */
+        varargValues: List<RuntimeValue>? = null,
     ): FunctionCallResult {
-        val isVararg = functionNode.valueParameters.firstOrNull()?.modifiers?.contains(FunctionValueParameterModifier.vararg) ?: false
-        if (!isVararg && arguments.size != functionNode.valueParameters.size) {
+        val varargIndex = varargIndexOf(functionNode.valueParameters)
+        val isVararg = varargIndex >= 0
+        // Called with every value in [arguments], as a function whose sole parameter is a vararg was before others had one.
+        val (arguments, varargValues) = if (isVararg && varargValues == null) {
+            check(functionNode.valueParameters.size == 1) { "a vararg's values must be given apart where the function has other parameters" }
+            arrayOfNulls<RuntimeValue>(1) to arguments.filterNotNull()
+        } else {
+            arguments to varargValues
+        }
+        if (arguments.size != functionNode.valueParameters.size) {
             throw RuntimeException("Arguments size not match. Optional arguments should be specified as null.")
         }
 
-        if (!isVararg) {
-            arguments.forEachIndexed { index, it ->
-                val parameterNode = functionNode.valueParameters[index]
-                if (replaceArguments[index] == null && it == null && parameterNode.defaultValue == null) {
-                    throw RuntimeException("Missing parameter `${parameterNode.name} in function call ${functionNode.name}`")
-                }
+        arguments.forEachIndexed { index, it ->
+            val parameterNode = functionNode.valueParameters[index]
+            if (index != varargIndex && replaceArguments[index] == null && it == null && parameterNode.defaultValue == null) {
+                throw RuntimeException("Missing parameter `${parameterNode.name} in function call ${functionNode.name}`")
             }
         }
 
@@ -898,10 +907,10 @@ open class Interpreter(
             val valueParametersWithGenericsResolved = resolvedFunction?.resolvedValueParameterTypes
                 ?: functionNode.valueParameters
             val varargListValueArgument = if (isVararg) {
-                ListValue(arguments.filterNotNull().toList(), symbolTable().assertToDataType(functionNode.valueParameters.first().type), symbolTable())
+                ListValue(varargValues!!, symbolTable().assertToDataType(functionNode.valueParameters[varargIndex].type), symbolTable())
             } else null
             functionNode.valueParameters.forEachIndexed { index, it ->
-                if (!isVararg && !(functionNode is LambdaLiteralNode && it.name == "_")) {
+                if (index != varargIndex && !(functionNode is LambdaLiteralNode && it.name == "_")) {
                     val argumentType = valueParametersWithGenericsResolved[index].type
                     symbolTable.declareProperty(callPosition, it.transformedRefName!!, argumentType, false)
                     symbolTable.assign(
@@ -909,7 +918,7 @@ open class Interpreter(
                         value = replaceArguments[index] ?: arguments[index] ?: (it.defaultValue!!.eval() as RuntimeValue)
                             .also { arguments[index] = it }
                     )
-                } else if (isVararg) {
+                } else if (index == varargIndex) {
                     val argumentType = varargListValueArgument!!.type().toTypeNode()
                     symbolTable.declareProperty(callPosition, it.transformedRefName!!, argumentType, false)
                     symbolTable.assign(
@@ -917,7 +926,7 @@ open class Interpreter(
                         value = varargListValueArgument,
                     )
                 }
-                if (!isVararg && (it.type as? FunctionTypeNode)?.receiverType != null) {
+                if (index != varargIndex && (it.type as? FunctionTypeNode)?.receiverType != null) {
                     val type = it.type as FunctionTypeNode
 
                     fun findTypeParameters(typeNode: TypeNode, result: MutableSet<String>) {
@@ -968,7 +977,7 @@ open class Interpreter(
             }
 
             val arguments = if (isVararg) {
-                arrayOf(varargListValueArgument)
+                arguments.copyOf().also { it[varargIndex] = varargListValueArgument }
             } else {
                 arguments
             }

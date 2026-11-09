@@ -215,15 +215,6 @@ class SemanticAnalyzerSymbolTable(
                     it.name to it.typeUpperBoundOrAny()
                 })
                 try {
-                    if (callable.isVararg) {
-                        val functionArgType = currentSymbolTable.typeNodeToDataType(
-                            (callable.arguments.first() as FunctionValueParameterNode).type.resolveGenericParameterTypeToUpperBound(
-                                callable.typeParameters + (receiverClass?.typeParameters ?: emptyList())
-                            )
-                        )!!
-                        return@filter arguments.all { functionArgType.isConvertibleFrom(it.type) }
-                    }
-
                     if (callable.arguments.isEmpty()) {
                         return@filter arguments.isEmpty()
                     }
@@ -232,34 +223,31 @@ class SemanticAnalyzerSymbolTable(
                                 arguments.all { it.name == null } &&
                                 callable.arguments.foldIndexed(true) { i, acc, it -> acc && (it as DataType).isAssignableFrom(arguments[i].type) }
                         is FunctionValueParameterNode -> {
-                            if (arguments.size > callable.arguments.size) return@filter false
-                            val argumentsReordered = arrayOfNulls<FunctionCallArgumentInfo>(callable.arguments.size)
-                            val typeParameterMapping = mutableMapOf<String, DataType>()
-                            arguments.forEachIndexed { i, arg ->
-                                val newIndex = if (arg.name == null) {
-                                    if (i == arguments.lastIndex && arg.type is FunctionType) {
-                                        callable.arguments.lastIndex
-                                    } else {
-                                        i
-                                    }
-                                } else {
-                                    val findIndex = callable.arguments.indexOfFirst { (it as FunctionValueParameterNode).name == arg.name }
-                                    if (findIndex < 0) {
-                                        return@filter false
-                                    }
-                                    findIndex
-                                }
-                                argumentsReordered[newIndex] = arg
-                            }
-                            callable.arguments.foldIndexed(true) { i, acc, it ->
-                                val functionArg = it as FunctionValueParameterNode
-                                val callArg = argumentsReordered[i]
-                                acc && if (callArg == null) {
-                                    functionArg.defaultValue != null
-                                } else {
-                                    currentSymbolTable.typeNodeToDataType(functionArg.type)?.isConvertibleFrom(callArg.type) == true
-                                        || currentSymbolTable.assertToDataType(functionArg.type.resolveGenericParameterTypeToUpperBound(callable.typeParameters + (receiverClass?.typeParameters ?: emptyList()) )).isConvertibleFrom(callArg.type)
-                                    // TODO filter whether same type parameter always map to same argument
+                            val parameters = callable.arguments.map { it as FunctionValueParameterNode }
+                            val varargIndex = varargIndexOf(parameters)
+                            if (varargIndex < 0 && arguments.size > parameters.size) return@filter false
+                            val mapped = argumentParameters(
+                                argumentNames = arguments.map { it.name },
+                                isLastArgumentLambda = arguments.lastOrNull()?.type is FunctionType,
+                                parameterNames = parameters.map { it.name },
+                                varargIndex = varargIndex,
+                            )
+                            if (mapped.any { it < 0 }) return@filter false
+                            fun accepts(parameter: FunctionValueParameterNode, type: DataType) =
+                                currentSymbolTable.typeNodeToDataType(parameter.type)?.isConvertibleFrom(type) == true ||
+                                    currentSymbolTable.assertToDataType(
+                                        parameter.type.resolveGenericParameterTypeToUpperBound(
+                                            callable.typeParameters + (receiverClass?.typeParameters ?: emptyList()),
+                                        ),
+                                    ).isConvertibleFrom(type)
+                            // TODO filter whether same type parameter always map to same argument
+                            parameters.indices.all { p ->
+                                val given = arguments.indices.filter { mapped[it] == p }
+                                when {
+                                    p == varargIndex -> given.all { accepts(parameters[p], arguments[it].type) }
+                                    given.isEmpty() -> parameters[p].defaultValue != null
+                                    given.size > 1 -> false
+                                    else -> accepts(parameters[p], arguments[given.single()].type)
                                 }
                             }
                         }
