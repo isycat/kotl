@@ -73,6 +73,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.LongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LongValue
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
+import com.sunnychung.lib.multiplatform.kotlite.model.CallableReferenceNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DestructuringDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.util.wrapPrimitiveValueAsRuntimeValue
 import com.sunnychung.lib.multiplatform.kotlite.model.DelegatedValue
@@ -232,6 +233,7 @@ open class Interpreter(
                 parts.forEach { it.eval() }
                 UnitValue
             }
+            is CallableReferenceNode -> lambda!!.eval()
             is PropertyDeclarationNode -> this.eval()
             is ScriptNode -> this.eval()
             is TypeNode -> throw UnsupportedOperationException()

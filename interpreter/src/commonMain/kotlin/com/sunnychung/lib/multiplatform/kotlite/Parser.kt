@@ -45,6 +45,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.LambdaLiteralNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
+import com.sunnychung.lib.multiplatform.kotlite.model.CallableReferenceNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyAccessorsNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyModifier
@@ -1093,6 +1094,7 @@ open class Parser(protected val lexer: Lexer) {
                 if (currentToken.value == "(") {
                     return parenthesizedExpression()
                 }
+                if (isDoubleColonAt(currentToken)) return callableReference(receiver = null)
             }
             TokenType.Integer -> {
                 eat(TokenType.Integer)
@@ -1127,12 +1129,18 @@ open class Parser(protected val lexer: Lexer) {
                 }
 
                 val t = eat(TokenType.Identifier)
+                // `Type::member`: the colons follow the type's name without a space.
+                // (`currentToken` is this function's copy of the token it started at.)
+                if (isDoubleColonAt(this.currentToken) && areTokensConsecutive(t, this.currentToken)) {
+                    return callableReference(TypeNode(t.position, t.value as String, null, false))
+                }
                 return VariableReferenceNode(t.position, t.value as String)
             }
             TokenType.Symbol -> {
                 when (currentToken.value) {
                     "\"", "\"\"\"" -> return stringLiteral()
                     "{" -> return functionLiteral(label = label)
+                    ":" -> if (isDoubleColonAt(currentToken)) return callableReference(receiver = null)
                 }
             }
             // TODO other token types
@@ -1701,6 +1709,19 @@ open class Parser(protected val lexer: Lexer) {
      */
     /** Whether the `val` or `var` at the current token starts a destructuring: `val (`. */
     private fun peekIsDestructuring(): Boolean = peekNextToken().let { it.type == TokenType.Operator && it.value == "(" }
+
+    /** Whether [token], the current one, and the token after it are `::`, written together. */
+    private fun isDoubleColonAt(token: Token): Boolean =
+        token.value == ":" && lexer.code.getOrNull(token.position.index + 1) == ':'
+
+    /** `::name`, the receiver's type already read when there is one: a reference to a function or a property. */
+    private fun callableReference(receiver: TypeNode?): CallableReferenceNode {
+        // Inside parentheses the lexer reads a colon as an operator, elsewhere as a symbol.
+        val colons = eat(currentToken.type, ":")
+        eat(currentToken.type, ":")
+        val name = eat(TokenType.Identifier)
+        return CallableReferenceNode(receiver?.position ?: colons.position, receiver, name.value as String)
+    }
 
     /** `(a, b: T, _)`: the names a destructuring declares in order, each with its type if one is written. */
     fun multiVariableDeclaration(): List<Pair<String, TypeNode?>> {
