@@ -168,7 +168,7 @@ class ParserTest {
 
     @Test
     fun unsupportedModifier() {
-        assertFailsWith<ExpectTokenMismatchException> {
+        assertFailsWith<UnexpectedTokenException> {
             parser("""
                 abc fun f()
             """.trimIndent()).script()

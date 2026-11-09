@@ -2,5 +2,10 @@ package com.sunnychung.lib.multiplatform.kotlite.error
 
 import com.sunnychung.lib.multiplatform.kotlite.model.SourcePosition
 
-class TypeMismatchException(position: SourcePosition, expected: String, actual: String)
-    : SemanticException(position, "Expected type is `$expected`, but actual type is `$actual`")
+/** A value of type [actual] where [expected] is needed; [position] is the value's. */
+class TypeMismatchException(
+    position: SourcePosition,
+    val expected: String,
+    val actual: String,
+    detail: String = "Expected `$expected`, but this is `$actual`",
+) : SemanticException(position, detail)

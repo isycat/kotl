@@ -119,7 +119,7 @@ class EmbeddingTest {
         val semantic = assertFailsWith<SemanticException> {
             KotliteInterpreter("s", "val a = 1\nval b: String = a", ExecutionEnvironment())
         }
-        assertEquals(10, semantic.position.index, "a mismatch in a declaration is reported where the declaration starts")
+        assertEquals(26, semantic.position.index, "a mismatch in a declaration is reported where its value is")
         val lexical = assertFailsWith<ParseException> { KotliteInterpreter("s", "val c = '\\q'", ExecutionEnvironment()) }
         assertEquals(10, lexical.position?.index)
     }

@@ -1017,10 +1017,10 @@ class TypeInferenceTest {
     fun genericsInLambdaArgument1() {
         val interpreter = interpreter("""
             class MyPair<T1, T2>(val first: T1, val second: T2)
-            fun <K, V> MyPair<K, V>.do(operation: (K, V) -> Pair<V, K>): Pair<V, K> {
+            fun <K, V> MyPair<K, V>.swap(operation: (K, V) -> Pair<V, K>): Pair<V, K> {
                 return operation(first, second)
             }
-            val x = MyPair(123, "abc").do { key, value -> value to key }
+            val x = MyPair(123, "abc").swap { key, value -> value to key }
             val a = x.first
             val b = x.second
         """.trimIndent())
@@ -1036,10 +1036,10 @@ class TypeInferenceTest {
     fun genericsInLambdaArgument2() {
         val interpreter = interpreter("""
             class A
-            fun <K, V> A.do(operation: () -> Pair<V, K>): Pair<V, K> {
+            fun <K, V> A.swap(operation: () -> Pair<V, K>): Pair<V, K> {
                 return operation()
             }
-            val x = A().do { "abc" to 123 }
+            val x = A().swap { "abc" to 123 }
             val a = x.first
             val b = x.second
         """.trimIndent())

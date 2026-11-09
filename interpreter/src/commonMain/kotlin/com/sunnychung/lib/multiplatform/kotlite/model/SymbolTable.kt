@@ -2,6 +2,7 @@ package com.sunnychung.lib.multiplatform.kotlite.model
 
 import com.sunnychung.lib.multiplatform.kotlite.Parser
 import com.sunnychung.lib.multiplatform.kotlite.error.DuplicateIdentifierException
+import com.sunnychung.lib.multiplatform.kotlite.error.UnknownTypeException
 import com.sunnychung.lib.multiplatform.kotlite.error.IdentifierClassifier
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeArguments
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeToUpperBound
@@ -214,7 +215,7 @@ open class SymbolTable(
                     visitCache.throwErrorIfThereIsUnprocessedRepeatedType()
                 }
             }
-            ?: throw RuntimeException("Cannot resolve type ${type.descriptiveName()}")
+            ?: throw UnknownTypeException(type.descriptiveName())
     }
 
     /**
@@ -493,6 +494,10 @@ open class SymbolTable(
     }
 
     fun read(name: String, isThisScopeOnly: Boolean = false): RuntimeValue {
+        if (propertyValues[name] == null && propertyDeclarations.containsKey(name)) {
+            // `var w: Int` read before it is given a value: a failure of the script, where it reads it.
+            throw IllegalStateException("`${name.substringBefore('/')}` has no value yet: give it one before reading it")
+        }
         return propertyValues[name]?.read()
             ?: Unit.takeIf { !isThisScopeOnly }?.let { parentScope?.read(name) }
             ?: throw RuntimeException("The variable `$name` has not been declared")
@@ -510,6 +515,49 @@ open class SymbolTable(
         return propertyValues[name]
             ?: Unit.takeIf { !isThisScopeOnly }?.let { parentScope?.getPropertyHolder(name) }
             ?: throw RuntimeException("The variable `$name` has not been declared")
+    }
+
+    /** The names a script can write here: of the properties, functions and classes declared in this scope or around it. */
+    fun declaredNames(): Set<String> = buildSet {
+        var scope: SymbolTable? = this@SymbolTable
+        while (scope != null) {
+            scope.propertyDeclarations.keys.mapTo(this) { it.substringBefore('/') }
+            scope.functionDeclarations.values.mapTo(this) { it.name }
+            scope.classDeclarations.keys.mapTo(this) { it.substringAfterLast('.') }
+            scope = scope.parentScope
+        }
+    }
+
+    /** The names of the types a script can write here: of its classes and type aliases. */
+    fun typeNames(): Set<String> = buildSet {
+        var scope: SymbolTable? = this@SymbolTable
+        while (scope != null) {
+            scope.classDeclarations.keys.mapTo(this) { it.substringAfterLast('.') }
+            scope.typeAlias.keys.filterTo(this) { !it.endsWith("?") }
+            scope = scope.parentScope
+        }
+    }
+
+    /** The names of what a value of [type], of class [clazz], has here: its class's members and its extensions. */
+    fun memberNamesOf(type: DataType, clazz: ClassDefinition?): Set<String> = buildSet {
+        var member = clazz
+        while (member != null) {
+            member.memberFunctionsMap.values.mapTo(this) { it.name }
+            addAll(member.getAllMemberProperties().keys)
+            member = member.superClass
+        }
+        var scope: SymbolTable? = this@SymbolTable
+        while (scope != null) {
+            scope.extensionFunctionDeclarations.values
+                .filter { (receiver, _) -> runCatching { receiver.isConvertibleFrom(type) }.getOrDefault(false) }
+                .mapTo(this) { it.second.name }
+            scope.extensionProperties.values
+                .filter { property ->
+                    runCatching { property.receiverType?.let { typeNodeToDataType(it) }?.isConvertibleFrom(type) == true }.getOrDefault(false)
+                }
+                .mapTo(this) { it.declaredName }
+            scope = scope.parentScope
+        }
     }
 
     fun hasProperty(name: String, isThisScopeOnly: Boolean = false): Boolean {

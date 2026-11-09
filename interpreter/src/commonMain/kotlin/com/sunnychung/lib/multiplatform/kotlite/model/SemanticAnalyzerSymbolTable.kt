@@ -64,7 +64,8 @@ class SemanticAnalyzerSymbolTable(
     }
 
     // only use in semantic analyzer
-    private fun findAllMatchingCallables(currentSymbolTable: SymbolTable, originalName: String, receiverClass: ClassDefinition?, receiverType: DataType?, arguments: List<FunctionCallArgumentInfo>, modifierFilter: SearchFunctionModifier): List<FindCallableResult> {
+    // [arguments] null: every callable of the name, whatever it takes.
+    private fun findAllMatchingCallables(currentSymbolTable: SymbolTable, originalName: String, receiverClass: ClassDefinition?, receiverType: DataType?, arguments: List<FunctionCallArgumentInfo>?, modifierFilter: SearchFunctionModifier): List<FindCallableResult> {
         var thisScopeCandidates = mutableListOf<FindCallableResult>()
         if (receiverClass == null) {
             if (modifierFilter != SearchFunctionModifier.ConstructorOnly) findFunctionsByOriginalName(originalName, isThisScopeOnly = true).map {
@@ -211,6 +212,7 @@ class SemanticAnalyzerSymbolTable(
                 }
             }
             .filter { callable ->
+                if (arguments == null) return@filter true
                 declareTempTypeAlias(callable.typeParameters.map {
                     it.name to it.typeUpperBoundOrAny()
                 })
@@ -287,6 +289,15 @@ class SemanticAnalyzerSymbolTable(
             is DataType -> type
             else -> throw UnsupportedOperationException()
         }
+
+    /** Every callable named [originalName] here, whatever it takes: what a call none of them takes is told it could call. */
+    fun findCallablesNamed(currentSymbolTable: SymbolTable, originalName: String, receiverType: DataType?, modifierFilter: SearchFunctionModifier): List<FindCallableResult> {
+        val receiverClass = receiverType
+            ?.let { if (it is TypeParameterType) it.upperBound else it }
+            ?.let { findClass(it.nameWithNullable)?.first ?: return emptyList() }
+        return findAllMatchingCallables(currentSymbolTable, originalName, receiverClass, receiverType, null, modifierFilter)
+            .distinctBy { it.definition }
+    }
 
     // only use in semantic analyzer
     // this operation is expensive

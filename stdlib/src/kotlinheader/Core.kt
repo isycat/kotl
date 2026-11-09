@@ -15,6 +15,7 @@ fun repeat(times: Int, action: (Int) -> Unit)
 fun <T> T.takeIf(predicate: (T) -> Boolean): T?
 fun <T> T.takeUnless(predicate: (T) -> Boolean): T?
 fun TODO(): Nothing
+fun error(message: Any): Nothing
 fun check(value: Boolean)
 fun check(value: Boolean, lazyMessage: () -> Any)
 nullaware fun <T : Any> checkNotNull(value: T?): T

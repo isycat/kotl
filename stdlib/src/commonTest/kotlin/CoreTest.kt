@@ -1,3 +1,4 @@
+import com.sunnychung.lib.multiplatform.kotlite.error.EvaluateRuntimeException
 import com.sunnychung.lib.multiplatform.kotlite.model.BooleanValue
 import com.sunnychung.lib.multiplatform.kotlite.model.DoubleValue
 import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
@@ -10,6 +11,27 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
 class CoreTest {
+    /** A run that the script's own exception, a Kotlin [className] where the script runs, ends. */
+    private fun assertScriptThrows(className: String, message: String?, run: () -> Unit) {
+        val thrown = assertFailsWith<EvaluateRuntimeException> { run() }
+        assertEquals(className, thrown.error.externalExceptionClassName)
+        assertEquals(message, thrown.error.message)
+    }
+
+    @Test
+    fun error() {
+        val env = ExecutionEnvironment().apply {
+            install(CoreLibModule())
+        }
+        val interpreter = interpreter("""
+            var a = 0
+            ++a
+            error("too wide")
+            ++a
+        """.trimIndent(), executionEnvironment = env, isDebug = true)
+        assertScriptThrows("IllegalStateException", "too wide") { interpreter.eval() }
+        assertEquals(1, (interpreter.symbolTable().findPropertyByDeclaredName("a") as IntValue).value)
+    }
 
     @Test
     fun pairToList() {
@@ -137,9 +159,7 @@ class CoreTest {
             check(false) { "error message" }
             ++a
         """.trimIndent(), executionEnvironment = env, isDebug = true)
-        assertFailsWith<IllegalStateException> {
-            interpreter.eval()
-        }
+        assertScriptThrows("IllegalStateException", "Check failed.") { interpreter.eval() }
         val symbolTable = interpreter.symbolTable()
         assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
     }
@@ -160,9 +180,7 @@ class CoreTest {
             require(false)
             ++a
         """.trimIndent(), executionEnvironment = env, isDebug = true)
-        assertFailsWith<IllegalArgumentException> {
-            interpreter.eval()
-        }
+        assertScriptThrows("IllegalArgumentException", "error message") { interpreter.eval() }
         val symbolTable = interpreter.symbolTable()
         assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
     }
@@ -184,9 +202,7 @@ class CoreTest {
             val e = checkNotNull(f(-9990)) { "error message" }
             ++a
         """.trimIndent(), executionEnvironment = env, isDebug = true)
-        assertFailsWith<IllegalStateException> {
-            interpreter.eval()
-        }
+        assertScriptThrows("IllegalStateException", "Required value was null.") { interpreter.eval() }
         val symbolTable = interpreter.symbolTable()
         assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
         assertEquals(123, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
@@ -203,9 +219,7 @@ class CoreTest {
             TODO()
             ++a
         """.trimIndent(), executionEnvironment = env, isDebug = true)
-        assertFailsWith<NotImplementedError> {
-            interpreter.eval()
-        }
+        assertScriptThrows("NotImplementedError", "An operation is not implemented.") { interpreter.eval() }
         val symbolTable = interpreter.symbolTable()
         assertEquals(0, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
     }
