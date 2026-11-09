@@ -199,6 +199,11 @@ class PropertyDelegation(
  * `val (a, b) = value`: [holder] keeps the value in a property no script can name, and each of [parts] is a property
  * initialised with the holder's `componentN()`; a `_` declares nothing.
  */
+/** Declarations one written declaration stands for, in the scope it is written in: `object X` is a class and its instance. */
+data class DeclarationsNode(override val position: SourcePosition, val nodes: List<ASTNode>) : ASTNode {
+    override fun toMermaid(): String = "${generateId()}[\"Declarations\"]"
+}
+
 data class DestructuringDeclarationNode(
     override val position: SourcePosition,
     val holder: PropertyDeclarationNode,

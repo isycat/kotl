@@ -27,6 +27,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.DoubleNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ElvisOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.EnumEntryNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ForNode
+import com.sunnychung.lib.multiplatform.kotlite.model.DeclarationsNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DestructuringDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.SearchFunctionModifier
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionBodyFormat
@@ -72,8 +73,14 @@ import com.sunnychung.lib.multiplatform.kotlite.model.WhenSubjectNode
 import com.sunnychung.lib.multiplatform.kotlite.model.WhileNode
 
 val ACCEPTED_MODIFIERS = setOf(
-    "open", "override", "operator", "vararg", "enum", "abstract", "infix", "nullaware"
+    "open", "override", "operator", "vararg", "enum", "abstract", "infix", "nullaware", "data", "sealed"
 )
+
+/** Modifiers that are also names a script may give a variable: `data`. */
+private val SOFT_MODIFIERS = setOf("data", "sealed")
+
+/** What a declaration a modifier is written before can start with. */
+private val DECLARATION_STARTS = setOf("class", "interface", "object", "fun", "val", "var") + ACCEPTED_MODIFIERS
 
 /**
  * Reference grammar: https://kotlinlang.org/spec/syntax-and-grammar.html#grammar-rule-expression
@@ -2487,12 +2494,15 @@ open class Parser(protected val lexer: Lexer) {
      *     [({NL} classBody) | ({NL} enumClassBody)]
      */
     fun classDeclaration(modifiers: Set<String>): ClassDeclarationNode {
-        val modifiers = modifiers.toClassModifiers()
         if (!currentToken.`is`(TokenType.Identifier, "class") && !currentToken.`is`(TokenType.Identifier, "interface")) {
             throw ExpectTokenMismatchException("\"class\" or \"interface\"", currentToken.position)
         }
         val t = eat(TokenType.Identifier)
         val isInterface = t.value == "interface"
+        val isData = "data" in modifiers
+        // A sealed class is an abstract one; its subclasses are the script's own, and `when` asks for `else` all the same.
+        val modifiers = (modifiers - "data" - "sealed").toClassModifiers() +
+            if ("sealed" in modifiers && !isInterface) setOf(ClassModifier.abstract) else emptySet()
         repeatedNL()
         val name = userDefinedIdentifier()
         var token = currentTokenExcludingNL()
@@ -2525,6 +2535,9 @@ open class Parser(protected val lexer: Lexer) {
                 declarations = classBody(isInterface = isInterface)
             }
         }
+        if (isData) {
+            declarations = declarations + dataClassMembers(t.position, name, typeParameters, primaryConstructor, declarations)
+        }
         return ClassDeclarationNode(
             position = t.position,
             name = name,
@@ -2536,6 +2549,90 @@ open class Parser(protected val lexer: Lexer) {
             declarations = declarations,
             enumEntries = enumEntries,
         )
+    }
+
+    /**
+     * What Kotlin gives a data class: `componentN()` for its properties in order, `copy(...)` taking each as it is,
+     * and `equals`, `hashCode` and `toString` of those properties, where the class does not write its own.
+     */
+    private fun dataClassMembers(
+        position: SourcePosition,
+        name: String,
+        typeParameters: List<TypeParameterNode>,
+        constructor: ClassPrimaryConstructorNode?,
+        declared: List<ASTNode>,
+    ): List<ASTNode> {
+        val properties = constructor?.parameters.orEmpty().filter { it.isProperty }
+        if (properties.isEmpty()) throw ParseException(position = position, message = "Data class `$name` must have a property in its primary constructor")
+        val written = declared.filterIsInstance<FunctionDeclarationNode>().map { it.name }.toSet()
+        val type = name + typeParameters.takeIf { it.isNotEmpty() }?.joinToString(", ", "<", ">") { it.name }.orEmpty()
+        val anyType = name + typeParameters.takeIf { it.isNotEmpty() }?.joinToString(", ", "<", ">") { "*" }.orEmpty()
+        val names = properties.map { it.parameter.name }
+        val source = buildString {
+            append("{\n")
+            names.forEachIndexed { i, property -> append("operator fun component${i + 1}() = $property\n") }
+            val parameters = properties.joinToString(", ") { "${it.parameter.name}: ${it.parameter.declaredType!!.descriptiveName()} = this.${it.parameter.name}" }
+            append("fun copy($parameters): $type = $type(${names.joinToString(", ")})\n")
+            if ("equals" !in written) {
+                append("override fun equals(other: Any?): Boolean = other is $anyType")
+                names.forEach { append(" && $it == other.$it") }
+                append("\n")
+            }
+            if ("toString" !in written) {
+                append("override fun toString(): String = \"$name(${names.joinToString(", ") { "$it=\${$it}" }})\"\n")
+            }
+            if ("hashCode" !in written) append("override fun hashCode(): Int = toString().hashCode()\n")
+            append("}")
+        }
+        return Parser(Lexer(lexer.filename, source)).classBody(isInterface = false)
+    }
+
+    /**
+     * `object Name [: supertypes] [classBody]`: a class of that name and its one instance, a `val` of the same name.
+     */
+    fun objectDeclaration(modifiers: Set<String>): DeclarationsNode {
+        val t = eat(TokenType.Identifier, "object")
+        repeatedNL()
+        val name = userDefinedIdentifier()
+        val superInvocations = if (isCurrentTokenExcludingNL(TokenType.Symbol, ":")) {
+            repeatedNL()
+            eat(TokenType.Symbol, ":")
+            repeatedNL()
+            delegationSpecifiers()
+        } else null
+        val declarations = if (isCurrentTokenExcludingNL(TokenType.Symbol, "{")) {
+            repeatedNL()
+            classBody(isInterface = false)
+        } else emptyList()
+        val clazz = ClassDeclarationNode(
+            position = t.position,
+            name = name,
+            isInterface = false,
+            declaredModifiers = (modifiers - "data").toClassModifiers(),
+            typeParameters = emptyList(),
+            primaryConstructor = null,
+            superInvocations = superInvocations,
+            declarations = declarations + if ("data" in modifiers) {
+                Parser(Lexer(lexer.filename, "{\noverride fun toString(): String = \"$name\"\n}")).classBody(isInterface = false)
+            } else emptyList(),
+            enumEntries = emptyList(),
+        )
+        val instance = PropertyDeclarationNode(
+            position = t.position,
+            name = name,
+            declaredModifiers = emptySet(),
+            typeParameters = emptyList(),
+            receiver = null,
+            declaredType = TypeNode(t.position, name, null, false),
+            isMutable = false,
+            initialValue = FunctionCallNode(
+                function = VariableReferenceNode(t.position, name),
+                arguments = emptyList(),
+                declaredTypeArguments = emptyList(),
+                position = t.position,
+            ),
+        )
+        return DeclarationsNode(t.position, listOf(clazz, instance))
     }
 
     /**
@@ -2561,6 +2658,7 @@ open class Parser(protected val lexer: Lexer) {
                 }
                 "fun" -> return functionDeclaration(modifiers ?: emptySet(), isProcessBody = !isInterface)
                 "class", "interface" -> return classDeclaration(modifiers ?: emptySet())
+                "object" -> return objectDeclaration(modifiers ?: emptySet())
                 in ACCEPTED_MODIFIERS -> {
                     if (modifiers == null) {
                         modifiers = modifiers()
@@ -2712,7 +2810,11 @@ open class Parser(protected val lexer: Lexer) {
         if (currentToken.type == TokenType.Identifier) {
             when (currentToken.value) {
                 "interface" -> return declaration(isInterface = true)
-                "val", "var", "fun", "class", in ACCEPTED_MODIFIERS -> return declaration(isInterface = false)
+                // `data` and `sealed` are modifiers only before a declaration; `data.size` reads a variable.
+                in SOFT_MODIFIERS -> if (peekNextToken().let { it.type == TokenType.Identifier && it.value in DECLARATION_STARTS }) {
+                    return declaration(isInterface = false)
+                }
+                "val", "var", "fun", "class", "object", in ACCEPTED_MODIFIERS -> return declaration(isInterface = false)
                 "for", "while", "do" -> return loopStatement()
             }
         }

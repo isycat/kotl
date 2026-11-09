@@ -5,6 +5,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.ASTNode
 import com.sunnychung.lib.multiplatform.kotlite.model.AsOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.AssignmentNode
 import com.sunnychung.lib.multiplatform.kotlite.model.BinaryOpNode
+import com.sunnychung.lib.multiplatform.kotlite.model.DeclarationsNode
 import com.sunnychung.lib.multiplatform.kotlite.model.BlockNode
 import com.sunnychung.lib.multiplatform.kotlite.model.BooleanNode
 import com.sunnychung.lib.multiplatform.kotlite.model.BreakNode
@@ -99,6 +100,7 @@ open class CodeGenerator(protected val node: ASTNode, val isPrintDebugInfo: Bool
             is NullNode -> this.generate()
             is KPropertyNode -> "::$name"
             is DestructuringDeclarationNode -> (listOf(holder) + parts).joinToString("\n") { it.generate() }
+            is DeclarationsNode -> nodes.joinToString("\n") { it.generate() }
             is CallableReferenceNode -> "${receiver?.name.orEmpty()}::$name"
             is PropertyDeclarationNode -> this.generate()
             is ReturnNode -> this.generate()

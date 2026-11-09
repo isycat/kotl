@@ -67,6 +67,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NothingType
 import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
 import com.sunnychung.lib.multiplatform.kotlite.model.CallableReferenceNode
+import com.sunnychung.lib.multiplatform.kotlite.model.DeclarationsNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DestructuringDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.argumentParameters
 import com.sunnychung.lib.multiplatform.kotlite.model.varargIndexOf
@@ -423,6 +424,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 holder.visit(modifier = modifier)
                 parts.forEach { it.visit(modifier = modifier) }
             }
+            is DeclarationsNode -> nodes.forEach { it.visit(modifier = modifier) }
             is CallableReferenceNode -> lambdaOf(this).visit(modifier = modifier)
             is PropertyDeclarationNode -> this.visit(modifier = modifier)
             is ScriptNode -> this.visit(modifier = modifier)
@@ -3193,6 +3195,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             is ValueNode -> TODO()
             is KPropertyNode -> TypeNode(position, "KProperty", listOf(KPropertyClass.VALUE_TYPE), false)
             is DestructuringDeclarationNode -> typeRegistry["Unit"]!!
+            is DeclarationsNode -> typeRegistry["Unit"]!!
             is CallableReferenceNode -> lambdaOf(this).type(modifier = modifier)
             is VariableReferenceNode -> this.type(modifier = modifier)
             is WhileNode -> typeRegistry["Unit"]!!
@@ -3342,8 +3345,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
     // e.g. `name()`, where name is a VariableReferenceNode
     fun VariableReferenceNode.type(modifier: ResolveTypeModifier = ResolveTypeModifier()) = type ?: (
-            currentScope.findClass(variableName)
-                ?.let { ClassTypeNode(TypeNode(position, variableName, null, false)) }
+            // A property of the name comes first, as an object's instance does before its class: `Config.count`.
+            currentScope.getPropertyTypeOrNull(variableName)?.first?.type?.toTypeNode()
+                ?: currentScope.findClass(variableName)?.let { ClassTypeNode(TypeNode(position, variableName, null, false)) }
                 ?: currentScope.findFunctionsByOriginalName(variableName).firstOrNull()?.let { FunctionTypeNode(position = it.first.position, parameterTypes = null, returnType = null, isNullable = false) }
                 ?: currentScope.getPropertyType(variableName).first.type.toTypeNode()!!
             ).also { type = it }
