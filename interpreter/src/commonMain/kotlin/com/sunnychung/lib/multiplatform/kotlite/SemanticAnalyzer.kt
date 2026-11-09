@@ -124,6 +124,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     var variableDefIndex = 0
     val symbolRecorders = mutableListOf<SymbolReferenceSet>()
 
+    /** The builders whose lambdas are being read, innermost last: see [BuilderInference]. */
+    private val builderInferences = mutableListOf<BuilderInference>()
+
     private val literalsReadSet = mutableSetOf<Int>()
 
     /**
@@ -1290,6 +1293,77 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         (navigation.type() as? FunctionTypeNode)?.takeIf { !it.isNullable }
     }.getOrNull()
 
+    /**
+     * The builder inference of a call whose open type parameters [open] only a receiver lambda's receiver mentions, as
+     * `MutableList<E>` of `buildList`, or null when it has none.
+     */
+    private fun FunctionCallNode.builderInferenceOf(open: Set<String>, parameters: List<Any>, mapped: List<Int>): BuilderInference? {
+        if (open.isEmpty()) return null
+        val receiver = lambdaTypes(parameters, mapped).firstNotNullOfOrNull { type -> type.receiverType?.takeIf { it.mentionsAny(open) } }
+            ?: return null
+        return BuilderInference(receiver, open)
+    }
+
+    /**
+     * Kotlin's builder inference: a builder's lambda is read with its receiver's open type parameters at their bounds,
+     * `MutableList<Any?>` for `buildList`, and each call it makes on that receiver, `add(1)`, says through its declared
+     * parameters what the open type parameters are: `E` is `Int`. Calls on another receiver say nothing.
+     */
+    private inner class BuilderInference(private val receiver: TypeNode, private val open: Set<String>) {
+        private val calls = mutableListOf<Pair<FunctionCallNode, FindCallableResult>>()
+
+        fun record(call: FunctionCallNode, navigation: NavigationNode, subjectType: DataType, resolution: FindCallableResult) {
+            val subject = navigation.subject
+            if (subject !is VariableReferenceNode || subject.variableName != "this" || subjectType.name != receiver.name) return
+            if (calls.none { it.first === call }) calls += call to resolution
+        }
+
+        fun solve(): Map<String, TypeNode> {
+            val solved = mutableMapOf<String, TypeNode>()
+            calls.forEach { (call, resolution) ->
+                val function = resolution.definition as? FunctionDeclarationNode ?: return@forEach
+                val declaredReceiver = function.receiver ?: resolution.receiverType ?: return@forEach
+                val calleeOpen = function.typeParameters.map { it.name }.toSet()
+                // The callee's receiver, `MutableCollection<T>`, as the builder's receiver sees it: `MutableCollection<E>`.
+                val callee = mutableMapOf<String, TypeNode>()
+                unify(declaredReceiver, receiverAs(declaredReceiver.name) ?: return@forEach, calleeOpen, callee)
+                if (call.arguments.any { it.name != null }) return@forEach
+                call.arguments.forEachIndexed { i, argument ->
+                    if (argument.value is LambdaLiteralNode || argument.value is CallableReferenceNode) return@forEachIndexed
+                    val parameter = function.valueParameters.getOrNull(i) ?: return@forEachIndexed
+                    if (FunctionValueParameterModifier.vararg in parameter.modifiers) return@forEachIndexed
+                    val declared = parameter.type.resolveGenericParameterTypeArguments(callee)
+                    unify(declared, argument.type(), open, solved)
+                }
+            }
+            return solved
+        }
+
+        /** The builder's receiver as its supertype [className], in terms of the open type parameters. */
+        private fun receiverAs(className: String): TypeNode? {
+            val clazz = currentScope.findClass(receiver.name)?.first ?: return null
+            val resolutions = ClassMemberResolver.create(currentScope, clazz, receiver.arguments)?.genericResolutionsByTypeName ?: return null
+            val target = currentScope.findClass(className)?.first ?: return null
+            val arguments = resolutions[target.fullQualifiedName] ?: return null
+            return TypeNode(SourcePosition.NONE, className, target.typeParameters.map { arguments[it.name] ?: return null }.emptyToNull(), false)
+        }
+
+        /** What [declared], naming [names], is where [actual] is given for it, added to [into]. */
+        private fun unify(declared: TypeNode, actual: TypeNode, names: Set<String>, into: MutableMap<String, TypeNode>) {
+            if (declared.name in names) {
+                val given = if (declared.isNullable && actual.isNullable) actual.copy(isNullable = false) else actual
+                into[declared.name] = into[declared.name]?.let { superTypeOf(it, given) } ?: given
+                return
+            }
+            val seen = if (declared.name == actual.name) {
+                actual
+            } else {
+                (actual.toDataType() as? ObjectType)?.findSuperType(declared.name)?.toTypeNode() ?: return
+            }
+            declared.arguments?.zip(seen.arguments.orEmpty())?.forEach { (d, a) -> unify(d, a, names, into) }
+        }
+    }
+
     /** Gives a generic call written where a type is expected that type, to infer what its own arguments leave open. */
     private fun expect(node: ASTNode?, type: TypeNode?) {
         if (node is FunctionCallNode && node.declaredTypeArguments.isEmpty() && type != null && !(type.name == "Unit" && !type.isNullable)) {
@@ -1395,6 +1469,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
         // visit argument must before evaluating type
         arguments.forEach {
+            (it.value as? FunctionCallNode)?.isArgument = true
             it.visit(modifier = modifier.copy(isSkipGenerics = true))
         }
 
@@ -1582,6 +1657,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 } else {
                 val resolution = resolutions.firstOrNull()
                     ?: throw SemanticException(position, "No matching function `${function.member.name}` found for type ${receiverType.nameWithNullable}")
+                builderInferences.lastOrNull()?.record(this, function, receiverType, resolution)
 
                 if (function.subject is VariableReferenceNode && function.subject.variableName == "super") {
                     if (resolution.definition is FunctionDeclarationNode && FunctionModifier.abstract in resolution.definition.modifiers) {
@@ -1870,7 +1946,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         inferTypeArgumentsFromOtherArguments(isSkipGenerics = true)
         argumentInfos = evaluateArguments() // update upper bounds of generic lambda
 
-        if (modifier.isSkipGenerics &&
+        if (modifier.isSkipGenerics && isArgument &&
             isWaitingForExpectedType(typeParameters, tpResolutions, functionArgumentAndReturnTypeDeclarations.valueParameters, callArgumentMappedIndexes)
         ) {
             // An argument of a call not resolved yet: that call gives the expected type, and visits this one again.
@@ -1910,11 +1986,25 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
         }
 
+        // A type parameter only a receiver lambda's receiver mentions is inferred from what the lambda does with that
+        // receiver, as Kotlin's builder inference: `E` of `buildList { add(1) }` from `add`.
+        val builder = if (declaredTypeArguments.isEmpty()) {
+            builderInferenceOf(typeParameters.map { it.name }.toSet() - tpResolutions.keys, functionArgumentAndReturnTypeDeclarations.valueParameters, callArgumentMappedIndexes)
+        } else {
+            null
+        }
+        builder?.let { builderInferences += it }
+
         // revisit to resolve generic lambda type parameters
         // visit argument must before evaluating type
-        arguments.forEach {
-            it.visit(modifier = modifier.copy(isSkipGenerics = false))
+        try {
+            arguments.forEach {
+                it.visit(modifier = modifier.copy(isSkipGenerics = false))
+            }
+        } finally {
+            builder?.let { builderInferences.removeLast() }
         }
+        builder?.solve()?.forEach { (name, type) -> if (name !in tpResolutions) tpResolutions[name] = type }
 
         // use resolved type parameters in generic lambda arguments to resolve function type parameters
         inferTypeArgumentsFromOtherArguments(isSkipGenerics = false)

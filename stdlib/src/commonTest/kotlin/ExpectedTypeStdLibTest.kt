@@ -33,6 +33,19 @@ class ExpectedTypeStdLibTest {
     }
 
     @Test
+    fun aBuilderInfersItsTypeFromWhatItsLambdaAdds() {
+        val code = """
+            val a = buildList { add(1); add(2) }.sum()
+            val b = buildList { for (i in 1..3) add(i * 2) }.sum()
+            val c = buildSet { add("x"); addAll(listOf("y", "x")) }.joinToString(",")
+            val d = buildMap { put("one", 1); put("two", 2) }.map { (k, v) -> k + v }.joinToString(",")
+            val e = buildList { add(buildList { add(3) }.sum()) }.sum()
+            val all = "${'$'}a ${'$'}b ${'$'}c ${'$'}d ${'$'}e"
+        """
+        assertEquals(listOf("3 12 x,y one1,two2 3"), texts(code, "all"))
+    }
+
+    @Test
     fun aBuilderTakesItsTypeFromWhereItGoes() {
         val code = """
             val xs: List<Int> = buildList { add(1); add(2) }
