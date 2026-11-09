@@ -494,17 +494,14 @@ fun FunctionDeclarationNode.toSignature(symbolTable: SemanticAnalyzerSymbolTable
     with (symbolTable) {
         val typeParameters = (symbolTable.listTypeAliasInAllScopes() + typeParameters /* typeParameters has higher precedence */)
             .associateBy { it.name }
-        return (receiver?.let { "${it.descriptiveName()}/" } ?: "") + name + "//" + valueParameters.joinToString("/") {
-            if (typeParameters.containsKey(it.type.name)) {
-                val typeUpperBound = typeParameters[it.type.name]!!.typeUpperBound
-                typeUpperBound?.toClass()?.fullQualifiedName ?: "Any?"
-            } else {
-                it.type
-                    .let { findClass(it.name)?.first }
-                    ?.fullQualifiedName
-                    ?: it.type.descriptiveName() // TODO this is dirty. any way to get upper bound type name?
-            }
+        fun nameOf(type: TypeNode): String = when {
+            typeParameters.containsKey(type.name) -> typeParameters[type.name]!!.typeUpperBound?.toClass()?.fullQualifiedName ?: "Any?"
+            // Overloads may differ only in what a function-type parameter returns, as `sumOf` does.
+            type is FunctionTypeNode -> "Function->" + (type.returnType?.let(::nameOf) ?: "?")
+            else -> findClass(type.name)?.first?.fullQualifiedName
+                ?: type.descriptiveName() // TODO this is dirty. any way to get upper bound type name?
         }
+        return (receiver?.let { "${it.descriptiveName()}/" } ?: "") + name + "//" + valueParameters.joinToString("/") { nameOf(it.type) }
     }
 }
 

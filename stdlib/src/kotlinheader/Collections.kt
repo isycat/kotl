@@ -169,6 +169,12 @@ fun <T> MutableList<T>.removeLastOrNull(): T?
 fun <T> MutableCollection<T>.retainAll(elements: Collection<T>): Boolean
 fun <T> MutableList<T>.retainAll(predicate: (T) -> Boolean): Boolean
 fun <T> Iterable<T>.reversed(): List<T>
+fun <T> Iterable<T>.reduce(operation: (acc: T, T) -> T): T
+fun <T> Iterable<T>.reduceIndexed(operation: (index: Int, acc: T, T) -> T): T
+fun <T> Iterable<T>.reduceOrNull(operation: (acc: T, T) -> T): T?
+fun <T, R> Iterable<T>.runningFold(initial: R, operation: (acc: R, T) -> R): List<R>
+fun <T, R> Iterable<T>.runningFoldIndexed(initial: R, operation: (index: Int, acc: R, T) -> R): List<R>
+fun <T> Iterable<T>.runningReduce(operation: (acc: T, T) -> T): List<T>
 fun <T, R> Iterable<T>.scan(initial: R, operation: (acc: R, T) -> R): List<R>
 fun <T, R> Iterable<T>.scanIndexed(initial: R, operation: (index: Int, acc: R, T) -> R): List<R>
 operator fun <T> MutableList<T>.set(index: Int, element: T): T
@@ -186,6 +192,9 @@ fun <T : Comparable<T>> MutableList<T>.sortDescending()
 fun <T : Comparable<T>> Iterable<T>.sorted(): List<T>
 fun <T, R : Comparable<R>> Iterable<T>.sortedBy(selector: (T) -> R?): List<T>
 fun <T, R : Comparable<R>> Iterable<T>.sortedByDescending(selector: (T) -> R?): List<T>
+fun <T> Iterable<T>.sumOf(selector: (T) -> Int): Int
+fun <T> Iterable<T>.sumOf(selector: (T) -> Long): Long
+fun <T> Iterable<T>.sumOf(selector: (T) -> Double): Double
 fun <T : Comparable<T>> Iterable<T>.sortedDescending(): List<T>
 fun <T> List<T>.subList(fromIndex: Int, toIndex: Int): List<T>
 //fun <T> List<Int>.sum(): Int
@@ -209,6 +218,8 @@ fun <T, R> Iterable<T>.windowed(
     partialWindows: Boolean = false,
     transform: (List<T>) -> R
 ): List<R>
+fun <T> Iterable<T>.zipWithNext(): List<Pair<T, T>>
+fun <T, R> Iterable<T>.zipWithNext(transform: (a: T, b: T) -> R): List<R>
 infix fun <T, R> Iterable<T>.zip(
     other: Iterable<R>
 ): List<Pair<T, R>>
@@ -464,6 +475,12 @@ operator fun <T> PrimitiveIterable<T>.plus(element: T): List<T>
 operator fun <T> PrimitiveIterable<T>.plus(elements: List<T>): List<T>
 fun <T> PrimitiveIterable<T>.plusElement(element: T): List<T>
 fun <T> PrimitiveIterable<T>.reversed(): List<T>
+fun <T> PrimitiveIterable<T>.reduce(operation: (acc: T, T) -> T): T
+fun <T> PrimitiveIterable<T>.reduceIndexed(operation: (index: Int, acc: T, T) -> T): T
+fun <T> PrimitiveIterable<T>.reduceOrNull(operation: (acc: T, T) -> T): T?
+fun <T, R> PrimitiveIterable<T>.runningFold(initial: R, operation: (acc: R, T) -> R): List<R>
+fun <T, R> PrimitiveIterable<T>.runningFoldIndexed(initial: R, operation: (index: Int, acc: R, T) -> R): List<R>
+fun <T> PrimitiveIterable<T>.runningReduce(operation: (acc: T, T) -> T): List<T>
 fun <T, R> PrimitiveIterable<T>.scan(initial: R, operation: (acc: R, T) -> R): List<R>
 fun <T, R> PrimitiveIterable<T>.scanIndexed(initial: R, operation: (index: Int, acc: R, T) -> R): List<R>
 fun <T> PrimitiveIterable<T>.shuffled(): List<T>
@@ -474,6 +491,9 @@ fun <T> PrimitiveIterable<T>.singleOrNull(predicate: (T) -> Boolean): T?
 fun <T : Comparable<T>> PrimitiveIterable<T>.sorted(): List<T>
 fun <T, R : Comparable<R>> PrimitiveIterable<T>.sortedBy(selector: (T) -> R?): List<T>
 fun <T, R : Comparable<R>> PrimitiveIterable<T>.sortedByDescending(selector: (T) -> R?): List<T>
+fun <T> PrimitiveIterable<T>.sumOf(selector: (T) -> Int): Int
+fun <T> PrimitiveIterable<T>.sumOf(selector: (T) -> Long): Long
+fun <T> PrimitiveIterable<T>.sumOf(selector: (T) -> Double): Double
 fun <T : Comparable<T>> PrimitiveIterable<T>.sortedDescending(): List<T>
 fun <T> PrimitiveIterable<T>.take(n: Int): List<T>
 fun <T> PrimitiveIterable<T>.takeWhile(predicate: (T) -> Boolean): List<T>
@@ -490,6 +510,8 @@ fun <T, R> PrimitiveIterable<T>.windowed(
     partialWindows: Boolean = false,
     transform: (List<T>) -> R
 ): List<R>
+fun <T> PrimitiveIterable<T>.zipWithNext(): List<Pair<T, T>>
+fun <T, R> PrimitiveIterable<T>.zipWithNext(transform: (a: T, b: T) -> R): List<R>
 infix fun <T, R> PrimitiveIterable<T>.zip(
     other: PrimitiveIterable<R>
 ): List<Pair<T, R>>
