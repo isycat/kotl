@@ -151,7 +151,7 @@ open class Interpreter(
     }
 
     private fun declareGlobalProperties() {
-        executionEnvironment.getGlobalProperties(globalScope).forEach {
+        (executionEnvironment.getGlobalProperties(globalScope) + executionEnvironment.getProgramGlobalProperties()).forEach {
             it.attachToInterpreter(this)
             globalScope.putPropertyHolder(it.transformedName!!, it.isMutable, it.accessor)
         }

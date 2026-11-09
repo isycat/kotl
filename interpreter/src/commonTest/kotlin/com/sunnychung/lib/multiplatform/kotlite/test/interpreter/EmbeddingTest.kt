@@ -14,6 +14,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.DoubleValue
 import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
 import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionLimits
 import com.sunnychung.lib.multiplatform.kotlite.model.ExtensionProperty
+import com.sunnychung.lib.multiplatform.kotlite.model.GlobalProperty
 import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
 import com.sunnychung.lib.multiplatform.kotlite.model.StringValue
 import kotlin.test.Test
@@ -192,6 +193,43 @@ class EmbeddingTest {
         assertEquals(12, total(), "a run stopped deep in calls leaves nothing behind")
         assertEquals(5, (interpreter.symbolTable().findPropertyByDeclaredName("levels") as IntValue).value)
         assertEquals("at ${code.indexOf("2.5")}", (interpreter.symbolTable().findPropertyByDeclaredName("written") as StringValue).value)
+    }
+
+    @Test
+    fun programsFromOneLibraryNeverSeeEachOthersDeclarations() {
+        val library = environment()
+        var reads = 0
+        fun global(name: String, value: Int) = GlobalProperty(SourcePosition.NONE, name, "Int", isMutable = false, getter = { interpreter ->
+            reads++
+            IntValue(value, interpreter.symbolTable())
+        })
+        fun program(code: String, vararg globals: GlobalProperty): Interpreter {
+            val env = library.forProgram(globals.toList())
+            val tree = Parser(Lexer("<Test>", code)).script()
+            SemanticAnalyzer(tree, env).analyze()
+            return Interpreter(tree, env)
+        }
+        val first = program(
+            "enum class Foo { A, B }\nclass Box(val v: Int) { fun twice(): Int = v * 2 }\n" +
+                "class V(val n: Int) : Comparable<V> { override fun compareTo(other: V): Int = n - other.n }\n" +
+                "val x = Box(size).twice() + (if (Foo.valueOf(\"B\") == Foo.B) 2 else 0) + (if (V(1) < V(2)) 100 else 0)",
+            global("size", 10),
+        )
+        val second = program(
+            "enum class Foo { C, D, E }\nclass Box(val w: Int) { fun twice(): Int = w + 1000 }\n" +
+                "class V(val n: Int) : Comparable<V> { override fun compareTo(other: V): Int = other.n - n }\n" +
+                "val x = Box(depth).twice() + (if (Foo.valueOf(\"E\") == Foo.E) 3 else 0) + (if (V(1) < V(2)) 100 else 0)",
+            global("depth", 5),
+        )
+        fun x(interpreter: Interpreter) = interpreter.also { it.reset(); it.eval() }
+            .let { (it.symbolTable().findPropertyByDeclaredName("x") as IntValue).value }
+        repeat(2) {
+            assertEquals(122, x(first), "the first program's Box, Foo, V and size")
+            assertEquals(1008, x(second), "the second program's Box, Foo, V and depth")
+        }
+        assertEquals(4, reads)
+        assertFailsWith<SemanticException>("a program's globals are its own") { program("val y = size", global("depth", 1)) }
+        assertEquals("at 8", stringOf("val a = 20.written", "a", library.forProgram()), "the library's extension properties stay as registered")
     }
 
     @Test

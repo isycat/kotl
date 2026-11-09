@@ -3,25 +3,61 @@ package com.sunnychung.lib.multiplatform.kotlite.model
 /**
  * ExecutionEnvironment is stateful. Need to pass the same ExecutionEnvironment instance into both
  * SemanticAnalyzer and Interpreter.
+ *
+ * An application that runs many programs registers its library once, in one environment, and gives each program an
+ * environment of its own with [forProgram]: that shares the library rather than registering it again, and keeps what
+ * analysing the program records, so programs never see each other's declarations.
  */
-class ExecutionEnvironment(
-//    private val registrationFilter: BuiltinFunctionRegistrationFilter = BuiltinFunctionRegistrationFilter { _ -> true }
-    private val functionRegistrationFilter: (CustomFunctionDefinition) -> Boolean = { true },
-    private val extensionPropertyRegistrationFilter: (ExtensionProperty) -> Boolean = { true },
-    private val globalPropertyRegistrationFilter: (GlobalProperty) -> Boolean = { true },
-    private val classRegistrationFilter: (String) -> Boolean = { true },
-    val limits: ExecutionLimits = ExecutionLimits.NONE,
+class ExecutionEnvironment private constructor(
+    private val functionRegistrationFilter: (CustomFunctionDefinition) -> Boolean,
+    private val extensionPropertyRegistrationFilter: (ExtensionProperty) -> Boolean,
+    private val globalPropertyRegistrationFilter: (GlobalProperty) -> Boolean,
+    private val classRegistrationFilter: (String) -> Boolean,
+    val limits: ExecutionLimits,
+    library: ExecutionEnvironment?,
 ) {
-    private val builtinFunctions: MutableList<CustomFunctionDeclarationNode> = mutableListOf()
-    private val extensionProperties: MutableList<ExtensionProperty> = mutableListOf()
-    private val globalProperties: MutableList<GlobalProperty> = mutableListOf()
-    private val providedClasses: MutableList<ProvidedClassDefinition> = mutableListOf()
-    private val initiallyProvidedClasses: MutableList<ProvidedClassDefinition> = mutableListOf()
+    constructor(
+        functionRegistrationFilter: (CustomFunctionDefinition) -> Boolean = { true },
+        extensionPropertyRegistrationFilter: (ExtensionProperty) -> Boolean = { true },
+        globalPropertyRegistrationFilter: (GlobalProperty) -> Boolean = { true },
+        classRegistrationFilter: (String) -> Boolean = { true },
+        limits: ExecutionLimits = ExecutionLimits.NONE,
+    ) : this(functionRegistrationFilter, extensionPropertyRegistrationFilter, globalPropertyRegistrationFilter, classRegistrationFilter, limits, null)
+
+    private val builtinFunctions: MutableList<CustomFunctionDeclarationNode> = library?.builtinFunctions?.toMutableList() ?: mutableListOf()
+    private val extensionProperties: MutableList<ExtensionProperty> = library?.extensionProperties?.toMutableList() ?: mutableListOf()
+    private val globalProperties: MutableList<GlobalProperty> = library?.globalProperties?.toMutableList() ?: mutableListOf()
+    private val providedClasses: MutableList<ProvidedClassDefinition> = library?.providedClasses?.toMutableList() ?: mutableListOf()
+    private val initiallyProvidedClasses: MutableList<ProvidedClassDefinition> = library?.initiallyProvidedClasses?.toMutableList() ?: mutableListOf()
+
+    /** Global properties of one program, named after everything the library registers so they never renumber it. */
+    private val programGlobalProperties: MutableList<GlobalProperty> = mutableListOf()
 
     private val generatedMapping: MutableMap<MappingKey, AnalyzedMapping> = mutableMapOf()
     private val specialFunctionLookupCache: MutableMap<MappingKey, FunctionDeclarationNode> = mutableMapOf()
 
     init {
+        if (library == null) registerBaseLibrary()
+    }
+
+    /**
+     * An environment for one program: the limits, classes, functions and properties registered here, shared rather
+     * than registered again, and [globalProperties] of the program's own. What analysing the program records (the
+     * mappings of the classes it declares) is kept in the new environment only.
+     */
+    fun forProgram(globalProperties: List<GlobalProperty> = emptyList()): ExecutionEnvironment =
+        ExecutionEnvironment(
+            functionRegistrationFilter,
+            extensionPropertyRegistrationFilter,
+            globalPropertyRegistrationFilter,
+            classRegistrationFilter,
+            limits,
+            library = this,
+        ).also { program -> program.programGlobalProperties += globalProperties.filter(globalPropertyRegistrationFilter) }
+
+    internal fun getProgramGlobalProperties(): List<GlobalProperty> = programGlobalProperties.toList()
+
+    private fun registerBaseLibrary() {
         registerInitClass(AnyClass.clazz)
         registerInitClass(ComparableInterface.interfaze)
 
