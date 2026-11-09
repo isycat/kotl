@@ -73,6 +73,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.LongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LongValue
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
+import com.sunnychung.lib.multiplatform.kotlite.model.DestructuringDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.util.wrapPrimitiveValueAsRuntimeValue
 import com.sunnychung.lib.multiplatform.kotlite.model.DelegatedValue
 import com.sunnychung.lib.multiplatform.kotlite.model.PrimitiveIteratorClass
@@ -226,6 +227,11 @@ open class Interpreter(
             is BooleanNode -> this.eval()
             is NullNode -> this.eval()
             is KPropertyNode -> KPropertyValue(name, symbolTable())
+            is DestructuringDeclarationNode -> {
+                holder.eval()
+                parts.forEach { it.eval() }
+                UnitValue
+            }
             is PropertyDeclarationNode -> this.eval()
             is ScriptNode -> this.eval()
             is TypeNode -> throw UnsupportedOperationException()

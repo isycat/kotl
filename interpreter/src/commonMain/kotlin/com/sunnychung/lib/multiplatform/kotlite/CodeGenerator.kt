@@ -35,6 +35,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.LambdaLiteralNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
+import com.sunnychung.lib.multiplatform.kotlite.model.DestructuringDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyAccessorsNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyDeclarationNode
@@ -96,6 +97,7 @@ open class CodeGenerator(protected val node: ASTNode, val isPrintDebugInfo: Bool
             is NavigationNode -> this.generate()
             is NullNode -> this.generate()
             is KPropertyNode -> "::$name"
+            is DestructuringDeclarationNode -> (listOf(holder) + parts).joinToString("\n") { it.generate() }
             is PropertyDeclarationNode -> this.generate()
             is ReturnNode -> this.generate()
             is ScriptNode -> this.generate()

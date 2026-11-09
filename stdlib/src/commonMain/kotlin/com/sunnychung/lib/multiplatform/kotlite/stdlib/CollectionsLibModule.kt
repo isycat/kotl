@@ -1,5 +1,7 @@
 package com.sunnychung.lib.multiplatform.kotlite.stdlib
 
+import com.sunnychung.lib.multiplatform.kotlite.model.CustomFunctionDefinition
+
 import com.sunnychung.lib.multiplatform.kotlite.model.CollectionInterface
 import com.sunnychung.lib.multiplatform.kotlite.model.ProvidedClassDefinition
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.collections.MapClass
@@ -10,6 +12,8 @@ import com.sunnychung.lib.multiplatform.kotlite.stdlib.collections.MutableSetCla
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.collections.SetClass
 
 class CollectionsLibModule : AbstractCollectionsLibModule() {
+    override val functions: List<CustomFunctionDefinition> = super.functions + MapEntryClass.components
+
     override val classes: List<ProvidedClassDefinition> = listOf(
         // they are now part of the interpreter core
 //        IterableInterface.clazz,

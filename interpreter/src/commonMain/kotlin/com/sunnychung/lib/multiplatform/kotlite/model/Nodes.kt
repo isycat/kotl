@@ -195,6 +195,18 @@ class PropertyDelegation(
     val setValue: FunctionCallNode?,
 )
 
+/**
+ * `val (a, b) = value`: [holder] keeps the value in a property no script can name, and each of [parts] is a property
+ * initialised with the holder's `componentN()`; a `_` declares nothing.
+ */
+data class DestructuringDeclarationNode(
+    override val position: SourcePosition,
+    val holder: PropertyDeclarationNode,
+    val parts: List<PropertyDeclarationNode>,
+) : ASTNode {
+    override fun toMermaid(): String = "${generateId()}[\"Destructuring `${parts.joinToString { it.name }}`\"]"
+}
+
 /** The `KProperty` a delegate's operators receive for the property [name]. */
 data class KPropertyNode(override val position: SourcePosition, val name: String) : ASTNode {
     override fun toMermaid(): String = "${generateId()}[\"KProperty `$name`\"]"

@@ -94,6 +94,11 @@ class ExecutionEnvironment private constructor(
             registerExtensionProperty(it)
         }
 
+        PairComponents.functions.forEach { registerFunction(it) }
+        registerClass(IndexedValueClass.clazz)
+        IndexedValueClass.properties.forEach { registerExtensionProperty(it) }
+        IndexedValueClass.functions.forEach { registerFunction(it) }
+
         registerInitClass(ThrowableValue.clazz)
         ThrowableValue.properties.forEach {
             registerExtensionProperty(it)
