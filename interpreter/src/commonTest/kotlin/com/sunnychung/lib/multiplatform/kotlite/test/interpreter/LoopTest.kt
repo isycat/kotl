@@ -179,4 +179,32 @@ class LoopTest {
         assertEquals(9, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
         assertEquals(7, (symbolTable.findPropertyByDeclaredName("i") as IntValue).value)
     }
+
+    @Test
+    fun forLoopWithContinueBreak() {
+        val interpreter = interpreter("""
+            fun list(vararg values: Int): List<Int> = values
+            var visited = 0
+            var sum = 0
+            for (i in list(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)) {
+                ++visited
+                if (i % 2 == 0) continue
+                if (i > 7) break
+                sum += i
+            }
+            var nested = 0
+            for (a in list(1, 2, 3)) {
+                for (b in list(10, 20, 30)) {
+                    if (b == 20) continue
+                    if (b == 30) break
+                    nested += a * b
+                }
+            }
+        """.trimIndent(), isDebug = false)
+        interpreter.eval()
+        val symbolTable = interpreter.callStack.currentSymbolTable()
+        assertEquals(9, (symbolTable.findPropertyByDeclaredName("visited") as IntValue).value)
+        assertEquals(1 + 3 + 5 + 7, (symbolTable.findPropertyByDeclaredName("sum") as IntValue).value)
+        assertEquals(60, (symbolTable.findPropertyByDeclaredName("nested") as IntValue).value)
+    }
 }

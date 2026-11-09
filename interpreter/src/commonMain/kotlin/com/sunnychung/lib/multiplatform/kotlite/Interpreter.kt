@@ -73,6 +73,10 @@ import com.sunnychung.lib.multiplatform.kotlite.model.LongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LongValue
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
+import com.sunnychung.lib.multiplatform.kotlite.util.wrapPrimitiveValueAsRuntimeValue
+import com.sunnychung.lib.multiplatform.kotlite.model.DelegatedValue
+import com.sunnychung.lib.multiplatform.kotlite.model.PrimitiveIteratorClass
+import com.sunnychung.lib.multiplatform.kotlite.model.IteratorClass
 import com.sunnychung.lib.multiplatform.kotlite.model.argumentParameters
 import com.sunnychung.lib.multiplatform.kotlite.model.varargIndexOf
 import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyNode
@@ -1814,6 +1818,22 @@ open class Interpreter(
             )
         }
 
+        /** One step of the loop: its variables hold [nextValue] while the body runs; `continue` ends the step. */
+        fun iterate(nextValue: RuntimeValue) {
+            variables.forEach {
+                symbolTable().declareProperty(position = position, name = it.transformedRefName!!, type = it.type, isMutable = false)
+                symbolTable().assign(name = it.transformedRefName!!, value = nextValue)
+            }
+            try {
+                body.eval()
+            } catch (_: NormalContinueException) {
+            } finally {
+                variables.forEach {
+                    symbolTable().undeclareProperty(it.transformedRefName!!)
+                }
+            }
+        }
+
         try {
             symbolTable().declareProperty(subject.position, "#subject", subjectValue.type().toTypeNode(), false)
             symbolTable().assign("#subject", subjectValue)
@@ -1833,6 +1853,25 @@ open class Interpreter(
             ).enrichIterableCall(subjectValue.type()).eval()
             symbolTable().declareProperty(subject.position, "#iterator", iteratorValue.type().toTypeNode(), false)
             symbolTable().assign("#iterator", iteratorValue)
+            // The built-in iterators (of lists, sets, maps and ranges) are stepped natively: calling their hasNext and
+            // next through the interpreter cost a full function call each, about twenty times the loop's own work.
+            val builtin = (iteratorValue as? DelegatedValue<*>)?.takeIf {
+                it.clazz?.fullQualifiedName == IteratorClass.clazz.fullQualifiedName ||
+                    it.clazz?.fullQualifiedName == PrimitiveIteratorClass.clazz.fullQualifiedName
+            }
+            if (builtin != null) {
+                @Suppress("UNCHECKED_CAST")
+                val iterator = builtin.value as Iterator<Any>
+                val isPrimitive = builtin.clazz?.fullQualifiedName == PrimitiveIteratorClass.clazz.fullQualifiedName
+                val elementType = builtin.typeArguments.firstOrNull()
+                try {
+                    while (iterator.hasNext()) {
+                        val next = iterator.next()
+                        iterate(if (isPrimitive) wrapPrimitiveValueAsRuntimeValue(next, elementType!!, symbolTable()) else next as RuntimeValue)
+                    }
+                } catch (_: NormalBreakException) {}
+                return UnitValue
+            }
             val hasNextCall = FunctionCallNode(
                 function = NavigationNode(
                     position = position,
@@ -1858,25 +1897,11 @@ open class Interpreter(
                 callableType = CallableType.ExtensionFunction,
             ).enrichIterableCall(iteratorValue.type())
 
-            while ((hasNextCall.eval() as BooleanValue).value) {
-                val nextValue = nextCall.eval()
-
-                variables.forEach {
-                    symbolTable().declareProperty(
-                        position = position,
-                        name = it.transformedRefName!!,
-                        type = it.type,
-                        isMutable = false,
-                    )
-                    symbolTable().assign(name = it.transformedRefName!!, value = nextValue)
+            try {
+                while ((hasNextCall.eval() as BooleanValue).value) {
+                    iterate(nextCall.eval() as RuntimeValue)
                 }
-
-                body.eval()
-
-                variables.forEach {
-                    symbolTable().undeclareProperty(it.transformedRefName!!)
-                }
-            }
+            } catch (_: NormalBreakException) {}
         } finally {
             callStack.pop(ScopeType.For)
         }
