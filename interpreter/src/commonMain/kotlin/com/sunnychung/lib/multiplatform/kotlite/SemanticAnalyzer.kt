@@ -124,6 +124,69 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     var variableDefIndex = 0
     val symbolRecorders = mutableListOf<SymbolReferenceSet>()
 
+    /** The types stable variables are known to have where the analysis is, by transformed name: Kotlin's smart casts. */
+    private var smartCasts: Map<String, TypeNode> = emptyMap()
+
+    private inline fun <R> narrowed(casts: Map<String, TypeNode>, block: () -> R): R {
+        if (casts.isEmpty()) return block()
+        val before = smartCasts
+        smartCasts = before + casts
+        try {
+            return block()
+        } finally {
+            smartCasts = before
+        }
+    }
+
+    /** What [condition] says of stable variables' types where it holds, and where it does not. */
+    private fun factsOf(condition: ASTNode?): Pair<Map<String, TypeNode>, Map<String, TypeNode>> {
+        val none = emptyMap<String, TypeNode>()
+        return when {
+            condition is InfixFunctionCallNode && (condition.functionName == "is" || condition.functionName == "!is") -> {
+                val name = stableName(condition.node1)
+                val type = condition.node2 as? TypeNode
+                if (name == null || type == null) {
+                    none to none
+                } else if (condition.functionName == "is") {
+                    mapOf(name to type) to none
+                } else {
+                    none to mapOf(name to type)
+                }
+            }
+            condition is BinaryOpNode && (condition.operator == "==" || condition.operator == "!=") -> {
+                val variable = when {
+                    condition.node2 == NullNode -> condition.node1
+                    condition.node1 == NullNode -> condition.node2
+                    else -> null
+                }
+                val name = variable?.let(::stableName)
+                val type = variable?.type()?.takeIf { it.isNullable }?.copy(isNullable = false)
+                if (name == null || type == null) {
+                    none to none
+                } else if (condition.operator == "!=") {
+                    mapOf(name to type) to none
+                } else {
+                    none to mapOf(name to type)
+                }
+            }
+            condition is BinaryOpNode && condition.operator == "&&" -> (factsOf(condition.node1).first + factsOf(condition.node2).first) to none
+            condition is BinaryOpNode && condition.operator == "||" -> none to (factsOf(condition.node1).second + factsOf(condition.node2).second)
+            condition is UnaryOpNode && condition.operator == "!" -> factsOf(condition.node).let { (whenTrue, whenFalse) -> whenFalse to whenTrue }
+            else -> none to none
+        }
+    }
+
+    /** The transformed name of [node] where it reads a variable a smart cast holds for: a `val` or a parameter. */
+    private fun stableName(node: ASTNode): String? {
+        if (node !is VariableReferenceNode || node.variableName == "this" || node.variableName == "super") return null
+        val name = node.transformedRefName ?: return null
+        val property = currentScope.getPropertyTypeOrNull(node.variableName)?.first ?: return null
+        return name.takeIf { !property.isMutable }
+    }
+
+    /** Whether [block] always leaves where it is, by `return`, `throw`, `break` or `continue`. */
+    private fun BlockNode.jumps(): Boolean = statements.lastOrNull().let { it is ReturnNode || it is ThrowNode || it is BreakNode || it is ContinueNode }
+
     /** The builders whose lambdas are being read, innermost last: see [BuilderInference]. */
     private val builderInferences = mutableListOf<BuilderInference>()
 
@@ -510,7 +573,13 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         }
 
         node1.visit(modifier = modifier)
-        node2.visit(modifier = modifier)
+        // `x != null && x > 0`: the right of `&&` is read where the left holds, of `||` where it does not.
+        val casts = when (operator) {
+            "&&" -> factsOf(node1).first
+            "||" -> factsOf(node1).second
+            else -> emptyMap()
+        }
+        narrowed(casts) { node2.visit(modifier = modifier) }
         val functionName = if (operator in setOf("+", "-", "*", "/", "%", "<", ">", "<=", ">=", "..", "..<")) {
             operatorToFunctionName(operator)
         } else null
@@ -965,6 +1034,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 symbols.properties += variableName
             }
         }
+        // A smart cast: where a condition says what a stable variable is, it is read as that.
+        type = smartCasts[transformedName]
 
         evaluateAndRegisterReturnType(this)
     }
@@ -2112,6 +2183,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             scopeName = "<block>",
             scopeType = if (type == ScopeType.Function) ScopeType.FunctionBlock else type,
         )
+        val castsBefore = smartCasts
 
         statements.forEachIndexed { i, it ->
             if (returnTypeUpperBound is FunctionTypeNode && i == statements.lastIndex && it is LambdaLiteralNode) {
@@ -2121,9 +2193,14 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
             if (i == statements.lastIndex) expect(it, returnTypeUpperBound)
             it.visit(modifier = modifier)
+            // `if (x == null) return`: what follows is read where the condition does not hold.
+            if (it is IfNode && it.falseBlock == null && it.trueBlock?.jumps() == true) {
+                smartCasts = smartCasts + factsOf(it.condition).second
+            }
         }
 
         returnType = type()
+        smartCasts = castsBefore
 
         popScope()
     }
@@ -2185,8 +2262,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
     fun IfNode.visit(modifier: Modifier = Modifier()) {
         condition.visit(modifier = modifier)
-        trueBlock?.visit(modifier = modifier)
-        falseBlock?.visit(modifier = modifier)
+        val (whenTrue, whenFalse) = factsOf(condition)
+        narrowed(whenTrue) { trueBlock?.visit(modifier = modifier) }
+        narrowed(whenFalse) { falseBlock?.visit(modifier = modifier) }
     }
 
     fun WhileNode.visit(modifier: Modifier = Modifier()) {
@@ -2982,7 +3060,21 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             throw SemanticException(entries[elseIndex].position, "`else` branch must be the last branch of a `when` expression")
         }
 
-        entries.forEach { it.visit(modifier = modifier, subject = subject) }
+        // An entry is read where its condition holds and the earlier entries' did not: `is Int -> x * 2` reads `x` as an Int.
+        val subjectName = subject?.let { it.valueTransformedRefName ?: stableName(it.value) }
+        var earlier = emptyMap<String, TypeNode>()
+        entries.forEach { entry ->
+            val condition = entry.conditions.singleOrNull()
+            val casts = when {
+                condition == null -> emptyMap()
+                subject == null -> factsOf(condition.expression).first
+                condition.testType == WhenConditionNode.TestType.TypeTest && !condition.isNegateResult && subjectName != null ->
+                    (condition.expression as? TypeNode)?.let { mapOf(subjectName to it) }.orEmpty()
+                else -> emptyMap()
+            }
+            narrowed(earlier + casts) { entry.visit(modifier = modifier, subject = subject) }
+            if (subject == null && condition != null) earlier = earlier + factsOf(condition.expression).second
+        }
 
         // there is at least 1 else branch, so there is at least 1 branch
         type = superTypeOf(*entries.map { it.bodyType }.toTypedArray())
