@@ -87,10 +87,23 @@ class CallableTypeTest {
     @Test
     fun unmatchedReturnType2() {
         assertSemanticFail("""
-            fun f(): () -> (() -> (() -> Unit)) {
+            fun f(): () -> (() -> (() -> String)) {
                 return {{{29}}}
             }
             val a = f()()()()
+        """.trimIndent())
+    }
+
+    /** As in Kotlin, a lambda expected to return `Unit` may end in any expression. */
+    @Test
+    fun aLambdaReturningUnitMayEndInAnyExpression() {
+        assertSemanticSuccess("""
+            fun f(): () -> (() -> (() -> Unit)) {
+                return {{{29}}}
+            }
+            fun g(action: (Int) -> Unit) = action(1)
+            val a = f()()()()
+            val b = g { it + 1 }
         """.trimIndent())
     }
 

@@ -56,7 +56,8 @@ class AllStdLibTest {
                 it != "MutableList"
             },
             functionRegistrationFilter = {
-                !(it.receiverType ?: "").contains("MutableList") && !it.returnType.contains("MutableList")
+                !(it.receiverType ?: "").contains("MutableList") && !it.returnType.contains("MutableList") &&
+                    it.parameterTypes.none { parameter -> parameter.type.contains("MutableList") }
             },
         ).apply {
             install(AllStdLibModules())
@@ -80,7 +81,8 @@ class AllStdLibTest {
                 it != "MutableList"
             },
             functionRegistrationFilter = {
-                !(it.receiverType ?: "").contains("MutableList") && !it.returnType.contains("MutableList")
+                !(it.receiverType ?: "").contains("MutableList") && !it.returnType.contains("MutableList") &&
+                    it.parameterTypes.none { parameter -> parameter.type.contains("MutableList") }
             },
         ).apply {
             install(AllStdLibModules())

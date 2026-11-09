@@ -42,6 +42,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.ElvisOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.EnumEntryNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
 import com.sunnychung.lib.multiplatform.kotlite.model.ExtensionProperty
+import com.sunnychung.lib.multiplatform.kotlite.model.FindCallableResult
 import com.sunnychung.lib.multiplatform.kotlite.model.ForNode
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionBodyFormat
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionCallArgumentInfo
@@ -1270,6 +1271,54 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
     }
 
+    /**
+     * Kotlin's choice among overloads that differ only in what a function-type parameter returns, as `sumOf { it * 2 }`
+     * and `sumOf { it * 2.0 }`: the lambda argument, its parameters typed as every candidate types them, returns one
+     * type, and the candidate declaring exactly that return type is the one called, or else the only one it converts
+     * to. [typeArgumentsOf] gives what a candidate's type parameters are known to be before its arguments are read.
+     * Candidates that differ otherwise, or that leave the lambda's parameters untyped, are returned as they are.
+     */
+    private fun FunctionCallNode.byLambdaReturnType(
+        candidates: List<FindCallableResult>,
+        modifier: Modifier,
+        typeArgumentsOf: (FindCallableResult) -> Map<String, TypeNode>,
+    ): List<FindCallableResult> {
+        if (candidates.size < 2 || arguments.any { it.name != null }) return candidates
+        val at = arguments.indexOfLast { it.value is LambdaLiteralNode || it.value is CallableReferenceNode }
+        if (at < 0) return candidates
+        val declared = candidates.map { candidate ->
+            if (candidate.arguments.size != arguments.size) return candidates
+            val type = when (val parameter = candidate.arguments[at]) {
+                is FunctionValueParameterNode -> parameter.type
+                is TypeNode -> parameter
+                is DataType -> parameter.toTypeNode()
+                else -> return candidates
+            }
+            val resolved = type.resolveGenericParameterTypeArguments(typeArgumentsOf(candidate)) as? FunctionTypeNode ?: return candidates
+            val unresolved = candidate.typeParameters.map { it.name }.toSet()
+            fun TypeNode.isOpen(): Boolean = name in unresolved || arguments.orEmpty().any { it.isOpen() }
+            if (resolved.parameterTypes.orEmpty().any { it.isOpen() } || resolved.receiverType?.isOpen() == true) return candidates
+            resolved
+        }
+        fun FunctionTypeNode.parametersWritten() = parameterTypes.orEmpty().map { it.descriptiveName() } + listOfNotNull(receiverType?.descriptiveName())
+        if (declared.map { it.parametersWritten() }.distinct().size != 1) return candidates
+
+        val value = arguments[at].value
+        val lambda = (value as? LambdaLiteralNode) ?: lambdaOf(value as CallableReferenceNode)
+        lambda.parameterTypesUpperBound = declared.first().parameterTypes
+        lambda.returnTypeUpperBound = null
+        lambda.receiverType = declared.first().receiverType
+        lambda.visit(modifier = modifier.copy(isSkipGenerics = false))
+        val returned = (lambda.type() as FunctionTypeNode).returnType ?: return candidates
+
+        val exact = candidates.filterIndexed { i, _ -> declared[i].returnType?.descriptiveName() == returned.descriptiveName() }
+        if (exact.size == 1) return exact
+        val converting = candidates.filterIndexed { i, _ ->
+            declared[i].returnType?.toDataType()?.isConvertibleFrom(returned.toDataType()) == true
+        }
+        return if (converting.size == 1) converting else candidates
+    }
+
     fun FunctionCallNode.visit(modifier: Modifier = Modifier(), isSkipConstructionSecurityCheck: Boolean = false, isSuperClassInvocation: Boolean = false) {
         arguments.forEachIndexed { i, _ ->
             arguments.forEachIndexed { j, _ ->
@@ -1307,7 +1356,23 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     receiverType = null,
                     arguments = arguments.map { FunctionCallArgumentInfo(it.name, it.type(ResolveTypeModifier(isSkipGenerics = true)).toDataType()) },
                     modifierFilter = if (function is TypeNode) SearchFunctionModifier.ConstructorOnly else modifierFilter!!,
-                )
+                ).let { byLambdaReturnType(it, modifier) { mutableMapOf() } }
+                if (resolutions.isEmpty() && function is VariableReferenceNode && currentScope.hasProperty("this")) {
+                    // An extension function of the implicit receiver, as `add(1)` in `buildList<Int> { add(1) }`: analysed
+                    // as `this.add(1)`, and called so, as a member called without `this` is.
+                    val member = ClassMemberReferenceNode(function.position, function.variableName)
+                    val explicit = copy(function = NavigationNode(function.position, VariableReferenceNode(function.position, "this"), ".", member))
+                    popScope()
+                    explicit.visit(modifier, isSkipConstructionSecurityCheck, isSuperClassInvocation)
+                    function.ownerRef = PropertyOwnerInfo("this")
+                    returnType = explicit.returnType
+                    functionRefName = explicit.functionRefName
+                    callableType = explicit.callableType
+                    isSpecialFunction = explicit.isSpecialFunction
+                    inferredTypeArguments = explicit.inferredTypeArguments
+                    evaluateAndRegisterReturnType(this)
+                    return
+                }
                 if (resolutions.size > 1) {
                     throw SemanticException(position, "Ambiguous function call for `${functionName}`. ${resolutions.size} candidates match:\n${resolutions.joinToString("") { "- ${it.toDisplayableSignature()}\n" }}")
                 }
@@ -1380,6 +1445,54 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     )
                 }
 
+                // What the subject's type says the candidate's type parameters are, before its arguments are read.
+                fun receiverTypeArgumentsOf(resolution: FindCallableResult, isThroughSuperTypes: Boolean = false): MutableMap<String, TypeNode> {
+                    val subjectType = function.subject.type().toDataType() as? ObjectType ?: return mutableMapOf()
+                    val namedTypeArguments = subjectType.clazz.typeParameters.mapIndexed { index, it ->
+                        it.name to subjectType.arguments[index].toTypeNode()
+                    }.toMap().toMutableMap()
+
+                    // the subject value itself can be a type argument as well. it has a higher priority. try to resolve it.
+                    fun resolve(typeParameterName: String, declaredReceiverType: TypeNode, actualReceiverType: TypeNode) {
+                        if (typeParameterName == declaredReceiverType.name) {
+                            namedTypeArguments[typeParameterName] = if (declaredReceiverType.isNullable && actualReceiverType.isNullable) {
+                                actualReceiverType.copy(isNullable = false)
+                            } else {
+                                actualReceiverType
+                            }
+                            return
+                        }
+                        if (declaredReceiverType.arguments?.size == actualReceiverType.arguments?.size) {
+                            declaredReceiverType.arguments?.forEachIndexed { index, it ->
+                                resolve(typeParameterName, it, actualReceiverType.arguments!![index])
+                            }
+                        }
+                    }
+                    val subjectTypeNode = subjectType.toTypeNode()
+                    // `IntRange` for `PrimitiveIterable<T>`: the receiver as the declared type sees it.
+                    val declaredName = resolution.receiverType?.name
+                    val receiverTypeNode = if (isThroughSuperTypes && declaredName != null && declaredName != subjectType.name) {
+                        subjectType.findSuperType(declaredName)?.toTypeNode() ?: subjectTypeNode
+                    } else {
+                        subjectTypeNode
+                    }
+                    resolution.typeParameters.forEach {
+                        if (it.name == resolution.receiverType?.name) {
+                            namedTypeArguments[it.name] = subjectTypeNode.let {
+                                if (resolution.receiverType.isNullable || function.operator == "?.") {
+                                    it.copy(isNullable = false)
+                                } else {
+                                    it
+                                }
+                            }
+                        }
+                        resolution.receiverType?.let { declaredReceiverType ->
+                            resolve(it.name, declaredReceiverType, receiverTypeNode)
+                        }
+                    }
+                    return namedTypeArguments
+                }
+
                 val resolutions = lookupReceiverTypes.flatMap {
                     currentScope.findMatchingCallables(
                         currentSymbolTable = currentScope,
@@ -1394,7 +1507,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     } else {
                         it.signature
                     }
-                }
+                }.let { byLambdaReturnType(it, modifier) { candidate -> receiverTypeArgumentsOf(candidate, isThroughSuperTypes = true) } }
                 if (resolutions.size > 1) {
                     throw SemanticException(position, "Ambiguous function call for `${function.member.name}`. ${resolutions.size} candidates match:\n${resolutions.joinToString("") { "- ${it.toDisplayableSignature()}\n" }}")
                 }
@@ -1427,49 +1540,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     log.v { "functionRefName=$functionRefName; subjectType=${subjectType::class.simpleName} ${subjectType.descriptiveName}; receiverType = ${receiverType.descriptiveName}" }
                     if (subjectType is ObjectType) {
                         // use the subject value to resolve type parameters of the subject type
-                        val classTypeParameters = subjectType.clazz.typeParameters
-//                        log.v {
-//                            "functionRefName=$functionRefName; subjectType=${subjectType.descriptiveName}; subjectType.clazz.typeParameters=${
-//                                subjectType.clazz.typeParameters.joinToString(
-//                                    ","
-//                                ) { it.name }
-//                            }; subjectType.arguments=${subjectType.arguments.joinToString(",") { it.descriptiveName }}; before r=${r.descriptiveName()}"
-//                        }
-                        val namedTypeArguments = classTypeParameters.mapIndexed { index, it ->
-                            it.name to subjectType.arguments[index].toTypeNode()
-                        }.toMap().toMutableMap()
-
-                        // the subject value itself can be a type argument as well. it has a higher priority. try to resolve it.
-                        fun resolve(typeParameterName: String, declaredReceiverType: TypeNode, actualReceiverType: TypeNode) {
-                            if (typeParameterName == declaredReceiverType.name) {
-                                namedTypeArguments[typeParameterName] = if (declaredReceiverType.isNullable && actualReceiverType.isNullable) {
-                                    actualReceiverType.copy(isNullable = false)
-                                } else {
-                                    actualReceiverType
-                                }
-                                return
-                            }
-                            if (declaredReceiverType.arguments?.size == actualReceiverType.arguments?.size) {
-                                declaredReceiverType.arguments?.forEachIndexed { index, it ->
-                                    resolve(typeParameterName, it, actualReceiverType.arguments!![index])
-                                }
-                            }
-                        }
-                        val subjectTypeNode = subjectType.toTypeNode()
-                        resolution.typeParameters.forEach {
-                            if (it.name == resolution.receiverType?.name) {
-                                namedTypeArguments[it.name] = subjectTypeNode.let {
-                                    if (resolution.receiverType.isNullable || function.operator == "?.") {
-                                        it.copy(isNullable = false)
-                                    } else {
-                                        it
-                                    }
-                                }
-                            }
-                            resolution.receiverType?.let { declaredReceiverType ->
-                                resolve(it.name, declaredReceiverType, subjectTypeNode)
-                            }
-                        }
+                        val namedTypeArguments = receiverTypeArgumentsOf(resolution)
 
                         if (namedTypeArguments.isNotEmpty()) {
                             extraTypeResolutions = namedTypeArguments
@@ -2432,10 +2503,13 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         nodes.forEach { it.visit(modifier = modifier) }
     }
 
+    private fun LambdaLiteralNode.isCoercedToUnit() = returnTypeUpperBound?.let { it.name == "Unit" && !it.isNullable } == true
+
     fun LambdaLiteralNode.visit(modifier: Modifier = Modifier()) {
 //        val type = type() as FunctionTypeNode
 
         if (modifier.isSkipGenerics) return
+        type = null // typed anew under the expected types of this visit
 
         symbolRecorders += SymbolReferenceSet(scopeLevel = currentScope.scopeLevel)
         pushScope(
@@ -2469,7 +2543,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         body.returnTypeUpperBound = returnTypeUpperBound
         body.visit(modifier = modifier)
 
-        if (returnTypeUpperBound?.toDataType()?.isConvertibleFrom(body.type().toDataType()) == false) {
+        // A lambda expected to return `Unit` returns `Unit` whatever its last expression is, as in Kotlin.
+        if (!isCoercedToUnit() && returnTypeUpperBound?.toDataType()?.isConvertibleFrom(body.type().toDataType()) == false) {
             throw SemanticException(position, "Lambda return type ${body.type().descriptiveName()} cannot be converted to ${returnTypeUpperBound!!.descriptiveName()}")
         }
 
@@ -3128,7 +3203,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     fun LambdaLiteralNode.type(modifier: ResolveTypeModifier = ResolveTypeModifier()): TypeNode {
         if (modifier.isSkipGenerics) return FunctionTypeNode(position = position, parameterTypes = null, returnType = null, isNullable = false)
         type?.let { return it }
-        return FunctionTypeNode(position = position, parameterTypes = valueParameters.map { it.type(modifier = modifier) }, returnType = body.type(), isNullable = false)
+        val returnType = if (isCoercedToUnit()) returnTypeUpperBound else body.type()
+        return FunctionTypeNode(position = position, parameterTypes = valueParameters.map { it.type(modifier = modifier) }, returnType = returnType, isNullable = false)
             .also { type = it }
     }
 
