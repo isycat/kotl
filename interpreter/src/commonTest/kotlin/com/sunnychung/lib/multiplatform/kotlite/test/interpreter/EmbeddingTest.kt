@@ -144,6 +144,30 @@ class EmbeddingTest {
     }
 
     @Test
+    fun aNumberAProvidedFunctionDefinesKeepsItsDefinitionUntilComputedWith() {
+        val env = environment().apply {
+            registerFunction(
+                CustomFunctionDefinition(
+                    position = SourcePosition.NONE,
+                    receiverType = null,
+                    functionName = "root2",
+                    returnType = "Double",
+                    parameterTypes = emptyList(),
+                    executable = { interpreter, _, _, _ -> DoubleValue(kotlin.math.sqrt(2.0), interpreter.symbolTable(), definition = "sqrt(2)") },
+                ),
+            )
+        }
+        val interpreter = interpreter(
+            "fun <T> same(x: T): T = x\nval a = root2()\nval b = a\nval c = same(b)\nval d = a * 1.0",
+            isDebug = false,
+            executionEnvironment = env,
+        )
+        interpreter.eval()
+        fun definition(name: String) = (interpreter.symbolTable().findPropertyByDeclaredName(name) as DoubleValue).definition
+        assertEquals(listOf<Any?>("sqrt(2)", "sqrt(2)", "sqrt(2)", null), listOf("a", "b", "c", "d").map(::definition))
+    }
+
+    @Test
     fun oneAnalysisRunsAgainWithOtherLiteralValues() {
         val code = "var total = 0\nvar i = 0\nwhile (i < 4) {\n    total += i * 10\n    i++\n}\nval scaled = total * 1.5\nval written = 2.5.written"
         val env = environment()
