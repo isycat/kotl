@@ -405,6 +405,10 @@ data class FunctionCallNode(
     @ModifyByAnalyzer var isSpecialFunction: Boolean? = null,
     @ModifyByAnalyzer var inferredTypeArguments: List<TypeNode?>? = null,
     @ModifyByAnalyzer var modifierFilter: SearchFunctionModifier? = null,
+    /** The type where the call's result goes, as `Comparator<P>` for `compareBy { it.size }` in `sortedWith(...)`. */
+    @ModifyByAnalyzer var expectedType: TypeNode? = null,
+    /** Whether the analysis waits for [expectedType] to type the call's lambdas: the call is an argument of another. */
+    @ModifyByAnalyzer var isAwaitingExpectedType: Boolean = false,
 ) : ASTNode {
     val typeArguments: List<TypeNode>
         get() = declaredTypeArguments.emptyToNull() ?: inferredTypeArguments?.let { args ->

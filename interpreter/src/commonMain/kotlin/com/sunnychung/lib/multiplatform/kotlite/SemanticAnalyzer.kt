@@ -619,6 +619,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             value.returnTypeUpperBound = subjectRawType.returnType
             value.receiverType = subjectRawType.receiverType
         }
+        if (operator == "=") expect(value, subjectRawType)
 
         value.visit(modifier = modifier)
         val valueType = value.type().toDataType()
@@ -754,6 +755,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 initialValue.returnTypeUpperBound = declaredType.returnType
                 initialValue.receiverType = declaredType.receiverType
             }
+            expect(initialValue, declaredType)
             initialValue?.visit(modifier = modifier)
         }
         if (currentScope.hasProperty(name = name, isThisScopeOnly = true)) {
@@ -1163,6 +1165,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         }
 
         if (body != null) {
+            if (body.format == FunctionBodyFormat.Expression) {
+                expect(body.statements.singleOrNull(), declaredReturnType)
+            }
             body.visit(modifier = modifier)
 
             // TODO check for return statement
@@ -1270,6 +1275,46 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     extensionPropertyRef = it.first,
                 )
             }
+    }
+
+    /** Gives a generic call written where a type is expected that type, to infer what its own arguments leave open. */
+    private fun expect(node: ASTNode?, type: TypeNode?) {
+        if (node is FunctionCallNode && node.declaredTypeArguments.isEmpty() && type != null && !(type.name == "Unit" && !type.isNullable)) {
+            node.expectedType = type
+        }
+    }
+
+    private fun TypeNode.mentionsAny(names: Set<String>): Boolean = names.isNotEmpty() && (
+        name in names || arguments.orEmpty().any { it.mentionsAny(names) } ||
+            (this is FunctionTypeNode && receiverType?.mentionsAny(names) == true)
+        )
+
+    /**
+     * Whether a call's lambdas cannot be typed before its expected type is known: a type parameter neither its arguments
+     * nor its receiver resolved types a lambda's parameters (`compareBy { it.size }`), or no lambda's result can give it
+     * (`naturalOrder()`). One a lambda's result gives, `R` of `map { it * 2 }`, is inferred as ever.
+     */
+    private fun FunctionCallNode.isWaitingForExpectedType(
+        typeParameters: List<TypeParameterNode>,
+        resolved: Map<String, TypeNode>,
+        parameters: List<Any>,
+        mapped: List<Int>,
+    ): Boolean {
+        if (expectedType != null || declaredTypeArguments.isNotEmpty()) return false
+        val lambdas = lambdaTypes(parameters, mapped)
+        return typeParameters.any { it.name !in resolved && lambdas.leaveToExpectedType(it.name) }
+    }
+
+    /** The function types of the call's parameters that take a lambda or a reference. */
+    private fun FunctionCallNode.lambdaTypes(parameters: List<Any>, mapped: List<Int>): List<FunctionTypeNode> = arguments.indices
+        .filter { arguments[it].value is LambdaLiteralNode || arguments[it].value is CallableReferenceNode }
+        .mapNotNull { (parameters[mapped[it]] as? FunctionValueParameterNode)?.type as? FunctionTypeNode }
+
+    /** Whether the expected type gives the type parameter [name]: it types a lambda's parameters, or no lambda's result gives it. */
+    private fun List<FunctionTypeNode>.leaveToExpectedType(name: String): Boolean {
+        val names = setOf(name)
+        val typesLambda = any { type -> type.parameterTypes.orEmpty().any { it.mentionsAny(names) } || type.receiverType?.mentionsAny(names) == true }
+        return typesLambda || none { it.returnType?.mentionsAny(names) == true }
     }
 
     /**
@@ -1739,6 +1784,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                                 else -> throw UnsupportedOperationException("Unknown internal class ${vp::class.simpleName}")
                             }
                         }
+                    // A call waiting for its expected type has none of its own yet to give.
+                    if (isSkipGenerics && (callArg.value as? FunctionCallNode)?.isAwaitingExpectedType == true) return@forEachIndexed
                     val argumentType = callArg.type(ResolveTypeModifier(isSkipGenerics = isSkipGenerics))
                     inferTypeArgumentFromOtherArgument(parameterType = parameterType, argumentType = argumentType)
                 }
@@ -1774,18 +1821,54 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 //                    !it.value.isAssignableFrom(tpResolutions[it.key]!!.toDataType())
 //                }) throw SemanticException("Given value arguments are out of bound of type parameters")
 
+                // What the arguments and the receiver leave open, the type where the result goes may say, as Kotlin
+                // infers `T` of `compareBy<T>` in `sortedWith(compareBy { it.size })`.
+                // A type parameter a lambda's result gives is left to that lambda, `R` of `firstNotNullOf { ... }`.
+                val declaredReturnType = functionArgumentAndReturnTypeDeclarations.returnType
+                val expected = expectedType
+                if (expected != null && expected.name != "Any" && declaredReturnType != null &&
+                    (declaredReturnType.name == expected.name || declaredReturnType.name in tpUpperBounds)
+                ) {
+                    val known = tpResolutions.toMap()
+                    val lambdas = lambdaTypes(functionArgumentAndReturnTypeDeclarations.valueParameters, callArgumentMappedIndexes)
+                    inferTypeArgumentFromOtherArgument(parameterType = declaredReturnType, argumentType = expected)
+                    tpResolutions.keys.retainAll { it in known || lambdas.leaveToExpectedType(it) }
+                    tpResolutions.putAll(known)
+                }
+
                 inferredTypeArguments = functionArgumentAndReturnTypeDeclarations.typeParameters.map { tp ->
                     tpResolutions[tp.name]
                 }
                 typeArgumentByName = tpResolutions
             }
         }
+        isAwaitingExpectedType = false
         inferTypeArgumentsFromOtherArguments(isSkipGenerics = true)
         argumentInfos = evaluateArguments() // update upper bounds of generic lambda
+
+        if (modifier.isSkipGenerics &&
+            isWaitingForExpectedType(typeParameters, tpResolutions, functionArgumentAndReturnTypeDeclarations.valueParameters, callArgumentMappedIndexes)
+        ) {
+            // An argument of a call not resolved yet: that call gives the expected type, and visits this one again.
+            isAwaitingExpectedType = true
+            returnType = functionArgumentAndReturnTypeDeclarations.returnType!!
+                .resolveGenericParameterTypeArguments(extraTypeResolutions + tpResolutions)
+                .resolveGenericParameterTypeToUpperBound(typeParameters.map { TypeParameterNode(it.position, it.name, null) })
+            popScope()
+            return
+        }
 
 //        if (typeArguments.size != functionArgumentAndReturnTypeDeclarations.typeParameters.size) {
 //            throw SemanticException("Number of type arguments does not match with number of type parameters of the matched callable")
 //        }
+
+        val openTypeParameters = typeParameters.map { it.name }.toSet() - typeArgumentByName.keys - extraTypeResolutions.keys
+        arguments.forEachIndexed { i, callArgument ->
+            val parameter = functionArgumentAndReturnTypeDeclarations.valueParameters[callArgumentMappedIndexes[i]]
+            if (parameter is FunctionValueParameterNode && callArgumentMappedIndexes[i] != varargIndex && !parameter.type.mentionsAny(openTypeParameters)) {
+                expect(callArgument.value, argumentInfos[callArgumentMappedIndexes[i]].type.toTypeNode())
+            }
+        }
 
         arguments.forEachIndexed { i, callArgument ->
             val functionArgumentType = argumentInfos[callArgumentMappedIndexes[i]].type
@@ -1922,6 +2005,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 it.parameterTypesUpperBound = returnTypeUpperBound.parameterTypes
                 it.returnTypeUpperBound = returnTypeUpperBound.returnType
             }
+            if (i == statements.lastIndex) expect(it, returnTypeUpperBound)
             it.visit(modifier = modifier)
         }
 
@@ -1958,6 +2042,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             value.parameterTypesUpperBound = declaredReturnType.arguments.map { it.toTypeNode() }
             value.returnTypeUpperBound = declaredReturnType.returnType.toTypeNode()
         }
+        expect(value, declaredReturnType?.toTypeNode())
 
         value?.visit(modifier = modifier)
         val valueType = value?.type()?.toDataType() ?: UnitType()
