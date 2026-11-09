@@ -207,6 +207,19 @@ data class DestructuringDeclarationNode(
     override fun toMermaid(): String = "${generateId()}[\"Destructuring `${parts.joinToString { it.name }}`\"]"
 }
 
+/**
+ * `::name` or `Type::name`: a reference to a function or a property, which the analyzer reads as the lambda Kotlin
+ * defines it to be ([lambda]).
+ */
+data class CallableReferenceNode(
+    override val position: SourcePosition,
+    val receiver: TypeNode?,
+    val name: String,
+    @ModifyByAnalyzer var lambda: LambdaLiteralNode? = null,
+) : ASTNode {
+    override fun toMermaid(): String = "${generateId()}[\"Reference `${receiver?.name.orEmpty()}::$name`\"]"
+}
+
 /** The `KProperty` a delegate's operators receive for the property [name]. */
 data class KPropertyNode(override val position: SourcePosition, val name: String) : ASTNode {
     override fun toMermaid(): String = "${generateId()}[\"KProperty `$name`\"]"

@@ -64,6 +64,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.LongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NothingType
 import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
+import com.sunnychung.lib.multiplatform.kotlite.model.CallableReferenceNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DestructuringDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.argumentParameters
 import com.sunnychung.lib.multiplatform.kotlite.model.varargIndexOf
@@ -354,6 +355,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 holder.visit(modifier = modifier)
                 parts.forEach { it.visit(modifier = modifier) }
             }
+            is CallableReferenceNode -> lambdaOf(this).visit(modifier = modifier)
             is PropertyDeclarationNode -> this.visit(modifier = modifier)
             is ScriptNode -> this.visit(modifier = modifier)
             is TypeNode -> this.visit(modifier = modifier)
@@ -879,6 +881,59 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         transformedRefName = "$name/${++variableDefIndex}"
         currentScope.registerTransformedSymbol(position, IdentifierClassifier.Property, transformedRefName!!, name)
         evaluateAndRegisterReturnType(this)
+    }
+
+    /**
+     * A reference as the lambda Kotlin defines it: `::f` is `{ a, b -> f(a, b) }`, `T::f` is `{ t, a -> t.f(a) }`, and
+     * `T::p` is `{ t -> t.p }`. The function must be the only one of its name; a parameter whose type names a type
+     * parameter of the function is inferred from where the reference is used, as a lambda's would be.
+     */
+    private fun lambdaOf(reference: CallableReferenceNode): LambdaLiteralNode = reference.lambda ?: with(reference) {
+        val functions = if (receiver == null) {
+            currentScope.findFunctionsByOriginalName(name).map { it.first }
+        } else {
+            // The lookup throws where the type has no function of the name: then the name is a property's.
+            runCatching { currentScope.findFunctionOrExtensionFunctionIncludingSuperclassesByDeclaredName(receiver!!, name).toList() }
+                .getOrDefault(emptyList())
+        }.distinct()
+        if (functions.size > 1) {
+            throw SemanticException(position, "`$name` has ${functions.size} overloads, and a reference to one of them is not supported yet")
+        }
+        val function = functions.singleOrNull()
+        if (function == null && receiver == null) {
+            throw SemanticException(position, "Function `$name` is not declared")
+        }
+        val typeParameters = function?.typeParameters.orEmpty().map { it.name }.toSet()
+        fun TypeNode.namesTypeParameter(): Boolean = name in typeParameters || arguments.orEmpty().any { it.namesTypeParameter() }
+        val subject = receiver?.let { FunctionValueParameterNode(position, "receiver$${position.index}", it, null, emptySet()) }
+        val parameters = function?.valueParameters.orEmpty().mapIndexed { index, parameter ->
+            FunctionValueParameterNode(
+                position = position,
+                name = "argument$${position.index}$$index",
+                declaredType = parameter.declaredType?.takeUnless { it.namesTypeParameter() },
+                defaultValue = null,
+                modifiers = emptySet(),
+            )
+        }
+        val target: ASTNode = subject?.let {
+            NavigationNode(position, VariableReferenceNode(position, it.name), ".", ClassMemberReferenceNode(position, name))
+        } ?: VariableReferenceNode(position, name)
+        val body = if (function == null) {
+            target
+        } else {
+            FunctionCallNode(
+                function = target,
+                arguments = parameters.mapIndexed { index, it -> FunctionCallArgumentNode(position, index, value = VariableReferenceNode(position, it.name)) },
+                declaredTypeArguments = emptyList(),
+                position = position,
+            )
+        }
+        LambdaLiteralNode(
+            position = position,
+            declaredValueParameters = listOfNotNull(subject) + parameters,
+            body = BlockNode(listOf(body), position, ScopeType.FunctionBlock, FunctionBodyFormat.Lambda),
+            label = null,
+        ).also { lambda = it }
     }
 
     fun VariableReferenceNode.visit(modifier: Modifier = Modifier()) {
@@ -1662,15 +1717,17 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
         arguments.forEachIndexed { i, callArgument ->
             val functionArgumentType = argumentInfos[callArgumentMappedIndexes[i]].type
-            if (callArgument.value is LambdaLiteralNode && functionArgumentType is FunctionType) {
-                if (callArgument.value.valueParameters.size != functionArgumentType.arguments.size && !(callArgument.value.valueParameters.isEmpty() && functionArgumentType.arguments.size == 1)) {
+            // A reference is the lambda it stands for, and is given the same expected types.
+            val lambdaArgument = (callArgument.value as? LambdaLiteralNode) ?: (callArgument.value as? CallableReferenceNode)?.let { lambdaOf(it) }
+            if (lambdaArgument != null && functionArgumentType is FunctionType) {
+                if (lambdaArgument.valueParameters.size != functionArgumentType.arguments.size && !(lambdaArgument.valueParameters.isEmpty() && functionArgumentType.arguments.size == 1)) {
                     throw SemanticException(callArgument.position, "Lambda argument count is different from function parameter declaration.")
                 }
-                callArgument.value.parameterTypesUpperBound = functionArgumentType.arguments.map {
+                lambdaArgument.parameterTypesUpperBound = functionArgumentType.arguments.map {
                     it.toTypeNode()
                 }
-                callArgument.value.returnTypeUpperBound = functionArgumentType.returnType.toTypeNode()
-                callArgument.value.receiverType = functionArgumentType.receiverType?.toTypeNode()
+                lambdaArgument.returnTypeUpperBound = functionArgumentType.returnType.toTypeNode()
+                lambdaArgument.receiverType = functionArgumentType.receiverType?.toTypeNode()
             }
         }
 
@@ -2769,6 +2826,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             is ValueNode -> TODO()
             is KPropertyNode -> TypeNode(position, "KProperty", listOf(KPropertyClass.VALUE_TYPE), false)
             is DestructuringDeclarationNode -> typeRegistry["Unit"]!!
+            is CallableReferenceNode -> lambdaOf(this).type(modifier = modifier)
             is VariableReferenceNode -> this.type(modifier = modifier)
             is WhileNode -> typeRegistry["Unit"]!!
             is DoWhileNode -> typeRegistry["Unit"]!!
