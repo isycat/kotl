@@ -10,9 +10,9 @@ import com.sunnychung.lib.multiplatform.kotlite.model.SourcePosition
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeParameter
 
 class CoreLibModule : AbstractCoreLibModule() {
-//    override val classes: List<ProvidedClassDefinition> = emptyList()
+    override val classes: List<ProvidedClassDefinition> = super.classes + LazyClass.clazz
 
-//    override val properties: List<ExtensionProperty> = emptyList()
+    override val properties: List<ExtensionProperty> = super.properties + LazyClass.properties
 
     override val functions: List<CustomFunctionDefinition> = listOf(
         CustomFunctionDefinition(
@@ -104,6 +104,6 @@ class CoreLibModule : AbstractCoreLibModule() {
             },
             position = SourcePosition(name, 1, 1),
         ),
-    ) + super.functions
+    ) + super.functions + LazyClass.functions
 
 }

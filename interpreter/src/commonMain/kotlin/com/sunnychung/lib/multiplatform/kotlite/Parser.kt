@@ -42,6 +42,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.IfNode
 import com.sunnychung.lib.multiplatform.kotlite.model.IndexOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.InfixFunctionCallNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LabelNode
+import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LambdaLiteralNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
@@ -2538,6 +2539,7 @@ open class Parser(protected val lexer: Lexer) {
         if (isData) {
             declarations = declarations + dataClassMembers(t.position, name, typeParameters, primaryConstructor, declarations)
         }
+        declarations = declarations.flatMap { if (it is PropertyDeclarationNode && it.delegate != null) delegatedMember(it) else listOf(it) }
         return ClassDeclarationNode(
             position = t.position,
             name = name,
@@ -2585,6 +2587,54 @@ open class Parser(protected val lexer: Lexer) {
             append("}")
         }
         return Parser(Lexer(lexer.filename, source)).classBody(isInterface = false)
+    }
+
+    /**
+     * `val x: T by delegate` in a class: each instance keeps the delegate in a member no script can name, and the
+     * property's accessors call its `getValue(this, property)` and, for a `var`, `setValue(this, property, value)`.
+     * The property's type is written, as kotl needs for any accessor.
+     */
+    private fun delegatedMember(property: PropertyDeclarationNode): List<ASTNode> {
+        val position = property.position
+        val type = property.declaredType
+            ?: throw ParseException(position = position, message = "Write the type of the delegated class property `${property.name}`, as `val ${property.name}: Int by ...`")
+        val holder = PropertyDeclarationNode(
+            position = position,
+            name = "${property.name}\$delegate",
+            declaredModifiers = emptySet(),
+            typeParameters = emptyList(),
+            receiver = null,
+            declaredType = null,
+            isMutable = false,
+            initialValue = property.delegate,
+        )
+        fun call(operator: String, vararg extra: ASTNode) = FunctionCallNode(
+            function = NavigationNode(position, VariableReferenceNode(position, holder.name), ".", ClassMemberReferenceNode(position, operator)),
+            arguments = (listOf(VariableReferenceNode(position, "this"), KPropertyNode(position, property.name)) + extra)
+                .mapIndexed { index, value -> FunctionCallArgumentNode(position = position, index = index, value = value) },
+            declaredTypeArguments = emptyList(),
+            position = position,
+            modifierFilter = SearchFunctionModifier.OperatorFunctionOnly,
+        )
+        val getter = FunctionDeclarationNode(
+            position = position,
+            name = "get",
+            declaredReturnType = type,
+            valueParameters = emptyList(),
+            body = BlockNode(listOf(call("getValue")), position, ScopeType.Function, FunctionBodyFormat.Expression),
+        )
+        val setter = if (property.isMutable) {
+            FunctionDeclarationNode(
+                position = position,
+                name = "set",
+                declaredReturnType = TypeNode(position, "Unit", null, false),
+                valueParameters = listOf(FunctionValueParameterNode(position, "value", type, null, emptySet())),
+                body = BlockNode(listOf(call("setValue", VariableReferenceNode(position, "value"))), position, ScopeType.Function, FunctionBodyFormat.Block),
+            )
+        } else {
+            null
+        }
+        return listOf(holder, property.copy(delegate = null, accessors = PropertyAccessorsNode(position, type, getter, setter)))
     }
 
     /**
