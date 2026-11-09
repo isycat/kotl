@@ -58,7 +58,16 @@ class LazyAndMemberDelegationTest {
     }
 
     @Test
-    fun aDelegatedClassPropertyWritesItsType() {
-        assertFailsWith<ParseException> { ints("class C {\n    val x by lazy { 3 }\n}", ) }
+    fun aClassPropertyTakesItsTypeFromItsGetterOrDelegate() {
+        val code = """
+            class Plate(val w: Int, val h: Int) {
+                val area by lazy { w * h }
+                val perimeter get() = 2 * (w + h)
+            }
+            val plate = Plate(3, 4)
+            val a = plate.area + plate.perimeter
+        """
+        assertEquals(listOf(26), ints(code, "a"))
+        assertFailsWith<ParseException> { ints("class C {\n    var x by lazy { 3 }\n}") }
     }
 }

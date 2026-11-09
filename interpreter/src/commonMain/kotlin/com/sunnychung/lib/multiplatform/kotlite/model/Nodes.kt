@@ -568,7 +568,8 @@ data class NavigationNode(
 
 class PropertyAccessorsNode(
     override val position: SourcePosition,
-    val type: TypeNode,
+    /** The property's type as written; none where an expression-bodied getter gives it, `val x get() = 3`. */
+    val type: TypeNode?,
     val getter: FunctionDeclarationNode?,
     val setter: FunctionDeclarationNode?,
 ) : ASTNode {

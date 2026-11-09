@@ -177,7 +177,8 @@ class ClassMemberResolver private constructor(symbolTable: SymbolTable, private 
 
     fun findMemberPropertyCustomAccessorWithType(memberName: String): Pair<PropertyAccessorsNode, TypeNode>? {
         val (accessor, index) = clazz.findMemberPropertyCustomAccessorWithIndex(memberName) ?: return null
-        val type = accessor.type.let { type ->
+        // A property with no type written has its getter's.
+        val type = (accessor.type ?: accessor.getter!!.returnType).let { type ->
             type.resolveGenericParameterTypeArguments(genericResolutions[index].second)
         }
         return accessor to type
