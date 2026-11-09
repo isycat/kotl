@@ -64,6 +64,8 @@ import com.sunnychung.lib.multiplatform.kotlite.model.LongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NothingType
 import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
+import com.sunnychung.lib.multiplatform.kotlite.model.argumentParameters
+import com.sunnychung.lib.multiplatform.kotlite.model.varargIndexOf
 import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyNode
 import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyClass
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyDelegation
@@ -928,21 +930,15 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             throw UnsupportedOperationException("The modifier `nullaware` is not for runtime use")
         }
 
-        val isVararg = valueParameters.isNotEmpty() &&
-            valueParameters.first().modifiers.contains(FunctionValueParameterModifier.vararg)
-
-        if (isVararg && valueParameters.size > 1) {
-            throw SemanticException(valueParameters[1].position, "Only exactly one function parameter is supported if there is a vararg parameter")
+        // A function has at most one vararg parameter, in any position; the parameters after it are passed by name.
+        val varargParameters = valueParameters.filter { it.modifiers.contains(FunctionValueParameterModifier.vararg) }
+        if (varargParameters.size > 1) {
+            throw SemanticException(varargParameters[1].position, "A function can have only one vararg parameter")
         }
-        if (!isVararg && valueParameters.size > 1) {
-            (1..< valueParameters.size).forEach { i ->
-                if (valueParameters[i].modifiers.contains(FunctionValueParameterModifier.vararg)) {
-                    throw SemanticException(valueParameters[i].position, "Only exactly one function parameter is supported if there is a vararg parameter")
-                }
-            }
-        }
-        if (isVararg && valueParameters.first().defaultValue != null) {
-            throw SemanticException(valueParameters.first().defaultValue!!.position, "Vararg value argument with a default value is not supported")
+        val varargParameter = varargParameters.firstOrNull()
+        val isVararg = varargParameter != null
+        if (varargParameter?.defaultValue != null) {
+            throw SemanticException(varargParameter.defaultValue!!.position, "Vararg value argument with a default value is not supported")
         }
         this.isVararg = isVararg
 
@@ -1008,7 +1004,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
         val visitValueParameters = {
             valueParameters.forEach {
-                it.visit(modifier = modifier, functionDeclarationNode = this, isDeclareProperty = !isVararg)
+                it.visit(modifier = modifier, functionDeclarationNode = this, isDeclareProperty = it !== varargParameter)
                 if ((it.type as? FunctionTypeNode)?.receiverType != null) {
                     val type = it.type as FunctionTypeNode
                     currentScope.declareExtensionFunction(
@@ -1035,8 +1031,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     )
                 }
             }
-            if (isVararg) {
-                with(valueParameters.single()) {
+            if (varargParameter != null) {
+                with(varargParameter) {
                     if ((type as? FunctionTypeNode)?.receiverType != null) {
                         throw SemanticException(position, "vararg parameter cannot be a function type with a receiver")
                     }
@@ -1477,9 +1473,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 //            throw SemanticException("Too much arguments. At most ${functionArgumentDeclarations.size} are accepted.")
 //        }
 
-        val isVararg = (functionArgumentAndReturnTypeDeclarations.valueParameters.firstOrNull() as? FunctionValueParameterNode)?.let {
-            it.modifiers.contains(FunctionValueParameterModifier.vararg)
-        } ?: false
+        val parameterNodes = functionArgumentAndReturnTypeDeclarations.valueParameters.map { it as? FunctionValueParameterNode }
+        val varargIndex = if (parameterNodes.all { it != null }) varargIndexOf(parameterNodes.filterNotNull()) else -1
 
         if (declaredTypeArguments.isNotEmpty() && functionArgumentAndReturnTypeDeclarations.typeParameters.size != declaredTypeArguments.size) {
             throw SemanticException(position, "Number of type arguments does not match with number of type parameters of the matched callable")
@@ -1529,20 +1524,13 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 //        val mandatoryArgumentIndexes = argumentInfos.indices.filter { !argumentInfos[it].isOptional }
 //
         // callArgumentMappedIndexes[index of `arguments`] = index of matched argument
-        val callArgumentMappedIndexes = arguments.mapIndexed { i, a ->
-            if (isVararg) {
-                0
-            } else if (a.name == null) {
-                if (i == arguments.lastIndex && a.type(ResolveTypeModifier(isSkipGenerics = true)) is FunctionTypeNode) {
-                    argumentInfos.lastIndex
-                } else {
-                    i
-                }
-            } else {
-                argumentInfos.indexOfFirst { it.name == a.name }.also {
-                    if (it < 0) throw SemanticException(a.position, "Argument ${a.name} not found")
-                }
-            }
+        val callArgumentMappedIndexes = argumentParameters(
+            argumentNames = arguments.map { it.name },
+            isLastArgumentLambda = arguments.lastOrNull()?.type(ResolveTypeModifier(isSkipGenerics = true)) is FunctionTypeNode,
+            parameterNames = argumentInfos.map { it.name.orEmpty() },
+            varargIndex = varargIndex,
+        ).toList().onEachIndexed { i, parameter ->
+            if (parameter < 0) throw SemanticException(arguments[i].position, "Argument ${arguments[i].name} not found")
         }
 //        if (callArgumentMappedIndexes.distinct().size < callArgumentMappedIndexes.size) {
 //            throw SemanticException("There are duplicated arguments")
