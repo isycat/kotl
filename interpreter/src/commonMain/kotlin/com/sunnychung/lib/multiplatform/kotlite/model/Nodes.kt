@@ -409,6 +409,8 @@ data class FunctionCallNode(
     @ModifyByAnalyzer var expectedType: TypeNode? = null,
     /** Whether the analysis waits for [expectedType] to type the call's lambdas: the call is an argument of another. */
     @ModifyByAnalyzer var isAwaitingExpectedType: Boolean = false,
+    /** Whether the call is itself an argument of another call, which can give it an expected type. */
+    @ModifyByAnalyzer var isArgument: Boolean = false,
 ) : ASTNode {
     val typeArguments: List<TypeNode>
         get() = declaredTypeArguments.emptyToNull() ?: inferredTypeArguments?.let { args ->
