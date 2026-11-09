@@ -1579,10 +1579,17 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
         val exact = candidates.filterIndexed { i, _ -> declared[i].returnType?.descriptiveName() == returned.descriptiveName() }
         if (exact.size == 1) return exact
+        val returnedType = returned.toDataType()
         val converting = candidates.filterIndexed { i, _ ->
-            declared[i].returnType?.toDataType()?.isConvertibleFrom(returned.toDataType()) == true
+            runCatching { declared[i].returnType?.toDataType()?.isConvertibleFrom(returnedType) == true }.getOrDefault(false)
         }
-        return if (converting.size == 1) converting else candidates
+        if (converting.size == 1) return converting
+        // A return type still naming the candidate's own type parameters, `Iterable<R>` against `Sequence<R>`, is told
+        // apart by its class: the lambda's result is of that class or a subclass of it.
+        val ofClass = candidates.filterIndexed { i, _ ->
+            declared[i].returnType?.let { type -> type.name == returned.name || (returnedType as? ObjectType)?.findSuperType(type.name) != null } == true
+        }
+        return if (ofClass.size == 1) ofClass else candidates
     }
 
     fun FunctionCallNode.visit(modifier: Modifier = Modifier(), isSkipConstructionSecurityCheck: Boolean = false, isSuperClassInvocation: Boolean = false) {

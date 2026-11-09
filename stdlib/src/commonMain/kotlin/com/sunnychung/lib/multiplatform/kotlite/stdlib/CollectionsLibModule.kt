@@ -12,11 +12,13 @@ import com.sunnychung.lib.multiplatform.kotlite.stdlib.collections.MutableListCl
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.collections.MutableMapClass
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.collections.MutableSetClass
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.collections.NumberAggregates
+import com.sunnychung.lib.multiplatform.kotlite.stdlib.collections.SequenceClass
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.collections.SetClass
 
 class CollectionsLibModule : AbstractCollectionsLibModule() {
     override val functions: List<CustomFunctionDefinition> =
-        super.functions + MapEntryClass.components + ComparatorClass.functions + NumberAggregates.functions + Builders.functions
+        super.functions + MapEntryClass.components + ComparatorClass.functions + NumberAggregates.functions + Builders.functions +
+            SequenceClass.functions
 
     override val classes: List<ProvidedClassDefinition> = listOf(
         // they are now part of the interpreter core
@@ -32,5 +34,6 @@ class CollectionsLibModule : AbstractCollectionsLibModule() {
         SetClass.clazz,
         MutableSetClass.clazz,
         ComparatorClass.clazz,
+        SequenceClass.clazz,
     )
 }
