@@ -1742,6 +1742,15 @@ open class Parser(protected val lexer: Lexer) {
         } else {
             null
         }
+        // propertyDelegate: 'by' {NL} expression
+        val delegate = if (initialValue == null && isCurrentTokenExcludingNL(TokenType.Identifier, "by")) {
+            repeatedNL()
+            eat(TokenType.Identifier, "by")
+            repeatedNL()
+            expression()
+        } else {
+            null
+        }
 //        repeatedNL() // this would cause the NL before the next statement not recognized
 
         fun nextNonNLSemiToken(): Token {
@@ -1755,7 +1764,7 @@ open class Parser(protected val lexer: Lexer) {
         }
 
         val nextToken = currentTokenExcludingNL()
-        val accessors = when (nextToken.value.takeIf { initialValue == null && nextToken.type == TokenType.Identifier }) {
+        val accessors = when (nextToken.value.takeIf { initialValue == null && delegate == null && nextToken.type == TokenType.Identifier }) {
             "get" -> {
                 repeatedNL()
                 if (type == null) { // TODO make type infer possible
@@ -1786,7 +1795,7 @@ open class Parser(protected val lexer: Lexer) {
             }
             else -> null
         }
-        return PropertyDeclarationNode(position = t.position, name = name, declaredModifiers = modifiers, typeParameters = typeParameters, receiver = receiver, declaredType = type, isMutable = isMutable, initialValue = initialValue, accessors = accessors)
+        return PropertyDeclarationNode(position = t.position, name = name, declaredModifiers = modifiers, typeParameters = typeParameters, receiver = receiver, declaredType = type, isMutable = isMutable, initialValue = initialValue, accessors = accessors, delegate = delegate)
     }
 
     /**

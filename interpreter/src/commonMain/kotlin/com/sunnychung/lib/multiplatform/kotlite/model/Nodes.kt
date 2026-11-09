@@ -165,6 +165,9 @@ data class PropertyDeclarationNode(
     @ModifyByAnalyzer var transformedRefName: String? = null,
     @ModifyByAnalyzer var inferredType: TypeNode? = null,
     @ModifyByAnalyzer val inferredModifiers: MutableSet<PropertyModifier> = mutableSetOf(),
+    /** What the property is delegated to, written after `by`. */
+    val delegate: ASTNode? = null,
+    @ModifyByAnalyzer var delegation: PropertyDelegation? = null,
 ) : ASTNode {
     val type: TypeNode
         get() = declaredType ?: inferredType ?: throw SemanticException(position, "Could not infer type for property `$name`")
@@ -178,6 +181,23 @@ data class PropertyDeclarationNode(
                 (inferredType?.let { "$self-- inferred type -->${it.toMermaid()}\n" } ?: "") +
                 (initialValue?.let { "$self-- initial value -->${it.toMermaid()}\n" } ?: "")
     }
+}
+
+/**
+ * How a delegated property works, as the analyzer resolves it: [holder] keeps the delegate (or what its
+ * `provideDelegate` operator gives) in a property no script can name; reading the property evaluates [getValue], the
+ * delegate's `getValue` operator, and writing it passes the value through [assigned] to [setValue].
+ */
+class PropertyDelegation(
+    val holder: PropertyDeclarationNode,
+    val getValue: FunctionCallNode,
+    val assigned: PropertyDeclarationNode?,
+    val setValue: FunctionCallNode?,
+)
+
+/** The `KProperty` a delegate's operators receive for the property [name]. */
+data class KPropertyNode(override val position: SourcePosition, val name: String) : ASTNode {
+    override fun toMermaid(): String = "${generateId()}[\"KProperty `$name`\"]"
 }
 
 data class AssignmentNode(val subject: ASTNode, val operator: String, val value: ASTNode, @ModifyByAnalyzer @Deprecated("To be removed") var transformedRefName: String? = null) : ASTNode {

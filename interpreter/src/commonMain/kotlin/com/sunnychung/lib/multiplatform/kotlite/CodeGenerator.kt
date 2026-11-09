@@ -35,6 +35,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.LambdaLiteralNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
+import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyAccessorsNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ReturnNode
@@ -94,6 +95,7 @@ open class CodeGenerator(protected val node: ASTNode, val isPrintDebugInfo: Bool
             is LongNode -> this.generate()
             is NavigationNode -> this.generate()
             is NullNode -> this.generate()
+            is KPropertyNode -> "::$name"
             is PropertyDeclarationNode -> this.generate()
             is ReturnNode -> this.generate()
             is ScriptNode -> this.generate()
@@ -202,7 +204,7 @@ open class CodeGenerator(protected val node: ASTNode, val isPrintDebugInfo: Bool
     protected fun NullNode.generate() = "null"
 
     protected fun PropertyDeclarationNode.generate()
-        = "${if (isMutable) "var" else "val"} $name<$transformedRefName>: ${(type as ASTNode).generate()}${initialValue?.let { " = ${it.generate()}" } ?: ""}" +
+        = "${if (isMutable) "var" else "val"} $name<$transformedRefName>: ${(type as ASTNode).generate()}${initialValue?.let { " = ${it.generate()}" } ?: ""}${delegate?.let { " by ${it.generate()}" } ?: ""}" +
             (accessors?.getter?.let { "\nget() ${it.generate()}" } ?: "" )+
             (accessors?.setter?.let { "\nset() ${it.generate()}" } ?: "")
 
