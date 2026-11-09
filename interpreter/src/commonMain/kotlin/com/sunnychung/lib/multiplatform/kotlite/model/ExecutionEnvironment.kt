@@ -30,6 +30,11 @@ class ExecutionEnvironment(
             registerExtensionProperty(it)
         }
 
+        registerClass(KPropertyClass.clazz)
+        KPropertyClass.properties.forEach {
+            registerExtensionProperty(it)
+        }
+
         registerInitClass(ThrowableValue.clazz)
         ThrowableValue.properties.forEach {
             registerExtensionProperty(it)

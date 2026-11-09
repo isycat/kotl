@@ -64,6 +64,9 @@ import com.sunnychung.lib.multiplatform.kotlite.model.LongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NothingType
 import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
+import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyNode
+import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyClass
+import com.sunnychung.lib.multiplatform.kotlite.model.PropertyDelegation
 import com.sunnychung.lib.multiplatform.kotlite.model.ObjectType
 import com.sunnychung.lib.multiplatform.kotlite.model.PrimitiveTypeName
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyAccessorsNode
@@ -178,6 +181,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         "contains",
         "rangeTo",
         "rangeUntil",
+        "getValue",
+        "setValue",
+        "provideDelegate",
     )
 
     fun ExtensionProperty.generateTransformedName() {
@@ -322,6 +328,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             is DoubleNode -> {}
             is BooleanNode -> {}
             is NullNode -> {}
+            is KPropertyNode -> {}
             is PropertyDeclarationNode -> this.visit(modifier = modifier)
             is ScriptNode -> this.visit(modifier = modifier)
             is TypeNode -> this.visit(modifier = modifier)
@@ -705,6 +712,10 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     }
 
     fun PropertyDeclarationNode.visit(modifier: Modifier = Modifier(), isVisitInitialValue: Boolean = true, isClassProperty: Boolean = false, scopeLevel: Int = currentScope.scopeLevel) {
+        if (delegate != null) {
+            visitDelegated(modifier, isClassProperty)
+            return
+        }
         if (declaredModifiers.contains(PropertyModifier.override)) {
             inferredModifiers += PropertyModifier.open
         }
@@ -759,6 +770,89 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         transformedRefName = "$name/${++variableDefIndex}"
         currentScope.registerTransformedSymbol(position, IdentifierClassifier.Property, transformedRefName!!, name)
 
+        evaluateAndRegisterReturnType(this)
+    }
+
+    /**
+     * `val name by delegate`, as Kotlin defines it: the delegate, or what its `provideDelegate(thisRef, property)`
+     * operator gives where it has one, is kept in a property no script can name; reading the property calls that
+     * object's `getValue(thisRef, property)` operator, and writing a `var` calls `setValue(thisRef, property, value)`.
+     * The property's type is what `getValue` returns, unless one is declared.
+     */
+    private fun PropertyDeclarationNode.visitDelegated(modifier: Modifier, isClassProperty: Boolean) {
+        if (isClassProperty || receiver != null) {
+            throw SemanticException(position, "Only top-level and local properties can be delegated")
+        }
+        if (currentScope.hasProperty(name = name, isThisScopeOnly = true)) {
+            throw SemanticException(position, "Property `$name` has already been declared")
+        }
+        val delegate = delegate!!
+        delegate.visit(modifier = modifier)
+        val property = KPropertyNode(position, name)
+        fun call(subject: ASTNode, operator: String, vararg extra: ASTNode) = FunctionCallNode(
+            function = NavigationNode(position, subject, ".", ClassMemberReferenceNode(position, operator)),
+            arguments = (listOf(NullNode, property) + extra).mapIndexed { index, value ->
+                FunctionCallArgumentNode(position = position, index = index, value = value)
+            },
+            declaredTypeArguments = emptyList(),
+            position = position,
+            modifierFilter = SearchFunctionModifier.OperatorFunctionOnly,
+        )
+        val delegateType = delegate.type().toDataType()
+        val isProvided = currentScope.findMatchingCallables(
+            currentSymbolTable = currentScope,
+            originalName = "provideDelegate",
+            receiverType = (delegateType as? ObjectType)?.asTypeWithErasedTypeParameters(currentScope) ?: delegateType,
+            arguments = listOf(NullNode, property).map { FunctionCallArgumentInfo(name = null, type = it.type().toDataType()) },
+            modifierFilter = SearchFunctionModifier.OperatorFunctionOnly,
+        ).isNotEmpty()
+        val holder = PropertyDeclarationNode(
+            position = position,
+            name = "$name\$delegate",
+            declaredModifiers = emptySet(),
+            typeParameters = emptyList(),
+            receiver = null,
+            declaredType = null,
+            isMutable = false,
+            initialValue = if (isProvided) call(delegate, "provideDelegate") else delegate,
+        )
+        // The delegate expression is visited once, here; the holder visits only the provideDelegate call around it.
+        holder.visit(modifier = modifier, isVisitInitialValue = isProvided)
+        if (!isProvided) holder.inferredType = delegate.type()
+        val getValue = call(VariableReferenceNode(position, holder.name), "getValue").also { it.visit(modifier = modifier) }
+        val valueType = getValue.type()
+        if (declaredType != null) {
+            val subjectType = declaredType.toDataType()
+            if (!subjectType.isAssignableFrom(valueType.toDataType())) {
+                throw TypeMismatchException(position, subjectType.descriptiveName, valueType.toDataType().descriptiveName)
+            }
+        } else {
+            inferredType = valueType
+        }
+        val assigned = if (isMutable) {
+            PropertyDeclarationNode(
+                position = position,
+                name = "$name\$value",
+                declaredModifiers = emptySet(),
+                typeParameters = emptyList(),
+                receiver = null,
+                declaredType = type,
+                isMutable = true,
+                initialValue = null,
+            ).also { it.visit(modifier = modifier) }
+        } else {
+            null
+        }
+        val setValue = assigned?.let {
+            call(VariableReferenceNode(position, holder.name), "setValue", VariableReferenceNode(position, it.name))
+                .also { setter -> setter.visit(modifier = modifier) }
+        }
+        delegation = PropertyDelegation(holder = holder, getValue = getValue, assigned = assigned, setValue = setValue)
+
+        currentScope.declareProperty(position = position, name = name, type = type, isMutable = isMutable)
+        currentScope.assign(name, SemanticDummyRuntimeValue(currentScope.getPropertyType(name).first.type))
+        transformedRefName = "$name/${++variableDefIndex}"
+        currentScope.registerTransformedSymbol(position, IdentifierClassifier.Property, transformedRefName!!, name)
         evaluateAndRegisterReturnType(this)
     }
 
@@ -2662,6 +2756,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             is TypeNode -> this
             is TypeParameterNode -> TODO()
             is ValueNode -> TODO()
+            is KPropertyNode -> TypeNode(position, "KProperty", listOf(KPropertyClass.VALUE_TYPE), false)
             is VariableReferenceNode -> this.type(modifier = modifier)
             is WhileNode -> typeRegistry["Unit"]!!
             is DoWhileNode -> typeRegistry["Unit"]!!

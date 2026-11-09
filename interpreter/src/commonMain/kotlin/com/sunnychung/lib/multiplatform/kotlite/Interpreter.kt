@@ -73,6 +73,9 @@ import com.sunnychung.lib.multiplatform.kotlite.model.LongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LongValue
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
+import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyNode
+import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyValue
+import com.sunnychung.lib.multiplatform.kotlite.model.RuntimeValueAccessor
 import com.sunnychung.lib.multiplatform.kotlite.model.NullValue
 import com.sunnychung.lib.multiplatform.kotlite.model.NumberValue
 import com.sunnychung.lib.multiplatform.kotlite.model.ObjectType
@@ -191,6 +194,7 @@ open class Interpreter(
             is DoubleNode -> this.eval()
             is BooleanNode -> this.eval()
             is NullNode -> this.eval()
+            is KPropertyNode -> KPropertyValue(name, symbolTable())
             is PropertyDeclarationNode -> this.eval()
             is ScriptNode -> this.eval()
             is TypeNode -> throw UnsupportedOperationException()
@@ -406,6 +410,23 @@ open class Interpreter(
     fun PropertyDeclarationNode.eval() {
         val symbolTable = callStack.currentSymbolTable()
         val name = transformedRefName!!
+        delegation?.let { delegation ->
+            delegation.holder.eval()
+            delegation.assigned?.eval()
+            val type = symbolTable.assertToDataType(type)
+            symbolTable.putPropertyHolder(name, isMutable, object : RuntimeValueAccessor {
+                override val type: DataType = type
+
+                override fun read(interpreter: Interpreter?): RuntimeValue = delegation.getValue.eval() as RuntimeValue
+
+                override fun assign(interpreter: Interpreter?, value: RuntimeValue) {
+                    val assigned = delegation.assigned ?: throw RuntimeException("Property `${this@eval.name}` is a val")
+                    symbolTable.assign(assigned.transformedRefName!!, value)
+                    delegation.setValue!!.eval()
+                }
+            })
+            return
+        }
         if (initialValue != null) {
             var value = initialValue.eval()
             symbolTable.declareProperty(position, name, type, isMutable)
