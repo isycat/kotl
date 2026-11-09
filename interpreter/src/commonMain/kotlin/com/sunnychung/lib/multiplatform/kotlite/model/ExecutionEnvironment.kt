@@ -1,5 +1,7 @@
 package com.sunnychung.lib.multiplatform.kotlite.model
 
+import com.sunnychung.lib.multiplatform.kotlite.SemanticAnalyzer
+
 /**
  * ExecutionEnvironment is stateful. Need to pass the same ExecutionEnvironment instance into both
  * SemanticAnalyzer and Interpreter.
@@ -33,6 +35,13 @@ class ExecutionEnvironment private constructor(
     /** Global properties of one program, named after everything the library registers so they never renumber it. */
     private val programGlobalProperties: MutableList<GlobalProperty> = mutableListOf()
 
+    /** The library's built-ins as analysed once, for the programs made from it; prepared at the first [forProgram]. */
+    private var preparedBuiltins: PreparedBuiltins? = null
+
+    /** For a program made with [forProgram]: its library's built-ins, analysed once, which its analysis starts from. */
+    internal var builtinsForAnalysis: PreparedBuiltins? = null
+        private set
+
     private val generatedMapping: MutableMap<MappingKey, AnalyzedMapping> = mutableMapOf()
     private val specialFunctionLookupCache: MutableMap<MappingKey, FunctionDeclarationNode> = mutableMapOf()
 
@@ -45,15 +54,29 @@ class ExecutionEnvironment private constructor(
      * than registered again, and [globalProperties] of the program's own. What analysing the program records (the
      * mappings of the classes it declares) is kept in the new environment only.
      */
-    fun forProgram(globalProperties: List<GlobalProperty> = emptyList()): ExecutionEnvironment =
-        ExecutionEnvironment(
+    fun forProgram(globalProperties: List<GlobalProperty> = emptyList()): ExecutionEnvironment {
+        // Analysing the built-ins records the mappings of the library's own classes here; every program starts with them.
+        val prepared = preparedBuiltins ?: prepareBuiltins().also { preparedBuiltins = it }
+        return ExecutionEnvironment(
             functionRegistrationFilter,
             extensionPropertyRegistrationFilter,
             globalPropertyRegistrationFilter,
             classRegistrationFilter,
             limits,
             library = this,
-        ).also { program -> program.programGlobalProperties += globalProperties.filter(globalPropertyRegistrationFilter) }
+        ).also { program ->
+            program.programGlobalProperties += globalProperties.filter(globalPropertyRegistrationFilter)
+            program.builtinsForAnalysis = prepared
+            program.generatedMapping.putAll(generatedMapping)
+            program.specialFunctionLookupCache.putAll(specialFunctionLookupCache)
+        }
+    }
+
+    /** The library's built-ins analysed once: what every program's analysis would otherwise resolve again. */
+    private fun prepareBuiltins(): PreparedBuiltins =
+        SemanticAnalyzer(ScriptNode(SourcePosition.BUILTIN, emptyList()), this).let { analyzer ->
+            PreparedBuiltins(analyzer.builtinSymbolTable, analyzer.functionDefIndex, analyzer.variableDefIndex)
+        }
 
     internal fun getProgramGlobalProperties(): List<GlobalProperty> = programGlobalProperties.toList()
 
@@ -107,6 +130,7 @@ class ExecutionEnvironment private constructor(
     }
 
     fun registerFunction(function: CustomFunctionDefinition) {
+        preparedBuiltins = null
         if (functionRegistrationFilter(function)) {
             builtinFunctions += function.let {
                 CustomFunctionDeclarationNode(it)
@@ -115,24 +139,28 @@ class ExecutionEnvironment private constructor(
     }
 
     fun registerExtensionProperty(property: ExtensionProperty) {
+        preparedBuiltins = null
         if (extensionPropertyRegistrationFilter(property)) {
             extensionProperties += property
         }
     }
 
     fun registerGlobalProperty(property: GlobalProperty) {
+        preparedBuiltins = null
         if (globalPropertyRegistrationFilter(property)) {
             globalProperties += property
         }
     }
 
     fun registerClass(clazz: ProvidedClassDefinition) {
+        preparedBuiltins = null
         if (classRegistrationFilter(clazz.fullQualifiedName)) {
             providedClasses += clazz
         }
     }
 
     fun registerInitClass(clazz: ProvidedClassDefinition) {
+        preparedBuiltins = null
         if (classRegistrationFilter(clazz.fullQualifiedName)) {
             initiallyProvidedClasses += clazz
         }
@@ -315,3 +343,6 @@ class ExecutionEnvironment private constructor(
         Function, ExtensionFunction, Property, ExtensionProperty, ValueParameter
     }
 }
+
+/** A library's built-ins as one analysis declared them, and where that analysis left its counters of generated names. */
+internal class PreparedBuiltins(val table: SymbolTable, val functionDefIndex: Int, val variableDefIndex: Int)

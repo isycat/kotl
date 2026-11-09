@@ -9,6 +9,7 @@ import com.sunnychung.lib.multiplatform.kotlite.error.ExecutionLimitException
 import com.sunnychung.lib.multiplatform.kotlite.error.ParseException
 import com.sunnychung.lib.multiplatform.kotlite.error.SemanticException
 import com.sunnychung.lib.multiplatform.kotlite.model.CustomFunctionDefinition
+import com.sunnychung.lib.multiplatform.kotlite.model.ScriptNode
 import com.sunnychung.lib.multiplatform.kotlite.model.SourcePosition
 import com.sunnychung.lib.multiplatform.kotlite.model.DoubleValue
 import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
@@ -230,6 +231,43 @@ class EmbeddingTest {
         assertEquals(4, reads)
         assertFailsWith<SemanticException>("a program's globals are its own") { program("val y = size", global("depth", 1)) }
         assertEquals("at 8", stringOf("val a = 20.written", "a", library.forProgram()), "the library's extension properties stay as registered")
+    }
+
+    @Test
+    fun oneInterpreterRunsEveryProgramOfItsLibrary() {
+        val library = environment()
+        fun program(code: String, size: Int): Pair<ScriptNode, ExecutionEnvironment> {
+            val env = library.forProgram(
+                listOf(GlobalProperty(SourcePosition.NONE, "size", "Int", isMutable = false, getter = { IntValue(size, it.symbolTable()) })),
+            )
+            val tree = Parser(Lexer("<Test>", code)).script()
+            SemanticAnalyzer(tree, env).analyze()
+            return tree to env
+        }
+        val ascending = program(
+            "class V(val n: Int) : Comparable<V> { override fun compareTo(other: V): Int = n - other.n }\n" +
+                "val x = size + (if (V(1) < V(2)) 100 else 0)",
+            size = 1,
+        )
+        val descending = program(
+            "class V(val n: Int) : Comparable<V> { override fun compareTo(other: V): Int = other.n - n }\n" +
+                "fun Int.more(): Int = this + 1000\nval x = size.more() + (if (V(1) < V(2)) 100 else 0)",
+            size = 2,
+        )
+        val runner = Interpreter(ascending.first, ascending.second)
+        fun x(program: Pair<ScriptNode, ExecutionEnvironment>): Int {
+            runner.reset(program.first, program.second)
+            runner.eval()
+            return (runner.symbolTable().findPropertyByDeclaredName("x") as IntValue).value
+        }
+        repeat(3) {
+            assertEquals(101, x(ascending), "the first program's V and size")
+            assertEquals(1002, x(descending), "the second program's V, extension and size")
+        }
+        val stranger = ExecutionEnvironment()
+        assertFailsWith<IllegalArgumentException>("a program of another library") {
+            runner.reset(Parser(Lexer("<Test>", "val y = 1")).script(), stranger)
+        }
     }
 
     @Test
