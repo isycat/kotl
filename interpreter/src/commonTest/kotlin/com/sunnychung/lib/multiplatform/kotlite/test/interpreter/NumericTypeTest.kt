@@ -1,6 +1,8 @@
 package com.sunnychung.lib.multiplatform.kotlite.test.interpreter
 
+import com.sunnychung.lib.multiplatform.kotlite.model.DoubleValue
 import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
+import com.sunnychung.lib.multiplatform.kotlite.model.LongValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -37,5 +39,24 @@ class NumericTypeTest {
         assertEquals(0, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
         assertEquals(15, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
         assertEquals(-12, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
+    }
+}
+
+/** Underscores and exponents in number literals reach the program as the numbers they write. */
+class NumberLiteralFormTest {
+    @Test
+    fun underscoresAndExponentsAreTheNumbersTheyWrite() {
+        val interpreter = interpreter("""
+            val a: Int = 1_000 + 2
+            val b: Double = 1.5e3 + 2.5e-1
+            val c: Long = 3_000_000_000
+            val d: Double = 1e3
+        """.trimIndent(), isDebug = false)
+        interpreter.eval()
+        val symbolTable = interpreter.callStack.currentSymbolTable()
+        assertEquals(1002, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(1500.25, (symbolTable.findPropertyByDeclaredName("b") as DoubleValue).value)
+        assertEquals(3000000000L, (symbolTable.findPropertyByDeclaredName("c") as LongValue).value)
+        assertEquals(1000.0, (symbolTable.findPropertyByDeclaredName("d") as DoubleValue).value)
     }
 }
