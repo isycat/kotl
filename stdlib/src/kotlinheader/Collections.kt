@@ -94,6 +94,11 @@ fun <T, R> List<T>.foldRightIndexed(
 fun <T> Iterable<T>.forEach(action: (T) -> Unit)
 fun <T> Iterable<T>.forEachIndexed(action: (index: Int, T) -> Unit)
 operator fun <T> List<T>.get(index: Int): T
+operator fun <T> List<T>.component1(): T
+operator fun <T> List<T>.component2(): T
+operator fun <T> List<T>.component3(): T
+operator fun <T> List<T>.component4(): T
+operator fun <T> List<T>.component5(): T
 fun <T> List<T>.getOrElse(
     index: Int,
     defaultValue: (Int) -> T

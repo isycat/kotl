@@ -27,6 +27,8 @@ import com.sunnychung.lib.multiplatform.kotlite.model.DoubleNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ElvisOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.EnumEntryNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ForNode
+import com.sunnychung.lib.multiplatform.kotlite.model.DestructuringDeclarationNode
+import com.sunnychung.lib.multiplatform.kotlite.model.SearchFunctionModifier
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionBodyFormat
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionCallArgumentNode
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionCallNode
@@ -743,6 +745,7 @@ open class Parser(protected val lexer: Lexer) {
      */
     fun lambdaLiteral(label: LabelNode? = null): LambdaLiteralNode {
         val parameters = mutableListOf<FunctionValueParameterNode>()
+        val destructuredParameters = mutableListOf<ASTNode>()
 
         val position = eat(TokenType.Symbol, "{").position
         repeatedNL()
@@ -756,7 +759,22 @@ open class Parser(protected val lexer: Lexer) {
                     throw ExpectTokenMismatchException(",", currentToken.position)
                 }
                 val t = currentToken
-                val (name, type) = variableDeclaration()
+                // `{ (a, b), c -> }`: a destructured parameter is held under a name no script can write.
+                val names = if (currentToken.type == TokenType.Operator && currentToken.value == "(") multiVariableDeclaration() else null
+                val (name, type) = if (names != null) {
+                    val holder = "parameter$${t.position.index}"
+                    destructuredParameters += destructured(t.position, holder, names)
+                    holder to if (isCurrentTokenExcludingNL(TokenType.Symbol, ":")) {
+                        repeatedNL()
+                        eat(TokenType.Symbol, ":")
+                        repeatedNL()
+                        type()
+                    } else {
+                        null
+                    }
+                } else {
+                    variableDeclaration()
+                }
                 parameters += FunctionValueParameterNode(
                     position = t.position,
                     name = name,
@@ -777,9 +795,10 @@ open class Parser(protected val lexer: Lexer) {
             resetTokenToIndex(originalIndex)
             lexer.mode.removeAfterIndex(modeStackLastIndex)
             parameters.clear()
+            destructuredParameters.clear()
         }
 
-        val statements = statements()
+        val statements = destructuredParameters + statements()
 
         repeatedNL()
         eat(TokenType.Symbol, "}")
@@ -1680,6 +1699,77 @@ open class Parser(protected val lexer: Lexer) {
      *     {annotation} {NL} simpleIdentifier [{NL} ':' {NL} type]
      *
      */
+    /** Whether the `val` or `var` at the current token starts a destructuring: `val (`. */
+    private fun peekIsDestructuring(): Boolean = peekNextToken().let { it.type == TokenType.Operator && it.value == "(" }
+
+    /** `(a, b: T, _)`: the names a destructuring declares in order, each with its type if one is written. */
+    fun multiVariableDeclaration(): List<Pair<String, TypeNode?>> {
+        eat(TokenType.Operator, "(")
+        repeatedNL()
+        val names = mutableListOf(variableDeclaration())
+        while (isCurrentTokenExcludingNL(TokenType.Symbol, ",")) {
+            repeatedNL()
+            eat(TokenType.Symbol, ",")
+            repeatedNL()
+            names += variableDeclaration()
+        }
+        repeatedNL()
+        eat(TokenType.Operator, ")")
+        return names
+    }
+
+    /**
+     * The declarations a destructuring makes of the value in [holder], as Kotlin defines them: each name is a property
+     * initialised with `holder.componentN()`, N its place among [names]; a `_` declares nothing.
+     */
+    fun destructured(position: SourcePosition, holder: String, names: List<Pair<String, TypeNode?>>, isMutable: Boolean = false) =
+        names.mapIndexedNotNull { index, (name, type) ->
+            if (name == "_") return@mapIndexedNotNull null
+            PropertyDeclarationNode(
+                position = position,
+                name = name,
+                declaredModifiers = emptySet(),
+                typeParameters = emptyList(),
+                receiver = null,
+                declaredType = type,
+                isMutable = isMutable,
+                initialValue = FunctionCallNode(
+                    function = NavigationNode(position, VariableReferenceNode(position, holder), ".", ClassMemberReferenceNode(position, "component${index + 1}")),
+                    arguments = emptyList(),
+                    declaredTypeArguments = emptyList(),
+                    position = position,
+                    modifierFilter = SearchFunctionModifier.OperatorFunctionOnly,
+                ),
+            )
+        }
+
+    /** `val (a, b) = value` or `var (a, b) = value`. */
+    fun destructuringDeclaration(): DestructuringDeclarationNode {
+        val t = currentToken
+        val isMutable = eat(TokenType.Identifier).value == "var"
+        repeatedNL()
+        val names = multiVariableDeclaration()
+        repeatedNL()
+        eat(TokenType.Symbol, "=")
+        repeatedNL()
+        val value = expression()
+        val holder = "destructured$${t.position.index}"
+        return DestructuringDeclarationNode(
+            position = t.position,
+            holder = PropertyDeclarationNode(
+                position = t.position,
+                name = holder,
+                declaredModifiers = emptySet(),
+                typeParameters = emptyList(),
+                receiver = null,
+                declaredType = null,
+                isMutable = false,
+                initialValue = value,
+            ),
+            parts = destructured(t.position, holder, names, isMutable),
+        )
+    }
+
     fun variableDeclaration(): Pair<String, TypeNode?> {
         val name = userDefinedIdentifier()
         val type = if (isCurrentTokenExcludingNL(TokenType.Symbol, ":")) {
@@ -2443,7 +2533,11 @@ open class Parser(protected val lexer: Lexer) {
         var modifiers: Set<String>? = null
         while (true) {
             when (currentToken.value as String) {
-                "val", "var" -> return propertyDeclaration(modifiers ?: emptySet())
+                "val", "var" -> return if (modifiers == null && peekIsDestructuring()) {
+                    destructuringDeclaration()
+                } else {
+                    propertyDeclaration(modifiers ?: emptySet())
+                }
                 "fun" -> return functionDeclaration(modifiers ?: emptySet(), isProcessBody = !isInterface)
                 "class", "interface" -> return classDeclaration(modifiers ?: emptySet())
                 in ACCEPTED_MODIFIERS -> {
@@ -2557,7 +2651,9 @@ open class Parser(protected val lexer: Lexer) {
         repeatedNL()
         eat(TokenType.Operator, "(")
         val varToken = currentToken
-        val (varName, varType) = variableDeclaration() // TODO support multiVariableDeclaration
+        // `for ((a, b) in pairs)`: the element is held under a name no script can write, and destructured in the body.
+        val names = if (currentToken.type == TokenType.Operator && currentToken.value == "(") multiVariableDeclaration() else null
+        val (varName, varType) = if (names != null) "element$${varToken.position.index}" to null else variableDeclaration()
         eat(TokenType.Identifier, "in")
         val expr = expression()
         eat(TokenType.Operator, ")")
@@ -2567,7 +2663,7 @@ open class Parser(protected val lexer: Lexer) {
             position = t.position,
             variables = listOf(ValueParameterDeclarationNode(varToken.position, varName, varType)),
             subject = expr,
-            body = loopBody,
+            body = names?.let { loopBody.copy(statements = destructured(varToken.position, varName, it) + loopBody.statements) } ?: loopBody,
         )
     }
 

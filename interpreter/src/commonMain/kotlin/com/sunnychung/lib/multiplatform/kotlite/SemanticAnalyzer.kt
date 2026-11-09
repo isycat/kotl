@@ -64,6 +64,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.LongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NothingType
 import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
+import com.sunnychung.lib.multiplatform.kotlite.model.DestructuringDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.argumentParameters
 import com.sunnychung.lib.multiplatform.kotlite.model.varargIndexOf
 import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyNode
@@ -349,6 +350,10 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             is BooleanNode -> {}
             is NullNode -> {}
             is KPropertyNode -> {}
+            is DestructuringDeclarationNode -> {
+                holder.visit(modifier = modifier)
+                parts.forEach { it.visit(modifier = modifier) }
+            }
             is PropertyDeclarationNode -> this.visit(modifier = modifier)
             is ScriptNode -> this.visit(modifier = modifier)
             is TypeNode -> this.visit(modifier = modifier)
@@ -950,7 +955,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             if (!isClassMemberFunction && receiver == null) {
                 throw SemanticException(position, "Operator functions are only allowed as a class member or as an extension function")
             }
-            if (name !in supportedOperatorFunctionNames) {
+            if (name !in supportedOperatorFunctionNames && !COMPONENT_FUNCTION.matches(name)) {
                 throw SemanticException(position, "`$name` is not a supported operator function name. Supported names are: ${supportedOperatorFunctionNames.joinToString(", ")}")
             }
             when (name) {
@@ -2763,6 +2768,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             is TypeParameterNode -> TODO()
             is ValueNode -> TODO()
             is KPropertyNode -> TypeNode(position, "KProperty", listOf(KPropertyClass.VALUE_TYPE), false)
+            is DestructuringDeclarationNode -> typeRegistry["Unit"]!!
             is VariableReferenceNode -> this.type(modifier = modifier)
             is WhileNode -> typeRegistry["Unit"]!!
             is DoWhileNode -> typeRegistry["Unit"]!!
@@ -3212,3 +3218,6 @@ private val UNARY_OPERATOR_FUNCTIONS = mapOf("+" to "unaryPlus", "-" to "unaryMi
 
 /** The types the interpreter applies unary operators to itself. */
 private val BUILT_IN_UNARY_SUBJECTS = setOf("Int", "Long", "Double", "Byte", "Boolean")
+
+/** `component1`, `component2` and so on: the operators a destructuring calls. */
+private val COMPONENT_FUNCTION = Regex("component[1-9][0-9]*")
