@@ -61,6 +61,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.StringNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ThrowNode
 import com.sunnychung.lib.multiplatform.kotlite.model.Token
 import com.sunnychung.lib.multiplatform.kotlite.model.TokenType
+import com.sunnychung.lib.multiplatform.kotlite.model.described
 import com.sunnychung.lib.multiplatform.kotlite.model.TryNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeParameterNode
@@ -79,6 +80,13 @@ val ACCEPTED_MODIFIERS = setOf(
 
 /** Modifiers that are also names a script may give a variable: `data`. */
 private val SOFT_MODIFIERS = setOf("data", "sealed")
+
+/** Kotlin's hard keywords, which name nothing a script declares. */
+private val HARD_KEYWORDS = setOf(
+    "as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface", "is", "null",
+    "object", "package", "return", "super", "this", "throw", "true", "try", "typealias", "typeof", "val", "var", "when",
+    "while",
+)
 
 /** What a declaration a modifier is written before can start with. */
 private val DECLARATION_STARTS = setOf("class", "interface", "object", "fun", "val", "var") + ACCEPTED_MODIFIERS
@@ -154,7 +162,7 @@ open class Parser(protected val lexer: Lexer) {
     }
 
     fun eat(tokenType: TokenType): Token {
-        if (currentToken.type != tokenType) throw ExpectTokenMismatchException("$tokenType", currentToken.position)
+        if (currentToken.type != tokenType) throw ExpectTokenMismatchException(tokenType.described(), currentToken.position)
         log.v { "ate $tokenType: ${currentToken.value}" }
         val t = currentToken
         if (t.type != TokenType.EOF) {
@@ -164,7 +172,7 @@ open class Parser(protected val lexer: Lexer) {
     }
 
     fun eat(tokenType: TokenType, value: Any): Token {
-        if (currentToken.type != tokenType || currentToken.value != value) throw ExpectTokenMismatchException("$tokenType `$value`", currentToken.position)
+        if (currentToken.type != tokenType || currentToken.value != value) throw ExpectTokenMismatchException("`$value`", currentToken.position)
         log.v { "ate $tokenType $value" }
         val t = currentToken
         currentToken = readToken()
@@ -261,14 +269,30 @@ open class Parser(protected val lexer: Lexer) {
     }
 
     fun userDefinedIdentifier(): String {
-        return eat(TokenType.Identifier).value as String // TODO validate not reserved words
+        val name = eat(TokenType.Identifier)
+        return notKeyword(name.value as String, name.position)
+    }
+
+    /** [name], which a script declares at [position]: never one of Kotlin's keywords. */
+    private fun notKeyword(name: String, position: SourcePosition): String {
+        if (name in HARD_KEYWORDS) throw ParseException(position = position, message = "`$name` is a keyword: choose another name")
+        return name
+    }
+
+    /** The furthest failure a rule swallowed to try another reading: where source that cannot be read most likely goes wrong. */
+    private var furthestFailure: ParseException? = null
+
+    /** Records [failure], which a rule swallows to try another reading, unless no other reading avoids it. */
+    private fun swallow(failure: ParseException) {
+        if (failure.isFinal) throw failure
+        if ((failure.position?.index ?: -1) > (furthestFailure?.position?.index ?: -1)) furthestFailure = failure
     }
 
     fun label(): LabelNode {
         val identifier = eat(TokenType.Identifier)
         val at = eat(TokenType.Symbol, "@")
         if (!areTokensConsecutive(identifier, at)) {
-            throw ExpectTokenMismatchException("@", identifier.position.let {
+            throw ExpectTokenMismatchException("`@`", identifier.position.let {
                 it.copy(col = it.col + (identifier.value as String).length)
             })
         }
@@ -281,7 +305,8 @@ open class Parser(protected val lexer: Lexer) {
         val modeStackLastIndex = lexer.mode.lastIndex
         return try {
             operation()
-        } catch (_: ParseException) {
+        } catch (failure: ParseException) {
+            swallow(failure)
             resetTokenToIndex(originalIndex)
             lexer.mode.removeAfterIndex(modeStackLastIndex)
             null
@@ -435,7 +460,7 @@ open class Parser(protected val lexer: Lexer) {
             repeatedNL()
         }
         while (!isCurrentToken(TokenType.Operator, "]")) {
-            if (!hasEatenComma) throw ExpectTokenMismatchException(", ", currentToken.position)
+            if (!hasEatenComma) throw ExpectTokenMismatchException("`,`", currentToken.position)
             expressions += expression()
             hasEatenComma = false
             repeatedNL()
@@ -473,7 +498,8 @@ open class Parser(protected val lexer: Lexer) {
             }
             "(", "{", "<" -> try {
                 return callSuffix(subject)
-            } catch (_: ParseException) {
+            } catch (failure: ParseException) {
+                swallow(failure)
                 resetTokenToIndex(originalTokenIndex)
             }
         }
@@ -510,7 +536,7 @@ open class Parser(protected val lexer: Lexer) {
                 value = lambda
             )
         } else if (label != null) {
-            throw ExpectTokenMismatchException("{", currentToken.position)
+            throw ExpectTokenMismatchException("`{`", currentToken.position)
         }
         return FunctionCallNode(
             function = subject,
@@ -532,7 +558,7 @@ open class Parser(protected val lexer: Lexer) {
         repeatedNL()
         while (!isCurrentToken(TokenType.Operator, ")")) {
             if (arguments.isNotEmpty()) {
-                if (!isLastTokenComma) throw UnexpectedTokenException(currentToken)
+                if (!isLastTokenComma) throw ExpectTokenMismatchException("`,` or `)`", currentToken.position)
             }
             arguments += valueArgument(index = arguments.size)
             repeatedNL()
@@ -630,7 +656,7 @@ open class Parser(protected val lexer: Lexer) {
             }
         } else null
         if (trueBlock == null && falseBlock == null) {
-            if (!hasEatSemicolonAfterCondition) throw ExpectTokenMismatchException(";", lastToken().position)
+            if (!hasEatSemicolonAfterCondition) throw ExpectTokenMismatchException("`;`", lastToken().position)
         }
         return IfNode(position = t.position, condition = condition, trueBlock = trueBlock, falseBlock = falseBlock)
     }
@@ -685,6 +711,9 @@ open class Parser(protected val lexer: Lexer) {
         switchMode(Lexer.Mode.QuotedString) // switch mode before reading next token
         val t = eat(TokenType.Symbol, "\"")
         while (!isCurrentToken(TokenType.Symbol, "\"")) {
+            if (currentToken.type == TokenType.NewLine || currentToken.type == TokenType.EOF) {
+                throw ParseException(position = t.position, message = "This string is not closed: end it with `\"`", isFinal = true)
+            }
             stringContentOrExpression { nodes += it }
         }
         exitMode()
@@ -765,7 +794,7 @@ open class Parser(protected val lexer: Lexer) {
             var hasEatenComma = false
             while (!isCurrentTokenExcludingNL(TokenType.Symbol, "->")) {
                 if (parameters.isNotEmpty() && !hasEatenComma) {
-                    throw ExpectTokenMismatchException(",", currentToken.position)
+                    throw ExpectTokenMismatchException("`,`", currentToken.position)
                 }
                 val t = currentToken
                 // `{ (a, b), c -> }`: a destructured parameter is held under a name no script can write.
@@ -800,7 +829,8 @@ open class Parser(protected val lexer: Lexer) {
             }
             eat(TokenType.Symbol, "->")
             repeatedNL()
-        } catch (_: ParseException) {
+        } catch (failure: ParseException) {
+            swallow(failure)
             resetTokenToIndex(originalIndex)
             lexer.mode.removeAfterIndex(modeStackLastIndex)
             parameters.clear()
@@ -890,7 +920,7 @@ open class Parser(protected val lexer: Lexer) {
             }
         } else {
             if (!currentToken.`is`(TokenType.Identifier, "finally")) {
-                throw ExpectTokenMismatchException("catch / finally", currentToken.position)
+                throw ExpectTokenMismatchException("`catch` or `finally`", currentToken.position)
             }
         }
         val finallyBlock = if (currentTokenExcludingNL().`is`(TokenType.Identifier, "finally")) {
@@ -1018,7 +1048,7 @@ open class Parser(protected val lexer: Lexer) {
                 var hasComma = false
                 do {
                     if (isNotEmpty() && !hasComma) {
-                        throw ExpectTokenMismatchException(",", currentToken.position)
+                        throw ExpectTokenMismatchException("`,`", currentToken.position)
                     }
                     add(whenCondition())
                     repeatedNL()
@@ -1622,7 +1652,7 @@ open class Parser(protected val lexer: Lexer) {
         var hasEatenComma = false
         while (!isCurrentTokenExcludingNL(TokenType.Operator, ")")) {
             if (typeParameters.isNotEmpty() && !hasEatenComma) {
-                throw ExpectTokenMismatchException(",", currentToken.position)
+                throw ExpectTokenMismatchException("`,`", currentToken.position)
             }
 
             val originalTokenIndex = tokenIndex
@@ -1631,7 +1661,8 @@ open class Parser(protected val lexer: Lexer) {
                 repeatedNL()
                 eat(TokenType.Symbol, ":")
                 repeatedNL()
-            } catch (_: ParseException) {
+            } catch (failure: ParseException) {
+                swallow(failure)
                 resetTokenToIndex(originalTokenIndex)
             }
 
@@ -1696,6 +1727,7 @@ open class Parser(protected val lexer: Lexer) {
         try {
             return functionType()
         } catch (e: ParseException) {
+            swallow(e)
             resetTokenToIndex(originalTokenIndex)
             lastException = e
         }
@@ -2130,12 +2162,12 @@ open class Parser(protected val lexer: Lexer) {
             false
         } else { // no receiver
             if (!type.arguments.isNullOrEmpty()) {
-                throw ParseException("Unexpected token '<'")
+                throw ParseException(position = type.position, message = "Unexpected `<`")
             }
             if (type.isNullable) {
-                throw ParseException("Unexpected token '?'")
+                throw ParseException(position = type.position, message = "Unexpected `?`")
             }
-            return null to type.name
+            return null to notKeyword(type.name, type.position)
         }
         return type.copy(isNullable = isNullable) to null
     }
@@ -2291,7 +2323,7 @@ open class Parser(protected val lexer: Lexer) {
         while (!isCurrentTokenExcludingNL(TokenType.Operator, ")")) {
             if (parameters.isNotEmpty()) {
                 if (!hasEatenComma) {
-                    throw ExpectTokenMismatchException(",", currentToken.position)
+                    throw ExpectTokenMismatchException("`,`", currentToken.position)
                 }
             }
             parameters += classParameter()
@@ -2497,7 +2529,7 @@ open class Parser(protected val lexer: Lexer) {
      */
     fun classDeclaration(modifiers: Set<String>): ClassDeclarationNode {
         if (!currentToken.`is`(TokenType.Identifier, "class") && !currentToken.`is`(TokenType.Identifier, "interface")) {
-            throw ExpectTokenMismatchException("\"class\" or \"interface\"", currentToken.position)
+            throw ExpectTokenMismatchException("`class` or `interface`", currentToken.position)
         }
         val t = eat(TokenType.Identifier)
         val isInterface = t.value == "interface"
@@ -2742,11 +2774,10 @@ open class Parser(protected val lexer: Lexer) {
     fun assignment(): ASTNode {
 //        val name = userDefinedIdentifier()
         val subject = assignableExpression()
-        val operator = eat(TokenType.Symbol).also {
-            if (it.value !in setOf("=", "+=", "-=", "*=", "/=", "%=")) {
-                throw UnexpectedTokenException(it)
-            }
-        }.value as String
+        if (currentToken.type != TokenType.Symbol || currentToken.value !in setOf("=", "+=", "-=", "*=", "/=", "%=")) {
+            throw ExpectTokenMismatchException("`=`", currentToken.position)
+        }
+        val operator = eat(TokenType.Symbol).value as String
         repeatedNL()
         val expr = expression()
         return AssignmentNode(subject = subject, operator = operator, value = expr)
@@ -2874,7 +2905,8 @@ open class Parser(protected val lexer: Lexer) {
         val tokenPos = tokenIndex
         return try {
             assignment()
-        } catch (_: ParseException) {
+        } catch (failure: ParseException) {
+            swallow(failure)
             resetTokenToIndex(tokenPos)
             expression()
         }
@@ -2914,7 +2946,15 @@ open class Parser(protected val lexer: Lexer) {
      *     {statement semi}
      *     EOF
      */
-    fun script(): ScriptNode { // TODO complete
+    /** The script; where it cannot be read, the failure that reads furthest into it, the most likely mistake. */
+    fun script(): ScriptNode = try {
+        readScript()
+    } catch (failure: ParseException) {
+        val furthest = furthestFailure
+        throw if (furthest != null && (furthest.position?.index ?: -1) > (failure.position?.index ?: -1)) furthest else failure
+    }
+
+    private fun readScript(): ScriptNode { // TODO complete
         val nodes = mutableListOf<ASTNode>()
         val t = currentToken
 //        do {
@@ -2931,6 +2971,9 @@ open class Parser(protected val lexer: Lexer) {
             nodes += statement()
             if (currentToken.type in setOf(TokenType.Semicolon, TokenType.NewLine)) {
                 semi()
+            } else if (currentToken.type != TokenType.EOF) {
+                // As in Kotlin, statements are apart: a line break or `;` between them.
+                throw UnexpectedTokenException(currentToken)
             }
         }
         eat(TokenType.EOF)

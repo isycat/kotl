@@ -231,7 +231,8 @@ open class Lexer(val filename: String, val code: String, val isParseComment: Boo
     internal fun readStringContent(): Token {
         val sb = StringBuilder()
         val position = makeSourcePosition()
-        while (currentChar() !in setOf('"', '$', null)) {
+        // A quoted string ends on its line: a line break in it is where it was left open.
+        while (currentChar() !in setOf('"', '$', '\n', null)) {
             sb.append(readChar(isDecodeSurrogatePair = true))
             advanceChar()
         }
@@ -417,6 +418,7 @@ open class Lexer(val filename: String, val code: String, val isParseComment: Boo
                             }
                         }
                         c == '"' -> Token(TokenType.Symbol, "$c", makeSourcePosition(), makeNextCharSourcePosition())
+                        c == '\n' -> Token(TokenType.NewLine, "$c", makeSourcePosition(), makeNextCharSourcePosition())
                         else -> readStringContent()
                     }
 

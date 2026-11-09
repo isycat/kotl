@@ -2,6 +2,8 @@ package com.sunnychung.lib.multiplatform.kotlite
 
 import com.sunnychung.lib.multiplatform.kotlite.error.CannotInferTypeException
 import com.sunnychung.lib.multiplatform.kotlite.error.IdentifierClassifier
+import com.sunnychung.lib.multiplatform.kotlite.error.OperatorMismatchException
+import com.sunnychung.lib.multiplatform.kotlite.error.UnknownTypeException
 import com.sunnychung.lib.multiplatform.kotlite.error.SemanticException
 import com.sunnychung.lib.multiplatform.kotlite.error.TypeMismatchException
 import com.sunnychung.lib.multiplatform.kotlite.extension.emptyToNull
@@ -350,6 +352,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             currentScope.assertToDataType(this)
         } catch (e: SemanticException) {
             throw e
+        } catch (e: UnknownTypeException) {
+            throw SemanticException(position, e.message.orEmpty() + didYouMean(e.typeName, currentScope.typeNames()), e)
         } catch (e: RuntimeException) {
 //            e.printStackTrace()
             throw SemanticException(position, e.message ?: e.toString(), e)
@@ -476,7 +480,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
     fun checkPropertyReadAccess(accessNode: ASTNode, name: String): Int {
         if (!currentScope.hasProperty(name)) {
-            throw SemanticException(accessNode.position, "Property `$name` is not declared")
+            throw SemanticException(accessNode.position, "`$name` is not declared" + didYouMean(name, currentScope.declaredNames()))
         }
         var scope: SymbolTable = currentScope
         while (!scope.hasProperty(name, isThisScopeOnly = true)) {
@@ -487,7 +491,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
     fun checkPropertyReadAccessAndGetScopeLevelAndTransformedName(accessNode: ASTNode, name: String): Pair<Int, String> {
         if (!currentScope.hasProperty(name)) {
-            throw SemanticException(accessNode.position, "Property `$name` is not declared")
+            throw SemanticException(accessNode.position, "`$name` is not declared" + didYouMean(name, currentScope.declaredNames()))
         }
         var scope: SymbolTable = currentScope
         while (!scope.hasProperty(name, isThisScopeOnly = true)) {
@@ -507,7 +511,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
      */
     fun checkPropertyWriteAccess(accessNode: ASTNode, name: String): Int {
         if (!currentScope.hasProperty(name)) {
-            throw SemanticException(accessNode.position, "Property `$name` is not declared")
+            throw SemanticException(accessNode.position, "`$name` is not declared" + didYouMean(name, currentScope.declaredNames()))
         }
         var scope: SymbolTable = currentScope
         while (!scope.hasProperty(name, isThisScopeOnly = true)) {
@@ -516,7 +520,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
         val propertyType = scope.getPropertyType(name).first
         if (!propertyType.isMutable && scope.hasAssignedInThisScope(name)) {
-            throw SemanticException(accessNode.position, "val `$name` cannot be reassigned")
+            throw SemanticException(accessNode.position, "`$name` is a `val`, which cannot be reassigned: declare it with `var`")
         }
         scope.assign(name, SemanticDummyRuntimeValue(propertyType.type))
 
@@ -540,6 +544,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     fun TypeNode.visit(modifier: Modifier = Modifier()) {
         try {
             currentScope.typeNodeToDataType(this)
+        } catch (e: UnknownTypeException) {
+            throw SemanticException(position, e.message.orEmpty() + didYouMean(e.typeName, currentScope.typeNames()))
         } catch (e: RuntimeException) {
             throw SemanticException(position, e.message ?: e.toString() ?: "")
         }
@@ -791,7 +797,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         }
 
         if (!subjectType.isAssignableFrom(valueType)) {
-            throw TypeMismatchException(position, subjectType.nameWithNullable, valueType.nameWithNullable)
+            throw TypeMismatchException(value.start(), subjectType.nameWithNullable, valueType.nameWithNullable)
         }
     }
 
@@ -838,9 +844,10 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
             expect(initialValue, declaredType)
             initialValue?.visit(modifier = modifier)
+            requireValue(initialValue)
         }
         if (currentScope.hasProperty(name = name, isThisScopeOnly = true)) {
-            throw SemanticException(position, "Property `$name` has already been declared")
+            throw SemanticException(position, "`$name` is already declared")
         }
         if (!isClassProperty && accessors != null) {
             throw SemanticException(position, "Only class member properties can define custom accessors")
@@ -865,7 +872,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             if (isValidIntegerLiteralAssignToByte(initialValue, subjectType) || isValidIntegerLiteralAssignToLong(initialValue, subjectType)) {
                 // ok
             } else if (!subjectType.isAssignableFrom(valueType) && subjectType != valueType) {
-                throw TypeMismatchException(position, subjectType.descriptiveName, valueType.descriptiveName)
+                throw TypeMismatchException(initialValue.start(), subjectType.descriptiveName, valueType.descriptiveName)
             }
         } else if (declaredType == null) {
             // `val x get() = 3`: the getter, an expression, gives the type.
@@ -950,7 +957,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             throw SemanticException(position, "Only top-level and local properties can be delegated")
         }
         if (currentScope.hasProperty(name = name, isThisScopeOnly = true)) {
-            throw SemanticException(position, "Property `$name` has already been declared")
+            throw SemanticException(position, "`$name` is already declared")
         }
         val delegate = delegate!!
         delegate.visit(modifier = modifier)
@@ -1306,6 +1313,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 expect(body.statements.singleOrNull(), declaredReturnType)
             }
             body.visit(modifier = modifier)
+            if (body.format == FunctionBodyFormat.Expression) requireValue(body.statements.lastOrNull())
 
             // TODO check for return statement
 
@@ -1316,7 +1324,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             } else {
                 val subjectType = returnType.resolveGenericParameterType(typeParameters).toDataType()
                 if (subjectType !is UnitType && !subjectType.isAssignableFrom(valueType)) {
-                    throw TypeMismatchException(position, subjectType.nameWithNullable, valueType.nameWithNullable)
+                    val returned = if (body.format == FunctionBodyFormat.Expression) body.statements.lastOrNull()?.start() else null
+                    throw TypeMismatchException(returned ?: position, subjectType.nameWithNullable, valueType.nameWithNullable)
                 }
             }
         }
@@ -1612,6 +1621,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         arguments.forEach {
             (it.value as? FunctionCallNode)?.isArgument = true
             it.visit(modifier = modifier.copy(isSkipGenerics = true))
+            requireValue(it.value)
         }
 
         class FunctionInfo(val valueParameters: List<Any>, val typeParameters: List<TypeParameterNode>, val receiverType: TypeNode?, val returnType: TypeNode)
@@ -1652,7 +1662,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     throw SemanticException(position, "Ambiguous function call for `${functionName}`. ${resolutions.size} candidates match:\n${resolutions.joinToString("") { "- ${it.toDisplayableSignature()}\n" }}")
                 }
                 val resolution = resolutions.firstOrNull()
-                    ?: throw SemanticException(position, "No matching function `${functionName}` found")
+                    ?: throw noMatchingCall(function.position, functionName, null, null, modifierFilter!!)
                 if (function is VariableReferenceNode) {
                     function.ownerRef = resolution.owner?.let { PropertyOwnerInfo(it) }
                 }
@@ -1797,7 +1807,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     FunctionInfo(valueParameters = held.parameterTypes.orEmpty(), typeParameters = emptyList(), receiverType = null, returnType = held.returnType!!)
                 } else {
                 val resolution = resolutions.firstOrNull()
-                    ?: throw SemanticException(position, "No matching function `${function.member.name}` found for type ${receiverType.nameWithNullable}")
+                    ?: throw noMatchingCall(function.member.position, function.member.name, receiverType, function.subject, modifierFilter!!)
                 builderInferences.lastOrNull()?.record(this, function, receiverType, resolution)
 
                 if (function.subject is VariableReferenceNode && function.subject.variableName == "super") {
@@ -2117,7 +2127,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             val lambdaArgument = (callArgument.value as? LambdaLiteralNode) ?: (callArgument.value as? CallableReferenceNode)?.let { lambdaOf(it) }
             if (lambdaArgument != null && functionArgumentType is FunctionType) {
                 if (lambdaArgument.valueParameters.size != functionArgumentType.arguments.size && !(lambdaArgument.valueParameters.isEmpty() && functionArgumentType.arguments.size == 1)) {
-                    throw SemanticException(callArgument.position, "Lambda argument count is different from function parameter declaration.")
+                    throw SemanticException(callArgument.position, lambdaTakes(lambdaArgument.valueParameters.size, functionArgumentType.arguments.size))
                 }
                 lambdaArgument.parameterTypesUpperBound = functionArgumentType.arguments.map {
                     it.toTypeNode()
@@ -2216,13 +2226,13 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         }
         defaultValue?.visit(modifier = modifier)
         if (currentScope.hasProperty(name = name, isThisScopeOnly = true)) {
-            throw SemanticException(position, "Property `$name` has already been declared")
+            throw SemanticException(position, "`$name` is already declared")
         }
         if (defaultValue != null) {
             val valueType = defaultValue.type().toDataType()
             val subjectType = type.toDataType()
             if (!subjectType.isAssignableFrom(valueType)) {
-                throw TypeMismatchException(position, subjectType.nameWithNullable, valueType.nameWithNullable)
+                throw TypeMismatchException(defaultValue.start(), subjectType.nameWithNullable, valueType.nameWithNullable)
             }
         }
         if (declaredType == null && inferredType == null) {
@@ -2306,9 +2316,10 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         expect(value, declaredReturnType?.toTypeNode())
 
         value?.visit(modifier = modifier)
+        requireValue(value)
         val valueType = value?.type()?.toDataType() ?: UnitType()
         if (declaredReturnType != null && !declaredReturnType.isAssignableFrom(valueType)) {
-            throw TypeMismatchException(position, s.returnType!!.descriptiveName, valueType.descriptiveName)
+            throw TypeMismatchException(value?.start() ?: position, s.returnType!!.descriptiveName, valueType.descriptiveName)
         }
     }
 
@@ -2373,7 +2384,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             if (lookupType == IdentifierClassifier.Property) {
                 clazz.findMemberPropertyWithoutAccessor(memberName)?.let { property ->
                     if (isCheckWriteAccess && !property.isMutable) {
-                        throw SemanticException(position, "val `$memberName` cannot be reassigned")
+                        throw SemanticException(position, "`$memberName` is a `val`, which cannot be reassigned: declare it with `var`")
                     }
                     memberType = NavigationNode.MemberType.Direct
                     return subjectType
@@ -2429,7 +2440,162 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 }
             }
         }
-        throw SemanticException(position, "Type `${subjectType.descriptiveName}` has no member `$memberName`")
+        if (subjectType.isNullable && operator == ".") {
+            val nonNull = subjectType.copyOf(isNullable = false)
+            val clazz = currentScope.findClass(nonNull.resolveTypeParameterAsUpperBound().nameWithNullable)?.first
+            if (memberName in currentScope.memberNamesOf(nonNull, clazz)) {
+                throw SemanticException(member.position, mayBeNull(subject, "?.$memberName"))
+            }
+        }
+        val clazz = currentScope.findClass(subjectType.resolveTypeParameterAsUpperBound().nameWithNullable)?.first
+        throw SemanticException(
+            member.position,
+            "`${subjectType.descriptiveName}` has no member `$memberName`" + didYouMean(memberName, currentScope.memberNamesOf(subjectType, clazz)),
+        )
+    }
+
+    /** "This lambda takes 2 parameters, but is given 1", where a lambda's parameters do not match what it is given. */
+    private fun lambdaTakes(written: Int, given: Int): String {
+        fun parameters(count: Int) = if (count == 1) "1 parameter" else "$count parameters"
+        return "This lambda takes ${parameters(written)}, but is given $given"
+    }
+
+    /** "`s` may be null: write `s?.length`, ...", where [subject], which may be null, is read with [access]. */
+    private fun mayBeNull(subject: ASTNode, access: String): String {
+        val name = (subject as? VariableReferenceNode)?.variableName
+        return if (name != null) {
+            "`$name` may be null: write `$name$access`, or check that `$name` is not null first"
+        } else {
+            "This may be null: write `$access`, or check that it is not null first"
+        }
+    }
+
+    /** "; did you mean `box`?", where one of [names] is a slip of the keys from [name]; otherwise nothing. */
+    private fun didYouMean(name: String, names: Collection<String>): String {
+        val most = if (name.length <= 3) 1 else 2
+        return names.asSequence()
+            .filter { it != name && it.firstOrNull()?.isLetter() == true && it.all { c -> c.isLetterOrDigit() || c == '_' } }
+            .map { it to editDistance(name.lowercase(), it.lowercase()) }
+            .filter { (_, distance) -> distance <= most }
+            .minWithOrNull(compareBy<Pair<String, Int>> { it.second }.thenBy { it.first })
+            ?.let { "; did you mean `${it.first}`?" }
+            .orEmpty()
+    }
+
+    private fun editDistance(a: String, b: String): Int {
+        var previous = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            val current = IntArray(b.length + 1)
+            current[0] = i
+            for (j in 1..b.length) {
+                current[j] = minOf(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
+            }
+            previous = current
+        }
+        return previous[b.length]
+    }
+
+    /** `(width: Length, depth: Length)`: what [callable] takes, as a script writes a call to it. */
+    private fun takes(callable: FindCallableResult): String = callable.arguments.joinToString(", ", "(", ")") {
+        when (it) {
+            is FunctionValueParameterNode -> {
+                val vararg = if (FunctionValueParameterModifier.vararg in it.modifiers) "vararg " else ""
+                "$vararg${it.name}: ${it.type.descriptiveName()}"
+            }
+            is DataType -> it.descriptiveName
+            else -> it.toString()
+        }
+    }
+
+    /**
+     * Why no callable [name] takes the arguments of this call: nothing of that name is declared, or it is a value and not
+     * a function, or each one of that name takes something else. Where one argument alone is amiss, that argument is the
+     * place; otherwise [namePosition], the name's.
+     */
+    private fun FunctionCallNode.noMatchingCall(
+        namePosition: SourcePosition,
+        name: String,
+        receiverType: DataType?,
+        receiver: ASTNode?,
+        modifierFilter: SearchFunctionModifier,
+    ): SemanticException {
+        val given = arguments.map { FunctionCallArgumentInfo(it.name, it.type(ResolveTypeModifier(isSkipGenerics = true)).toDataType()) }
+        val candidates = currentScope.findCallablesNamed(currentScope, name, receiverType, modifierFilter)
+        if (candidates.isEmpty()) {
+            if (receiverType != null && receiver != null && receiverType.isNullable) {
+                val nonNull = receiverType.copyOf(isNullable = false)
+                if (currentScope.findCallablesNamed(currentScope, name, nonNull, modifierFilter).isNotEmpty()) {
+                    return SemanticException(namePosition, mayBeNull(receiver, "?.$name(...)"))
+                }
+            }
+            if (receiverType != null) {
+                val clazz = currentScope.findClass(receiverType.resolveTypeParameterAsUpperBound().nameWithNullable)?.first
+                return SemanticException(
+                    namePosition,
+                    "`${receiverType.descriptiveName}` has no function `$name`" + didYouMean(name, currentScope.memberNamesOf(receiverType, clazz)),
+                )
+            }
+            currentScope.getPropertyTypeOrNull(name)?.let { (property, _) ->
+                return SemanticException(namePosition, "`$name` is a value of type `${property.type.descriptiveName}`, not a function")
+            }
+            return SemanticException(namePosition, "`$name` is not declared" + didYouMean(name, currentScope.declaredNames()))
+        }
+        val single = candidates.singleOrNull()
+        val parameters = single?.arguments?.filterIsInstance<FunctionValueParameterNode>()?.takeIf { it.size == single.arguments.size }
+        if (single != null && parameters != null) {
+            arguments.firstOrNull { argument -> argument.name != null && parameters.none { it.name == argument.name } }?.let { unknown ->
+                return SemanticException(unknown.position, "`$name` has no parameter `${unknown.name}`: it takes ${takes(single)}")
+            }
+            val varargIndex = varargIndexOf(parameters)
+            val mapped = argumentParameters(
+                argumentNames = given.map { it.name },
+                isLastArgumentLambda = given.lastOrNull()?.type is FunctionType,
+                parameterNames = parameters.map { it.name },
+                varargIndex = varargIndex,
+            )
+            val isComplete = (varargIndex >= 0 || arguments.size <= parameters.size) && mapped.none { it < 0 } &&
+                parameters.indices.all { p -> p == varargIndex || parameters[p].defaultValue != null || p in mapped }
+            // The one argument the function does not take, where its type is known without the call's type arguments.
+            val amiss = if (!isComplete) emptyList() else arguments.indices.filter { i ->
+                val expected = runCatching { currentScope.typeNodeToDataType(parameters[mapped[i]].type) }.getOrNull()
+                expected != null && given[i].type !is FunctionType && !expected.isConvertibleFrom(given[i].type)
+            }
+            amiss.singleOrNull()?.let { i ->
+                val parameter = parameters[mapped[i]]
+                val expected = parameter.type.descriptiveName()
+                val actual = given[i].type.descriptiveName
+                return TypeMismatchException(
+                    position = arguments[i].value.start(),
+                    expected = expected,
+                    actual = actual,
+                    detail = "`$name` takes `$expected` as `${parameter.name}`, not `$actual`",
+                )
+            }
+        }
+        val shown = candidates.take(4).joinToString(" or ") { takes(it) } + if (candidates.size > 4) " or others" else ""
+        val written = given.joinToString(", ", "(", ")") { argument ->
+            (argument.name?.let { "$it = " } ?: "") + if (argument.type is FunctionType) "{ ... }" else argument.type.descriptiveName
+        }
+        return SemanticException(namePosition, "`$name` takes $shown, not $written")
+    }
+
+    /** Where [this] expression starts: its leftmost part, as `a` in `a + b`. */
+    private fun ASTNode.start(): SourcePosition = when (this) {
+        is BinaryOpNode -> node1.start()
+        is NavigationNode -> subject.start()
+        is FunctionCallNode -> function.start()
+        is IndexOpNode -> subject.start()
+        is InfixFunctionCallNode -> node1.start()
+        is ElvisOpNode -> primaryNode.start()
+        is AsOpNode -> expression.start()
+        else -> position
+    }
+
+    /** Refuses `if` without `else` where its value is read: Kotlin gives it none where its condition is false. */
+    private fun requireValue(node: ASTNode?) {
+        if (node is IfNode && node.falseBlock == null) {
+            throw SemanticException(node.position, "An `if` that gives a value needs an `else` branch")
+        }
     }
 
     fun IndexOpNode.visit(modifier: Modifier = Modifier(), isWriteOnly: Boolean = false) {
@@ -2868,7 +3034,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
         if (parameterTypesUpperBound != null) {
             if (valueParameters.size != parameterTypesUpperBound!!.size) {
-                throw SemanticException(position, "Lambda argument count is different from function parameter declaration.")
+                throw SemanticException(position, lambdaTakes(valueParameters.size, parameterTypesUpperBound!!.size))
             }
             valueParameters.forEachIndexed { i, lambdaParameterNode ->
                 if (lambdaParameterNode.declaredType == null) {
@@ -3120,7 +3286,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
         val numOfElse = entries.count { it.isElseCondition() }
         if (numOfElse < 1) {
-            throw SemanticException(position, "Currently, `when` expression must be used with an `else` branch")
+            throw SemanticException(position, "A `when` needs an `else` branch: add `else -> ...`")
         }
         if (numOfElse > 1) {
             throw SemanticException(position, "`when` expression can only contain one `else` branch")
@@ -3301,10 +3467,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         val t1 = ot1.unboxTypeParameterType().unboxRepeatedType(currentScope)
         val t2 = ot2.unboxTypeParameterType().unboxRepeatedType(currentScope)
 
-        fun throwError(): Nothing = throw SemanticException(
-            position,
-            "Types ${ot1.descriptiveName} and ${ot2.descriptiveName} cannot be applied with operator `$operator`"
-        )
+        fun throwError(): Nothing = throw OperatorMismatchException(position, operator, ot1.descriptiveName, ot2.descriptiveName)
 
         return when (operator) {
                 "+", "-", "*", "/", "%" -> {
@@ -3554,6 +3717,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
     fun IfNode.type(modifier: ResolveTypeModifier = ResolveTypeModifier()): TypeNode {
         type?.let { return it }
+        // Without `else`, an `if` is a statement, of no value: Unit, as in Kotlin.
+        if (falseBlock == null) return typeRegistry["Unit"]!!.also { type = it }
         return superTypeOf(trueBlock?.type(modifier = modifier), falseBlock?.type(modifier = modifier))
             .also { type = it }
     }

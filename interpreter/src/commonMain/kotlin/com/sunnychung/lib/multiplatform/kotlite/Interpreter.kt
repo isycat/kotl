@@ -222,6 +222,34 @@ open class Interpreter(
         if (++steps > executionEnvironment.limits.steps) {
             throw ExecutionLimitException("the script ran for more than ${executionEnvironment.limits.steps} steps", position)
         }
+        return try {
+            evalNode()
+        } catch (failure: Throwable) {
+            throw thrownByScript(failure) ?: failure
+        }
+    }
+
+    /**
+     * A failure a Kotlin program meets as it runs, as a division by zero, an index out of range or a failed `require`,
+     * met where this node runs: the script's own exception there, as it is in Kotlin. Any other failure is not the
+     * script's, and passes as it is.
+     */
+    private fun ASTNode.thrownByScript(failure: Throwable): EvaluateRuntimeException? = when (failure) {
+        is ArithmeticException, is IndexOutOfBoundsException, is NoSuchElementException, is IllegalArgumentException,
+        is IllegalStateException, is ClassCastException, is NullPointerException, is UnsupportedOperationException,
+        is ConcurrentModificationException, is NotImplementedError -> {
+            // A call fails where its name is written: `first` in `list.first()`.
+            val place = (this as? FunctionCallNode)?.function?.let { (it as? NavigationNode)?.member?.position ?: it.position } ?: position
+            val stacktrace = callStack.getStacktrace(place)
+            EvaluateRuntimeException(
+                stacktrace = stacktrace,
+                error = ThrowableValue(symbolTable(), failure.message, null, stacktrace, failure::class.simpleName),
+            )
+        }
+        else -> null
+    }
+
+    private fun ASTNode.evalNode(): Any {
         return when (this) {
             is AssignmentNode -> this.eval()
             is BinaryOpNode -> this.eval()

@@ -26,10 +26,15 @@ sealed interface NumberValue<T> : ComparableRuntimeValueHolder<T, Number>, Runti
         arithmetic(other, bytes = false, ints = Int::times, longs = Long::times, doubles = Double::times, intLeftOnly = false)
 
     operator fun div(other: NumberValue<*>): NumberValue<*> =
-        arithmetic(other, bytes = false, ints = Int::div, longs = Long::div, doubles = Double::div, intLeftOnly = false)
+        arithmetic(other, bytes = false, ints = { a, b -> a / nonZero(b) }, longs = { a, b -> a / nonZero(b) }, doubles = Double::div, intLeftOnly = false)
 
     operator fun rem(other: NumberValue<*>): NumberValue<*> =
-        arithmetic(other, bytes = false, ints = Int::rem, longs = Long::rem, doubles = Double::rem, intLeftOnly = false)
+        arithmetic(other, bytes = false, ints = { a, b -> a % nonZero(b) }, longs = { a, b -> a % nonZero(b) }, doubles = Double::rem, intLeftOnly = false)
+
+    /** [divisor], which a whole number is divided by: never zero, as Kotlin's division by zero fails alike on every platform. */
+    private fun nonZero(divisor: Int): Int = if (divisor == 0) throw ArithmeticException("Division by zero") else divisor
+
+    private fun nonZero(divisor: Long): Long = if (divisor == 0L) throw ArithmeticException("Division by zero") else divisor
 
     private fun arithmetic(
         other: NumberValue<*>,
