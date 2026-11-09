@@ -22,8 +22,13 @@ class ClassMemberResolver private constructor(symbolTable: SymbolTable, private 
          * If `createOnlyIfClassExists` == false, always returns a resolver.
          */
         fun create(symbolTable: SymbolTable, clazz: ClassDefinition, typeArguments: List<TypeNode>?, createOnlyIfClassExists: Boolean = false): ClassMemberResolver? {
-            if (createOnlyIfClassExists && symbolTable.findClass(clazz.fullQualifiedName) == null) {
+            val found = if (createOnlyIfClassExists || typeArguments == null) symbolTable.findClass(clazz.fullQualifiedName) else null
+            if (createOnlyIfClassExists && found == null) {
                 return null
+            }
+            // A built-in class's members resolve alike everywhere: one resolver serves every lookup.
+            if (typeArguments == null && found != null && found.first === clazz && found.second.scopeLevel == 0) {
+                return symbolTable.builtinResolver(clazz) { ClassMemberResolver(symbolTable, clazz, null) }
             }
             return ClassMemberResolver(symbolTable, clazz, typeArguments)
         }

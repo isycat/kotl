@@ -217,7 +217,52 @@ open class SymbolTable(
             ?: throw RuntimeException("Cannot resolve type ${type.descriptiveName()}")
     }
 
+    /**
+     * Types made of built-in classes alone, resolved, by how they are written, with the classes their names found:
+     * `List<Int>` resolves alike wherever it is written, and resolving builds the class's whole hierarchy. Kept in the
+     * root scope, opened by [openTypeCache] once the built-ins are complete; a hit is used only where the names find
+     * the same classes.
+     */
+    private val resolvedBuiltinTypes = HashMap<String, Pair<List<ClassDefinition>, DataType>>()
+
+    private var isTypeCacheOpen = false
+
+    private val builtinResolvers = HashMap<ClassDefinition, ClassMemberResolver>()
+
+    /** The resolver of built-in [clazz]'s members, made once per root scope once the type cache is open. */
+    internal fun builtinResolver(clazz: ClassDefinition, make: () -> ClassMemberResolver): ClassMemberResolver {
+        if (!hasRootScope() || !rootScope.isTypeCacheOpen) return make()
+        return rootScope.builtinResolvers.getOrPut(clazz, make)
+    }
+
+    /** Lets this root scope keep resolved built-in types: its built-in classes are complete. */
+    internal fun openTypeCache() {
+        isTypeCacheOpen = true
+    }
+
+    /** The classes [type]'s names find, in order, where every one is a built-in class and none a type parameter. */
+    private fun builtinClassesOf(type: TypeNode, into: MutableList<ClassDefinition>): Boolean {
+        if (type is FunctionTypeNode) return false
+        if (type.name == "*") return true
+        if (findTypeAlias(type.name) != null || findTypeAlias("${type.name}?") != null) return false
+        val (clazz, scope) = findClass(type.name) ?: return false
+        if (scope.scopeLevel != 0) return false
+        into += clazz
+        return type.arguments.orEmpty().all { builtinClassesOf(it, into) }
+    }
+
     fun typeNodeToDataType(type: TypeNode, visitCache: SymbolTableTypeVisitCache = SymbolTableTypeVisitCache()): DataType? {
+        if (!visitCache.isEmpty || !hasRootScope() || !rootScope.isTypeCacheOpen) return resolveTypeNode(type, visitCache)
+        val classes = ArrayList<ClassDefinition>(2)
+        if (!builtinClassesOf(type, classes)) return resolveTypeNode(type, visitCache)
+        val key = type.descriptiveName()
+        rootScope.resolvedBuiltinTypes[key]?.let { (found, resolved) ->
+            if (found.size == classes.size && found.indices.all { found[it] === classes[it] }) return resolved
+        }
+        return resolveTypeNode(type, visitCache)?.also { rootScope.resolvedBuiltinTypes[key] = classes to it }
+    }
+
+    private fun resolveTypeNode(type: TypeNode, visitCache: SymbolTableTypeVisitCache): DataType? {
         if (type.name == "*") {
             return StarType // TODO: additional validations of use of type *?
         }

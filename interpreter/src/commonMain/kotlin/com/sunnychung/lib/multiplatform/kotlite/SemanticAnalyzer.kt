@@ -288,6 +288,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         }
 
         symbolTable.init()
+        builtinSymbolTable.openTypeCache()
 
         currentScope = symbolTable
     }
