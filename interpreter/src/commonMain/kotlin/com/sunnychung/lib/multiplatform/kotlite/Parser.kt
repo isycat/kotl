@@ -1886,15 +1886,16 @@ open class Parser(protected val lexer: Lexer) {
         val accessors = when (nextToken.value.takeIf { initialValue == null && delegate == null && nextToken.type == TokenType.Identifier }) {
             "get" -> {
                 repeatedNL()
-                if (type == null) { // TODO make type infer possible
-                    throw RuntimeException("Type is needed if there is custom accessor")
-                }
+                // As in Kotlin, a getter written as an expression gives the property its type.
                 val getter = getter(type, isProcessBody)
+                if (type == null && getter.body?.format != FunctionBodyFormat.Expression) {
+                    throw ParseException(position = nextToken.position, message = "Write the type of `$name`: its getter is not an expression")
+                }
                 val next = nextNonNLSemiToken()
                 val setter = if (next.type == TokenType.Identifier && next.value == "set") {
                     repeatedNL()
                     if (isSemi()) semi()
-                    setter(type, isProcessBody)
+                    setter(type ?: throw ParseException(position = next.position, message = "Write the type of `$name`, which has a setter"), isProcessBody)
                 } else null
                 PropertyAccessorsNode(nextToken.position, type, getter, setter)
             }
@@ -1922,7 +1923,7 @@ open class Parser(protected val lexer: Lexer) {
      *     [modifiers] 'get' [{NL} '(' {NL} ')' [{NL} ':' {NL} type] {NL} functionBody]
      *
      */
-    fun getter(type: TypeNode, isProcessBody: Boolean = true): FunctionDeclarationNode {
+    fun getter(type: TypeNode?, isProcessBody: Boolean = true): FunctionDeclarationNode {
         val t = eat(TokenType.Identifier, "get")
         repeatedNL()
         eat(TokenType.Operator, "(")
@@ -2592,12 +2593,14 @@ open class Parser(protected val lexer: Lexer) {
     /**
      * `val x: T by delegate` in a class: each instance keeps the delegate in a member no script can name, and the
      * property's accessors call its `getValue(this, property)` and, for a `var`, `setValue(this, property, value)`.
-     * The property's type is written, as kotl needs for any accessor.
+     * A `val` takes its type from `getValue` where it writes none, as Kotlin's does; a `var` writes it.
      */
     private fun delegatedMember(property: PropertyDeclarationNode): List<ASTNode> {
         val position = property.position
         val type = property.declaredType
-            ?: throw ParseException(position = position, message = "Write the type of the delegated class property `${property.name}`, as `val ${property.name}: Int by ...`")
+        if (type == null && property.isMutable) {
+            throw ParseException(position = position, message = "Write the type of the delegated class property `${property.name}`, as `var ${property.name}: Int by ...`")
+        }
         val holder = PropertyDeclarationNode(
             position = position,
             name = "${property.name}\$delegate",
@@ -2628,7 +2631,7 @@ open class Parser(protected val lexer: Lexer) {
                 position = position,
                 name = "set",
                 declaredReturnType = TypeNode(position, "Unit", null, false),
-                valueParameters = listOf(FunctionValueParameterNode(position, "value", type, null, emptySet())),
+                valueParameters = listOf(FunctionValueParameterNode(position, "value", type!!, null, emptySet())),
                 body = BlockNode(listOf(call("setValue", VariableReferenceNode(position, "value"))), position, ScopeType.Function, FunctionBodyFormat.Block),
             )
         } else {

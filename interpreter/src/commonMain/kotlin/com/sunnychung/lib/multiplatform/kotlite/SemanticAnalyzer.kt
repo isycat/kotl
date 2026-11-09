@@ -867,7 +867,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 throw TypeMismatchException(position, subjectType.descriptiveName, valueType.descriptiveName)
             }
         } else if (declaredType == null) {
-            throw SemanticException(position, "Type cannot be inferred for property `$name`")
+            // `val x get() = 3`: the getter, an expression, gives the type.
+            inferredType = accessors?.getter?.inferredReturnType
+                ?: throw SemanticException(position, "Type cannot be inferred for property `$name`")
         }
         currentScope.declareProperty(position = position, name = name, type = type, isMutable = isMutable)
         if (initialValue != null) {
@@ -3244,7 +3246,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             is IfNode -> this.type(modifier = modifier)
             is IndexOpNode -> this.type(modifier = modifier)
             is NavigationNode -> this.type(modifier = modifier)
-            is PropertyAccessorsNode -> this.type
+            is PropertyAccessorsNode -> this.type ?: getter!!.returnType
             is PropertyDeclarationNode -> typeRegistry["Unit"]!!
             is ReturnNode -> this.type(modifier = modifier)
             is ScriptNode -> TODO()
