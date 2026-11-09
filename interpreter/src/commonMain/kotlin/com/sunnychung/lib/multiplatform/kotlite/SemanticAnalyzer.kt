@@ -196,6 +196,28 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     }
 
     init {
+        val prepared = executionEnvironment.builtinsForAnalysis
+        if (prepared != null) {
+            // A program made from a library starts from the library's built-ins as analysed once.
+            builtinSymbolTable.declareAllOf(prepared.table)
+            builtinSymbolTable.init()
+            functionDefIndex = prepared.functionDefIndex
+            variableDefIndex = prepared.variableDefIndex
+        } else {
+            declareBuiltins()
+        }
+        // A program's own global properties come last, so they never renumber what the library registered.
+        executionEnvironment.getProgramGlobalProperties().forEach {
+            it.attachToSemanticAnalyzer(this)
+            builtinSymbolTable.putPropertyHolder(it.declaredName, it.isMutable, it.accessor)
+        }
+
+        symbolTable.init()
+
+        currentScope = symbolTable
+    }
+
+    private fun declareBuiltins() {
         val classes = mutableListOf<ClassDefinition>()
         executionEnvironment.getBuiltinClasses(builtinSymbolTable).forEach {
             builtinSymbolTable.declareClass(SourcePosition.BUILTIN, it)
@@ -221,15 +243,6 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         classes.forEach { // do this again after registering functions to make the post-resolution logic works
             it.attachToSemanticAnalyzer(this, isReady = true)
         }
-        // A program's own global properties come last, so they never renumber what the library registered.
-        executionEnvironment.getProgramGlobalProperties().forEach {
-            it.attachToSemanticAnalyzer(this)
-            builtinSymbolTable.putPropertyHolder(it.declaredName, it.isMutable, it.accessor)
-        }
-
-        symbolTable.init()
-
-        currentScope = symbolTable
     }
 
     fun TypeNode.toNullable() = if (isNullable) {

@@ -116,12 +116,21 @@ import com.sunnychung.lib.multiplatform.kotlite.util.ClassMemberResolver
  * Evaluates [rootNode], analysed with [executionEnvironment]. [literals] gives numbers for literals by the offset where the
  * source writes them, in place of the values parsed: a script whose literals alone changed runs again on the tree already
  * parsed and checked, as long as the literals whose value the analysis read ([SemanticAnalyzer.literalsRead]) keep theirs.
+ *
+ * Making an interpreter registers every class, function and property of its environment. One interpreter can run every
+ * program made from the same library with [ExecutionEnvironment.forProgram], one run at a time: see [reset].
  */
 open class Interpreter(
-    val rootNode: ASTNode,
-    val executionEnvironment: ExecutionEnvironment,
+    rootNode: ASTNode,
+    executionEnvironment: ExecutionEnvironment,
     literals: Map<Int, Number> = emptyMap(),
 ) {
+    var rootNode: ASTNode = rootNode
+        private set
+
+    var executionEnvironment: ExecutionEnvironment = executionEnvironment
+        private set
+
     private var literals: Map<Int, Number> = literals
 
 
@@ -162,7 +171,23 @@ open class Interpreter(
      * its step count and its call stack start afresh; what the environment registered when this interpreter was made
      * is kept, so a run costs only its evaluation rather than registering every class and function again.
      */
-    fun reset(literals: Map<Int, Number> = emptyMap()) {
+    fun reset(literals: Map<Int, Number> = emptyMap()) = reset(rootNode, executionEnvironment, literals)
+
+    /**
+     * Prepares a run of [rootNode], a program analysed with [executionEnvironment], with [literals] in place of the values
+     * parsed. The program must come from the same library as the one this interpreter was made for (both environments
+     * made by one library's [ExecutionEnvironment.forProgram]), whose classes, functions and properties stay registered;
+     * the program's own declarations, globals, step count and call stack start afresh.
+     */
+    fun reset(rootNode: ASTNode, executionEnvironment: ExecutionEnvironment, literals: Map<Int, Number> = emptyMap()) {
+        if (executionEnvironment !== this.executionEnvironment) {
+            val library = this.executionEnvironment.builtinsForAnalysis
+            require(library != null && executionEnvironment.builtinsForAnalysis === library) {
+                "an interpreter runs only programs made from the library it was made for"
+            }
+        }
+        this.rootNode = rootNode
+        this.executionEnvironment = executionEnvironment
         this.literals = literals
         steps = 0
         providedCallPosition = SourcePosition.NONE

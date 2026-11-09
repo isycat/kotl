@@ -47,6 +47,26 @@ open class SymbolTable(
     private val typeAlias = mutableMapOf<String, DataType>()
     private val typeAliasResolution = mutableMapOf<String, DataType>()
 
+    /**
+     * Declares here everything [other] declares, sharing the declared things themselves: how a library's built-ins,
+     * analysed once, are given to each program's own table. Every declaration map above is copied; one added to this
+     * class must be added here too.
+     */
+    internal fun declareAllOf(other: SymbolTable) {
+        propertyDeclarations.putAll(other.propertyDeclarations)
+        propertyValues.putAll(other.propertyValues)
+        propertyOwners.putAll(other.propertyOwners)
+        functionOwners.putAll(other.functionOwners)
+        transformedSymbols.putAll(other.transformedSymbols)
+        transformedSymbolsByDeclaredName.putAll(other.transformedSymbolsByDeclaredName)
+        functionDeclarations.putAll(other.functionDeclarations)
+        extensionFunctionDeclarations.putAll(other.extensionFunctionDeclarations)
+        extensionProperties.putAll(other.extensionProperties)
+        classDeclarations.putAll(other.classDeclarations)
+        typeAlias.putAll(other.typeAlias)
+        typeAliasResolution.putAll(other.typeAliasResolution)
+    }
+
     internal lateinit var rootScope: SymbolTable
     val AnyType get() = AnyType()
     lateinit var IntType: PrimitiveType
