@@ -316,9 +316,8 @@ open class Interpreter(
         }
     }
 
-    fun ScriptNode.eval() {
-        nodes.forEach { it.eval() }
-    }
+    /** Runs every statement in order; the script's value is its last statement's, as a lambda's is. */
+    fun ScriptNode.eval(): Any = nodes.fold<ASTNode, Any>(UnitValue) { _, node -> node.eval() }
 
     fun <T : RuntimeValue, R: RuntimeValue> castType(a: Any, calculation: (T) -> R): R
         = calculation(a as T)
