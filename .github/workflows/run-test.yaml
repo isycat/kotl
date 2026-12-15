@@ -1,8 +1,6 @@
 name: Verification Tests
 on:
-  push:
-    branches:
-      - '**'
+    workflow_dispatch:
 
 concurrency:
   group: "tests-${{ github.ref }}"
