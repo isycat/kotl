@@ -1,0 +1,83 @@
+name: Publish
+
+# Publishes com.isycat.kotl:{interpreter,stdlib} (JVM, Wasm, Linux, Windows, macOS, iOS) to https://repo.isycat.com.
+#
+# Automatic:
+#   - push to dev/main       -> publishes 0.1.0-SNAPSHOT
+#   - push tag release-<ver> -> publishes <ver>
+# Manual: workflow_dispatch with explicit version and visibility.
+
+on:
+  push:
+    branches: [ dev, main ]
+    tags:
+      - 'release-*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish (e.g. 0.1.0 or 0.1.0-SNAPSHOT)'
+        required: true
+        type: string
+      commit:
+        description: 'Commit SHA to publish from (optional, defaults to branch)'
+        required: false
+        type: string
+      visibility:
+        description: 'public: repo.isycat.com; private: repo.isycat.com/private'
+        required: false
+        type: choice
+        default: public
+        options:
+          - public
+          - private
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # macOS builds every KMP target (JVM, Wasm, Linux, Windows, macOS, iOS) in one run.
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.commit || github.ref_name) || github.ref_name }}
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Publish to repo.isycat.com
+        env:
+          ISYCAT_REPO_MASTER_TOKEN: ${{ secrets.ISYCAT_REPO_MASTER_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_VISIBILITY: ${{ inputs.visibility }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ISYCAT_REPO_MASTER_TOKEN" ]; then
+            echo "::error::ISYCAT_REPO_MASTER_TOKEN secret is not set"
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            CLEAN_VERSION="${INPUT_VERSION#release-}"
+            VISIBILITY="${INPUT_VISIBILITY:-public}"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            CLEAN_VERSION="${REF_NAME#release-}"
+            VISIBILITY="public"
+          else
+            CLEAN_VERSION="0.1.0-SNAPSHOT"
+            VISIBILITY="public"
+          fi
+          if [ "$VISIBILITY" = "private" ]; then REPO=IsycatPrivate; else REPO=Isycat; fi
+          echo "Publishing com.isycat.kotl $CLEAN_VERSION to $REPO"
+          ./gradlew "-PpublishVersion=$CLEAN_VERSION" ":interpreter:publishAllPublicationsTo${REPO}Repository" ":stdlib:publishAllPublicationsTo${REPO}Repository" --parallel

@@ -13,8 +13,8 @@ plugins {
 val tools = layout.buildDirectory.dir("tools")
 
 subprojects {
-    group = "com.github.isycat.kotl"
-    version = "0.1.0"
+    group = "com.isycat.kotl"
+    version = providers.gradleProperty("publishVersion").orElse("0.1.0-SNAPSHOT").get()
 
     tasks.withType<Test>().configureEach {
         useJUnitPlatform()
