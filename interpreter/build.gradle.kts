@@ -1,6 +1,6 @@
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 
-// The interpreter: lexer, parser, semantic analyser and evaluator, in common code for the JVM and the browser (Wasm).
+// The interpreter: lexer, parser, semantic analyser and evaluator, in common code for JVM, Wasm and Kotlin/Native.
 plugins {
     kotlin("multiplatform")
 }
@@ -13,6 +13,14 @@ kotlin {
     wasmJs {
         d8()
     }
+
+    linuxX64()
+    linuxArm64()
+    mingwX64()
+    macosArm64()
+    macosX64()
+    iosArm64()
+    iosSimulatorArm64()
 
     sourceSets {
         commonMain.dependencies {

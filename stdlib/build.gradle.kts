@@ -34,6 +34,14 @@ kotlin {
         d8()
     }
 
+    linuxX64()
+    linuxArm64()
+    mingwX64()
+    macosArm64()
+    macosX64()
+    iosArm64()
+    iosSimulatorArm64()
+
     sourceSets {
         commonMain {
             kotlin.srcDir(generateStdlib)
