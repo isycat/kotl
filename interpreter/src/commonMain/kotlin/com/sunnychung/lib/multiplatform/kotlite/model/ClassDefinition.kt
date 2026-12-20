@@ -47,7 +47,15 @@ open class ClassDefinition(
     val visibility: VisibilityModifier = VisibilityModifier.PUBLIC,
     val declaringModuleId: String? = null,
     val declaringFile: String? = null,
+    val isSealed: Boolean = false,
+    val isObject: Boolean = false,
+    val isCompanionObject: Boolean = false,
 ) {
+    var companionObject: ClassDefinition? = null
+    var companionObjectName: String = "Companion"
+    var enclosingClassFqn: String? = null
+    val directSealedSubtypes: MutableList<ClassDefinition> = mutableListOf()
+    var enumEntryNames: List<String> = emptyList()
     private val declaredSuperClassInvocation = superClassInvocation
     var superClassInvocation: FunctionCallNode? = null
 
@@ -161,6 +169,10 @@ open class ClassDefinition(
     private val memberPropertyTypes: Map<String, PropertyType> = mutableMapOf()
     // key = original name
     private val memberPropertyCustomAccessors: Map<String, PropertyAccessorsNode> = mutableMapOf()
+    private val memberPropertyBackingFields: MutableMap<String, Pair<PropertyType, String>> = mutableMapOf()
+    private val memberPropertyDeclarations: MutableMap<String, PropertyDeclarationNode> = mutableMapOf()
+    private val abstractMemberPropertyNames: MutableSet<String> = mutableSetOf()
+    private val lateinitPropertyNames: MutableSet<String> = mutableSetOf()
     private val memberTransformedNameToPropertyName: Map<String, String> = mutableMapOf()
     private val memberPropertyNameToTransformedName: Map<String, String> = mutableMapOf()
     private val memberPropertyVisibilities: MutableMap<String, VisibilityModifier> = mutableMapOf()
@@ -203,9 +215,15 @@ open class ClassDefinition(
         visibility = visibility,
         declaringModuleId = declaringModuleId,
         declaringFile = declaringFile,
+        isSealed = isSealed,
+        isObject = isObject,
+        isCompanionObject = isCompanionObject,
     ).also {
         it.memberFunctionsForSA = emptyMap()
         it.superClassInvocation = it.declaredSuperClassInvocation
+        it.companionObject = companionObject
+        it.companionObjectName = companionObjectName
+        it.enclosingClassFqn = enclosingClassFqn
     }
 
     /**
@@ -459,25 +477,32 @@ open class ClassDefinition(
      * Only for SemanticAnalyzer use during parsing class declarations.
      */
     internal fun addProperty(currentScope: SymbolTable?, it: PropertyDeclarationNode) {
-        if (isInterface) {
-            throw RuntimeException("Properties in interfaces are not supported")
-        }
-
         val type = (currentScope!!.typeNodeToPropertyType(
             it.type,
             it.isMutable
         ) ?: if (it.type.name in setOf(name, fullQualifiedName)) {
             val type = currentScope!!.resolveObjectType(this, this.typeParameters.map { TypeNode(it.position, it.name, null, false) }, it.type.isNullable, upToIndex = index - 1)
             PropertyType(type!!, it.isMutable)
-//            PropertyType(ObjectType(this, it.type.arguments?.map { currentScope!!.typeNodeToDataType(it)!! } ?: emptyList(), it.type.isNullable, superType), it.isMutable)
-//            PropertyType(ObjectType(this, it.type.arguments?.map { currentScope!!.typeNodeToDataType(it)!! } ?: emptyList(), it.type.isNullable), it.isMutable)
         } else throw RuntimeException("Unknown type ${it.type.name}"))
         (memberPropertyTypes as MutableMap)[it.name] = type
         memberPropertyVisibilities[it.name] = it.visibility
+        memberPropertyDeclarations[it.name] = it
+        if (PropertyModifier.lateinit in it.modifiers) {
+            lateinitPropertyNames += it.name
+        }
+        val isAbstractProp = PropertyModifier.abstract in it.modifiers ||
+            it.isAbstractInterfaceProperty ||
+            (isInterface && it.accessors == null)
+        if (isAbstractProp) {
+            abstractMemberPropertyNames += it.name
+        }
         if (it.accessors == null) {
             (memberProperties as MutableMap)[it.name] = type
         } else {
             (memberPropertyCustomAccessors as MutableMap)[it.name] = it.accessors
+            if (it.hasBackingField && it.backingFieldTransformedName != null) {
+                memberPropertyBackingFields[it.name] = type to it.backingFieldTransformedName!!
+            }
         }
 
         if (it.transformedRefName != null) {
@@ -486,19 +511,92 @@ open class ClassDefinition(
         }
     }
 
+    fun isAbstractProperty(declaredName: String): Boolean = declaredName in abstractMemberPropertyNames
+    fun isLateinitProperty(declaredName: String): Boolean = declaredName in lateinitPropertyNames
+    fun getDeclaredMemberPropertyDeclarations(): Map<String, PropertyDeclarationNode> = memberPropertyDeclarations
+    fun getDeclaredMemberPropertyTypes(): Map<String, PropertyType> = memberPropertyTypes
+    fun findMemberPropertyType(declaredName: String): PropertyType? = getAllMemberProperties()[declaredName]
+
+    fun findMemberPropertyBackingField(declaredName: String, inThisClassOnly: Boolean = false): Pair<PropertyType, String>? =
+        memberPropertyBackingFields[declaredName]
+            ?: Unit.takeIf { !inThisClassOnly }?.let { superClass?.findMemberPropertyBackingField(declaredName, inThisClassOnly) }
+
+    fun getAllSuperInterfaces(): List<ClassDefinition> {
+        val result = mutableListOf<ClassDefinition>()
+        val visited = mutableSetOf<String>()
+        fun collect(cls: ClassDefinition) {
+            cls.superClass?.let { collect(it) }
+            cls.superInterfaces.forEach { iface ->
+                if (visited.add(iface.fullQualifiedName)) {
+                    result += iface
+                    collect(iface)
+                }
+            }
+        }
+        collect(this)
+        return result
+    }
+
+    /** Concrete custom accessors inherited from superInterfaces and not overridden in this class or superClass chain. */
+    fun getInheritedInterfaceCustomAccessors(): Map<String, PropertyAccessorsNode> {
+        val ownAndSuperClassProps = mutableSetOf<String>()
+        var c: ClassDefinition? = this
+        while (c != null) {
+            ownAndSuperClassProps += c.memberPropertyTypes.keys
+            c = c.superClass
+        }
+        val candidatesByProp = linkedMapOf<String, MutableList<Pair<ClassDefinition, PropertyAccessorsNode>>>()
+        for (iface in getAllSuperInterfaces()) {
+            for ((propName, accessor) in iface.memberPropertyCustomAccessors) {
+                if (propName !in ownAndSuperClassProps && !iface.isAbstractProperty(propName)) {
+                    candidatesByProp.getOrPut(propName) { mutableListOf() } += iface to accessor
+                }
+            }
+        }
+        val result = linkedMapOf<String, PropertyAccessorsNode>()
+        for ((propName, candidates) in candidatesByProp) {
+            val best = candidates.firstOrNull { (iface, _) ->
+                candidates.none { (other, _) -> other.fullQualifiedName != iface.fullQualifiedName && other.isSubclassOf(iface) }
+            } ?: candidates.first()
+            result[propName] = best.second
+        }
+        return result
+    }
+
+    fun findInterfaceMemberPropertyDeclaredName(transformedName: String): String? {
+        for (iface in getAllSuperInterfaces()) {
+            iface.memberTransformedNameToPropertyName[transformedName]?.let { return it }
+        }
+        return null
+    }
+
 
     /**
      * Key: Original declared name
      */
     fun getAllMemberPropertiesExcludingCustomAccessors(): Map<String, PropertyType> {
-        return memberProperties mergeIfNotExists (superClass?.getAllMemberPropertiesExcludingCustomAccessors() ?: emptyMap())
+        var result = memberProperties
+        if (superClass != null) {
+            result = result mergeIfNotExists superClass!!.getAllMemberPropertiesExcludingCustomAccessors()
+        }
+        superInterfaces.forEach {
+            result = result mergeIfNotExists it.getAllMemberPropertiesExcludingCustomAccessors()
+        }
+        return result
     }
 
     /**
      * Key: Original declared name
      */
     fun getAllMemberProperties(): Map<String, PropertyType> {
-        return memberPropertyTypes mergeIfNotExists (superClass?.getAllMemberProperties() ?: emptyMap())
+        var result = memberPropertyTypes
+        if (superClass != null) {
+            result = result mergeIfNotExists superClass!!.getAllMemberProperties()
+        }
+        superInterfaces.forEach {
+            result = result mergeIfNotExists it.getAllMemberProperties()
+        }
+        return result
     }
 
     fun getDeclaredPropertiesInThisClass() = memberProperties
@@ -506,36 +604,98 @@ open class ClassDefinition(
 
     fun findMemberPropertyWithIndex(declaredName: String, inThisClassOnly: Boolean = false) : Pair<PropertyType, Int>? =
         memberPropertyTypes[declaredName]?.let { it to index } ?:
-            Unit.takeIf { !inThisClassOnly }?.let { superClass?.findMemberPropertyWithIndex(declaredName, inThisClassOnly) }
+            Unit.takeIf { !inThisClassOnly }?.let {
+                superClass?.findMemberPropertyWithIndex(declaredName, inThisClassOnly)
+                    ?: superInterfaces.firstNotNullOfOrNull { it.findMemberPropertyWithIndex(declaredName, inThisClassOnly) }
+            }
 
     fun findMemberProperty(declaredName: String, inThisClassOnly: Boolean = false) =
         findMemberPropertyWithIndex(declaredName, inThisClassOnly)?.first
 
-    fun findMemberPropertyWithoutAccessorWithIndex(declaredName: String, inThisClassOnly: Boolean = false): Pair<PropertyType, Int>? =
-        memberProperties[declaredName]?.let { it to index } ?:
-            Unit.takeIf { !inThisClassOnly }?.let { superClass?.findMemberPropertyWithoutAccessorWithIndex(declaredName, inThisClassOnly) }
+    private fun findConcreteNonAccessorInClassChain(declaredName: String): Pair<PropertyType, String>? {
+        if (declaredName in memberProperties && !isAbstractProperty(declaredName)) {
+            return memberProperties[declaredName]!! to fullQualifiedName
+        }
+        if (declaredName in memberPropertyCustomAccessors) return null
+        return superClass?.findConcreteNonAccessorInClassChain(declaredName)
+    }
+
+    private fun findBestInterfaceCustomAccessor(declaredName: String): Pair<PropertyAccessorsNode, ClassDefinition>? {
+        val candidates = getAllSuperInterfaces().mapNotNull { iface ->
+            iface.memberPropertyCustomAccessors[declaredName]?.takeIf { !iface.isAbstractProperty(declaredName) }?.let { it to iface }
+        }
+        if (candidates.isEmpty()) return null
+        return candidates.firstOrNull { (_, iface) ->
+            candidates.none { (_, other) -> other.fullQualifiedName != iface.fullQualifiedName && other.isSubclassOf(iface) }
+        } ?: candidates.first()
+    }
+
+    fun findMemberPropertyWithoutAccessorWithIndex(declaredName: String, inThisClassOnly: Boolean = false): Pair<PropertyType, Int>? {
+        memberProperties[declaredName]?.let { return it to index }
+        if (declaredName in memberPropertyCustomAccessors) return null
+        if (inThisClassOnly) return null
+        superClass?.findConcreteNonAccessorInClassChain(declaredName)?.let {
+            return superClass!!.findMemberPropertyWithoutAccessorWithIndex(declaredName, false)
+        }
+        if (findBestInterfaceCustomAccessor(declaredName) != null) return null
+        return superClass?.findMemberPropertyWithoutAccessorWithIndex(declaredName, false)
+            ?: superInterfaces.firstNotNullOfOrNull { it.findMemberPropertyWithoutAccessorWithIndex(declaredName, false) }
+    }
+
+    fun findMemberPropertyWithoutAccessorWithEnclosingTypeName(declaredName: String, inThisClassOnly: Boolean = false): Pair<PropertyType, String>? {
+        memberProperties[declaredName]?.let { return it to fullQualifiedName }
+        if (declaredName in memberPropertyCustomAccessors) return null
+        if (inThisClassOnly) return null
+        superClass?.findConcreteNonAccessorInClassChain(declaredName)?.let { return it }
+        if (findBestInterfaceCustomAccessor(declaredName) != null) return null
+        return superClass?.findMemberPropertyWithoutAccessorWithEnclosingTypeName(declaredName, false)
+            ?: superInterfaces.firstNotNullOfOrNull { it.findMemberPropertyWithoutAccessorWithEnclosingTypeName(declaredName, false) }
+    }
 
     fun findMemberPropertyWithoutAccessor(declaredName: String, inThisClassOnly: Boolean = false) =
         findMemberPropertyWithoutAccessorWithIndex(declaredName, inThisClassOnly)?.first
 
-    fun findMemberPropertyCustomAccessorWithIndex(declaredName: String, inThisClassOnly: Boolean = false): Pair<PropertyAccessorsNode, Int>? =
-        memberPropertyCustomAccessors[declaredName]?.let { it to index } ?:
-            Unit.takeIf { !inThisClassOnly }?.let { superClass?.findMemberPropertyCustomAccessorWithIndex(declaredName, inThisClassOnly) }
+    fun findMemberPropertyCustomAccessorWithIndex(declaredName: String, inThisClassOnly: Boolean = false): Pair<PropertyAccessorsNode, Int>? {
+        memberPropertyCustomAccessors[declaredName]?.let { return it to index }
+        if (declaredName in memberProperties) return null
+        if (inThisClassOnly) return null
+        if (superClass?.findConcreteNonAccessorInClassChain(declaredName) != null) return null
+        superClass?.findMemberPropertyCustomAccessorWithIndex(declaredName, false)?.let { return it }
+        return findBestInterfaceCustomAccessor(declaredName)?.let { (acc, iface) -> acc to iface.index }
+    }
+
+    fun findMemberPropertyCustomAccessorWithEnclosingTypeName(declaredName: String, inThisClassOnly: Boolean = false): Pair<PropertyAccessorsNode, String>? {
+        memberPropertyCustomAccessors[declaredName]?.let { return it to fullQualifiedName }
+        if (declaredName in memberProperties) return null
+        if (inThisClassOnly) return null
+        if (superClass?.findConcreteNonAccessorInClassChain(declaredName) != null) return null
+        superClass?.findMemberPropertyCustomAccessorWithEnclosingTypeName(declaredName, false)?.let { return it }
+        return findBestInterfaceCustomAccessor(declaredName)?.let { (acc, iface) -> acc to iface.fullQualifiedName }
+    }
 
     fun findMemberPropertyCustomAccessor(declaredName: String, inThisClassOnly: Boolean = false): PropertyAccessorsNode? =
         findMemberPropertyCustomAccessorWithIndex(declaredName, inThisClassOnly)?.first
 
     fun findMemberPropertyTransformedName(declaredName: String, inThisClassOnly: Boolean = false): String? =
         memberPropertyNameToTransformedName[declaredName] ?:
-            Unit.takeIf { !inThisClassOnly }?.let { superClass?.findMemberPropertyTransformedName(declaredName, inThisClassOnly) }
+            Unit.takeIf { !inThisClassOnly }?.let {
+                superClass?.findMemberPropertyTransformedName(declaredName, inThisClassOnly)
+                    ?: superInterfaces.firstNotNullOfOrNull { it.findMemberPropertyTransformedName(declaredName, inThisClassOnly) }
+            }
 
     fun findMemberPropertyDeclaredName(transformedName: String, inThisClassOnly: Boolean = false): String? =
         memberTransformedNameToPropertyName[transformedName] ?:
-            Unit.takeIf { !inThisClassOnly }?.let { superClass?.findMemberPropertyDeclaredName(transformedName, inThisClassOnly) }
+            Unit.takeIf { !inThisClassOnly }?.let {
+                superClass?.findMemberPropertyDeclaredName(transformedName, inThisClassOnly)
+                    ?: superInterfaces.firstNotNullOfOrNull { it.findMemberPropertyDeclaredName(transformedName, inThisClassOnly) }
+            }
 
     fun findMemberPropertyVisibility(declaredName: String, inThisClassOnly: Boolean = false): Pair<VisibilityModifier, ClassDefinition>? =
         memberPropertyVisibilities[declaredName]?.let { it to this } ?:
-            Unit.takeIf { !inThisClassOnly }?.let { superClass?.findMemberPropertyVisibility(declaredName, inThisClassOnly) }
+            Unit.takeIf { !inThisClassOnly }?.let {
+                superClass?.findMemberPropertyVisibility(declaredName, inThisClassOnly)
+                    ?: superInterfaces.firstNotNullOfOrNull { it.findMemberPropertyVisibility(declaredName, inThisClassOnly) }
+            }
 
     fun findMemberFunctionDeclaringClass(transformedName: String, inThisClassOnly: Boolean = false): Pair<FunctionDeclarationNode, ClassDefinition>? =
         memberFunctionsMap.values.firstOrNull { it.transformedRefName == transformedName }?.let { it to this } ?:
@@ -584,9 +744,27 @@ open class ClassDefinition(
                 val result = mutableMapOf<String, Pair<FunctionDeclarationNode, String>>()
                 superClass?.findMemberFunctionsWithEnclosingTypeNameByDeclaredName(declaredName, inThisClassOnly)
                     ?.also { result += it }
-                superInterfaces.forEach { def ->
-                    def.findMemberFunctionsWithEnclosingTypeNameByDeclaredName(declaredName, inThisClassOnly)?.also {
-                        result += it
+                val ifaceCandidates = linkedMapOf<String, MutableList<Pair<FunctionDeclarationNode, ClassDefinition>>>()
+                getAllSuperInterfaces().forEach { iface ->
+                    iface.memberFunctionsMap.forEach { (k, f) ->
+                        if (f.name == declaredName) {
+                            ifaceCandidates.getOrPut(k) { mutableListOf() } += f to iface
+                        }
+                    }
+                }
+                ifaceCandidates.forEach { (k, candidates) ->
+                    val best = candidates.filter { FunctionModifier.abstract !in it.first.modifiers && it.first.body != null }
+                        .let { concrete ->
+                            val pool = concrete.ifEmpty { candidates }
+                            pool.firstOrNull { (_, iface) ->
+                                pool.none { (_, other) -> other.fullQualifiedName != iface.fullQualifiedName && other.isSubclassOf(iface) }
+                            } ?: pool.first()
+                        }
+                    val existing = result[k]
+                    val existingIsAbstract = existing != null && (FunctionModifier.abstract in existing.first.modifiers || existing.first.body == null)
+                    val bestIsAbstract = FunctionModifier.abstract in best.first.modifiers || best.first.body == null
+                    if (existing == null || (existingIsAbstract && !bestIsAbstract)) {
+                        result[k] = best.first to best.second.fullQualifiedName
                     }
                 }
                 result
@@ -607,12 +785,28 @@ open class ClassDefinition(
         memberFunctionsMap.filter { it.value.transformedRefName == transformedName }.values.firstOrNull()?.let { it to index } ?:
             Unit.takeIf { !inThisClassOnly }?.let { superClass?.findMemberFunctionWithIndexByTransformedNameLinearSearch(transformedName, inThisClassOnly) }
 
-    fun findMemberFunctionWithEnclosingTypeNameByTransformedName(transformedName: String, inThisClassOnly: Boolean = false): Pair<FunctionDeclarationNode, String>? =
-        memberFunctionsMap[transformedName]?.let { it to fullQualifiedName } ?:
-            Unit.takeIf { !inThisClassOnly }?.let {
-                superClass?.findMemberFunctionWithEnclosingTypeNameByTransformedName(transformedName, inThisClassOnly)
-                    ?: superInterfaces.firstNotNullOfOrNull { it.findMemberFunctionWithEnclosingTypeNameByTransformedName(transformedName, inThisClassOnly) }
+    fun findMemberFunctionWithEnclosingTypeNameByTransformedName(transformedName: String, inThisClassOnly: Boolean = false): Pair<FunctionDeclarationNode, String>? {
+        memberFunctionsMap[transformedName]?.let { return it to fullQualifiedName }
+        if (inThisClassOnly) return null
+        val fromSuper = superClass?.findMemberFunctionWithEnclosingTypeNameByTransformedName(transformedName, false)
+        if (fromSuper != null && FunctionModifier.abstract !in fromSuper.first.modifiers && fromSuper.first.body != null) {
+            return fromSuper
+        }
+        val ifaceCandidates = getAllSuperInterfaces().mapNotNull { iface ->
+            iface.memberFunctionsMap[transformedName]?.let { it to iface }
+        }
+        if (ifaceCandidates.isNotEmpty()) {
+            val concrete = ifaceCandidates.filter { FunctionModifier.abstract !in it.first.modifiers && it.first.body != null }
+            val pool = concrete.ifEmpty { ifaceCandidates }
+            val best = pool.firstOrNull { (_, iface) ->
+                pool.none { (_, other) -> other.fullQualifiedName != iface.fullQualifiedName && other.isSubclassOf(iface) }
+            } ?: pool.first()
+            if (fromSuper == null || (FunctionModifier.abstract !in best.first.modifiers && best.first.body != null)) {
+                return best.first to best.second.fullQualifiedName
             }
+        }
+        return fromSuper
+    }
 
     /**
      * For semantic analyzer use only. In SA, `memberFunctionsMap` is not indexed by transformedRefName.
@@ -629,7 +823,8 @@ open class ClassDefinition(
 
     fun findDeclarations(filter: (clazz: ClassDefinition, declaration: ASTNode) -> Boolean): List<ASTNode> {
         return declarations.filter { filter(this, it) } +
-            (superClass?.findDeclarations(filter) ?: emptyList())
+            (superClass?.findDeclarations(filter) ?: emptyList()) +
+            superInterfaces.flatMap { it.findDeclarations(filter) }
     }
 
     open fun construct(interpreter: Interpreter, callArguments: Array<RuntimeValue>, typeArguments: Array<DataType>, callPosition: SourcePosition): ClassInstance {

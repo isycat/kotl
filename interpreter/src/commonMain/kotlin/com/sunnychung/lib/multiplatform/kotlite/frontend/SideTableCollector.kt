@@ -52,6 +52,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PackageHeaderNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyAccessorsNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyDeclarationNode
+import com.sunnychung.lib.multiplatform.kotlite.model.PropertyModifier
 import com.sunnychung.lib.multiplatform.kotlite.model.ReturnNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ScriptNode
 import com.sunnychung.lib.multiplatform.kotlite.model.SourcePosition
@@ -59,6 +60,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.StringLiteralNode
 import com.sunnychung.lib.multiplatform.kotlite.model.StringNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ThrowNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TryNode
+import com.sunnychung.lib.multiplatform.kotlite.model.TypeAliasDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeParameterNode
 import com.sunnychung.lib.multiplatform.kotlite.model.UnaryOpNode
@@ -250,6 +252,11 @@ internal object SideTableCollector {
                     node.declarations.forEach { preIndexDecl(moduleId, pkg, filePath, cid, it) }
                 }
                 is DeclarationsNode -> node.nodes.forEach { preIndexDecl(moduleId, pkg, filePath, ownerClassFqn, it) }
+                is TypeAliasDeclarationNode -> {
+                    val tid = if (node.fullQualifiedName.isNotEmpty()) node.fullQualifiedName
+                    else if (pkg.isEmpty()) node.name else "$pkg.${node.name}"
+                    idByTransformedRef[node.fullQualifiedName] = tid
+                }
                 is FunctionDeclarationNode -> {
                     val fid = functionDeclId(pkg, filePath, ownerClassFqn, node)
                     if (ownerClassFqn != null) {
@@ -483,8 +490,16 @@ internal object SideTableCollector {
                     }
                 }
                 is FunctionCallNode -> {
+                    node.operatorInvokeCall?.let { invokeCall ->
+                        addFeature(acc, moduleId, "calls.operator-invoke")
+                        walkExprOrStmt(invokeCall, acc, moduleId, callerId)
+                        return
+                    }
                     if (node.arguments.any { it.name != null }) {
                         addFeature(acc, moduleId, "syntax.named-arguments")
+                    }
+                    if (node.arguments.any { it.isSpread }) {
+                        addFeature(acc, moduleId, "syntax.spread")
                     }
                     if (node.declaredTypeArguments.isNotEmpty() || !node.inferredTypeArguments.isNullOrEmpty()) {
                         addFeature(acc, moduleId, "types.generics")
@@ -740,7 +755,10 @@ internal object SideTableCollector {
                 }
                 is CallableReferenceNode -> {
                     addFeature(acc, moduleId, "calls.callable-reference")
-                    recordTypeFeatures(node.receiver, acc, moduleId)
+                    recordTypeFeatures(node.receiver ?: node.resolvedUnboundReceiver, acc, moduleId)
+                    if (node.boundReceiver != null && node.resolvedUnboundReceiver == null) {
+                        walkExprOrStmt(node.boundReceiver, acc, moduleId, callerId)
+                    }
                     walkExprOrStmt(node.lambda, acc, moduleId, callerId)
                 }
                 is BlockNode -> node.statements.forEach { walkExprOrStmt(it, acc, moduleId, callerId) }
@@ -748,21 +766,29 @@ internal object SideTableCollector {
                     if (node.returnToLabel.isNotEmpty()) addFeature(acc, moduleId, "syntax.labels")
                     walkExprOrStmt(node.value, acc, moduleId, callerId)
                 }
-                is BreakNode, is ContinueNode -> {}
+                is BreakNode -> {
+                    if (node.returnToLabel.isNotEmpty()) addFeature(acc, moduleId, "syntax.labels")
+                }
+                is ContinueNode -> {
+                    if (node.returnToLabel.isNotEmpty()) addFeature(acc, moduleId, "syntax.labels")
+                }
                 is IfNode -> {
                     walkExprOrStmt(node.condition, acc, moduleId, callerId)
                     walkExprOrStmt(node.trueBlock, acc, moduleId, callerId)
                     walkExprOrStmt(node.falseBlock, acc, moduleId, callerId)
                 }
                 is WhileNode -> {
+                    if (node.label != null) addFeature(acc, moduleId, "syntax.labels")
                     walkExprOrStmt(node.condition, acc, moduleId, callerId)
                     walkExprOrStmt(node.body, acc, moduleId, callerId)
                 }
                 is DoWhileNode -> {
+                    if (node.label != null) addFeature(acc, moduleId, "syntax.labels")
                     walkExprOrStmt(node.body, acc, moduleId, callerId)
                     walkExprOrStmt(node.condition, acc, moduleId, callerId)
                 }
                 is ForNode -> {
+                    if (node.label != null) addFeature(acc, moduleId, "syntax.labels")
                     implicitOps += ImplicitOpRecord(
                         callerDeclarationId = callerId,
                         kind = ImplicitOpKind.ITERATOR,
@@ -807,6 +833,9 @@ internal object SideTableCollector {
                 }
                 is PropertyDeclarationNode -> {
                     node.transformedRefName?.let { mutabilityByRef[it] = node.isMutable }
+                    if (PropertyModifier.const in node.declaredModifiers) {
+                        addFeature(acc, moduleId, "syntax.const-val")
+                    }
                     recordTypeFeatures(node.declaredType ?: node.inferredType, acc, moduleId)
                     if (node.delegate != null) {
                         addFeature(acc, moduleId, "syntax.delegation")
@@ -830,6 +859,15 @@ internal object SideTableCollector {
                     } else {
                         walkExprOrStmt(node.initialValue, acc, moduleId, callerId)
                     }
+                    node.accessors?.getter?.let { walkExprOrStmt(it.body, acc, moduleId, callerId) }
+                    node.accessors?.setter?.let { walkExprOrStmt(it.body, acc, moduleId, callerId) }
+                }
+                is TypeAliasDeclarationNode -> {
+                    addFeature(acc, moduleId, "syntax.typealias")
+                    if (node.typeParameters.isNotEmpty()) {
+                        addFeature(acc, moduleId, "types.generics")
+                    }
+                    recordTypeFeatures(node.targetType, acc, moduleId)
                 }
                 is DestructuringDeclarationNode -> {
                     addFeature(acc, moduleId, "syntax.destructuring")
@@ -859,7 +897,11 @@ internal object SideTableCollector {
                     walkExprOrStmt(node.body, acc, moduleId, callerId)
                 }
                 is ClassDeclarationNode -> {
-                    addFeature(acc, moduleId, if (node.isInterface) "syntax.interface" else "syntax.class")
+                    when {
+                        node.isCompanionObject -> addFeature(acc, moduleId, "syntax.companion-object")
+                        node.isInterface -> addFeature(acc, moduleId, "syntax.interface")
+                        else -> addFeature(acc, moduleId, "syntax.class")
+                    }
                     node.declarations.forEach { walkExprOrStmt(it, acc, moduleId, callerId) }
                 }
                 is DeclarationsNode -> node.nodes.forEach { walkExprOrStmt(it, acc, moduleId, callerId) }
@@ -898,10 +940,38 @@ internal object SideTableCollector {
                         node.nodes.forEach { processTopLevelOrMemberDecl(moduleId, pkg, filePath, ownerClassFqn, it) }
                     }
                 }
+                is TypeAliasDeclarationNode -> {
+                    val tid = if (node.fullQualifiedName.isNotEmpty()) node.fullQualifiedName
+                    else if (pkg.isEmpty()) node.name else "$pkg.${node.name}"
+                    val typeParams = if (node.typeParameters.isEmpty()) "" else "<${node.typeParameters.joinToString(",") { it.name }}>"
+                    val targetStr = canonicalTypeName(node.targetType)
+                    val acc = DeclAccumulator(
+                        id = tid,
+                        moduleId = moduleId,
+                        packageName = pkg,
+                        file = filePath,
+                        name = node.name,
+                        kind = DeclarationKind.TYPEALIAS,
+                        visibility = mapVisibility(node.visibility),
+                        signature = "typealias $tid$typeParams = $targetStr",
+                        returnType = targetStr,
+                        span = spanOf(node.position),
+                    )
+                    declAccumulators += acc
+                    addFeature(acc, moduleId, "syntax.typealias")
+                    if (node.visibility != VisibilityModifier.PUBLIC) {
+                        addFeature(acc, moduleId, "syntax.visibility")
+                    }
+                    if (node.typeParameters.isNotEmpty()) {
+                        addFeature(acc, moduleId, "types.generics")
+                        node.typeParameters.forEach { recordTypeFeatures(it.typeUpperBound, acc, moduleId) }
+                    }
+                    recordTypeFeatures(node.targetType, acc, moduleId)
+                }
                 is ClassDeclarationNode -> {
                     val cid = classDeclId(pkg, node)
                     val kind = when {
-                        isObjectClass -> DeclarationKind.OBJECT
+                        isObjectClass || node.isCompanionObject || node.isObject -> DeclarationKind.OBJECT
                         node.isInterface -> DeclarationKind.INTERFACE
                         ClassModifier.enum in node.modifiers -> DeclarationKind.ENUM_CLASS
                         else -> DeclarationKind.CLASS
@@ -921,8 +991,12 @@ internal object SideTableCollector {
                     )
                     declAccumulators += acc
                     when {
-                        isObjectClass -> addFeature(acc, moduleId, "syntax.object")
-                        node.isInterface -> addFeature(acc, moduleId, "syntax.interface")
+                        node.isCompanionObject -> addFeature(acc, moduleId, "syntax.companion-object")
+                        isObjectClass || node.isObject -> addFeature(acc, moduleId, "syntax.object")
+                        node.isInterface -> {
+                            addFeature(acc, moduleId, "syntax.interface")
+                            if (node.isSealed) addFeature(acc, moduleId, "syntax.sealed-class")
+                        }
                         ClassModifier.enum in node.modifiers -> addFeature(acc, moduleId, "syntax.enum-class")
                         node.isData -> addFeature(acc, moduleId, "syntax.data-class")
                         node.isSealed -> addFeature(acc, moduleId, "syntax.sealed-class")
@@ -1015,6 +1089,9 @@ internal object SideTableCollector {
                     }
                     if (FunctionModifier.operator in node.modifiers) {
                         addFeature(acc, moduleId, "calls.operator-overloading")
+                        if (node.name == "invoke") {
+                            addFeature(acc, moduleId, "calls.operator-invoke")
+                        }
                     }
                     if (FunctionModifier.infix in node.modifiers) {
                         addFeature(acc, moduleId, "calls.infix")
@@ -1050,6 +1127,9 @@ internal object SideTableCollector {
                         span = spanOf(node.position),
                     )
                     declAccumulators += acc
+                    if (PropertyModifier.const in node.declaredModifiers) {
+                        addFeature(acc, moduleId, "syntax.const-val")
+                    }
                     if (node.visibility != VisibilityModifier.PUBLIC) {
                         addFeature(acc, moduleId, "syntax.visibility")
                     }
@@ -1105,7 +1185,7 @@ internal object SideTableCollector {
                 val scriptFile = root.position.filename.ifEmpty { "<script>" }
                 for (stmt in root.nodes) {
                     when (stmt) {
-                        is ClassDeclarationNode, is DeclarationsNode, is FunctionDeclarationNode, is PropertyDeclarationNode -> {
+                        is ClassDeclarationNode, is DeclarationsNode, is FunctionDeclarationNode, is PropertyDeclarationNode, is TypeAliasDeclarationNode -> {
                             processTopLevelOrMemberDecl("<script>", "", scriptFile, null, stmt)
                         }
                         else -> walkExprOrStmt(stmt, null, "<script>", "<script>")

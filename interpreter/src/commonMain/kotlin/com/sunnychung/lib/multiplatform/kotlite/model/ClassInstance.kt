@@ -23,6 +23,7 @@ open class ClassInstance(
     internal var typeArgumentByName: Map<String, DataType> = emptyMap()
     internal var type: DataType? = null
     internal var runHandle: RunHandle? = null
+    private val backingFieldValues: MutableMap<String, RuntimeValueHolder> = mutableMapOf()
 
     init {
         if (clazz != null) {
@@ -43,40 +44,116 @@ open class ClassInstance(
         }.toMap()
 
         clazz.getDeclaredPropertiesInThisClass().forEach {
-            memberPropertyValues[it.key] = RuntimeValueHolder(it.value.type.resolveTypeParameter(), it.value.isMutable, null)
+            memberPropertyValues[it.key] = RuntimeValueHolder(
+                type = it.value.type.resolveTypeParameter(),
+                isMutable = it.value.isMutable,
+                value = null,
+                isLateinit = clazz.isLateinitProperty(it.key),
+                propertyName = it.key,
+            )
         }
 
-        clazz.getDeclaredPropertyAccessorsInThisClass().forEach {
-            memberPropertyValues[it.key] = RuntimeValueDelegate(
-                type = clazz.findMemberProperty(it.key)!!.type.resolveTypeParameter(),
-                reader = { interpreter ->
-                    with(interpreter!!) {
-                        val function = it.value.getter!!
-                        FunctionCallNode(
-                            function,
-                            emptyList(),
-                            emptyList(),
-                            SourcePosition("", 1, 1)
-                        ).evalClassMemberAnyFunctionCall(this@ClassInstance, function)
+        clazz.getDeclaredPropertyAccessorsInThisClass().forEach { (propName, accessor) ->
+            val propType = clazz.findMemberProperty(propName)!!
+            val resolvedPropType = propType.type.resolveTypeParameter()
+            val backingInfo = clazz.findMemberPropertyBackingField(propName, inThisClassOnly = true)
+            val backingHolder = backingInfo?.let {
+                RuntimeValueHolder(
+                    type = resolvedPropType,
+                    isMutable = true,
+                    value = null,
+                    propertyName = propName,
+                ).also { h -> backingFieldValues[propName] = h }
+            }
+            val backingMap = if (backingInfo != null && backingHolder != null) {
+                mapOf(backingInfo.second to backingHolder)
+            } else {
+                emptyMap()
+            }
+            memberPropertyValues[propName] = RuntimeValueDelegate(
+                type = resolvedPropType,
+                reader = when {
+                    accessor.getter != null -> { interpreter ->
+                        with(interpreter!!) {
+                            val function = accessor.getter
+                            FunctionCallNode(
+                                function,
+                                emptyList(),
+                                emptyList(),
+                                SourcePosition("", 1, 1)
+                            ).evalClassMemberAnyFunctionCall(
+                                subject = this@ClassInstance,
+                                function = function,
+                                extraPropertyHolders = backingMap,
+                            )
+                        }
+                    }
+                    backingHolder != null -> { _ -> backingHolder.read() }
+                    else -> null
+                },
+                writer = when {
+                    accessor.setter != null -> { interpreter, value ->
+                        with(interpreter!!) {
+                            val function = accessor.setter
+                            FunctionCallNode(
+                                function,
+                                listOf(
+                                    FunctionCallArgumentNode(
+                                        SourcePosition.NONE, index = 0, value = ValueNode(
+                                            SourcePosition.NONE, value
+                                        )
+                                    )
+                                ),
+                                emptyList(),
+                                SourcePosition("", 1, 1)
+                            ).evalClassMemberAnyFunctionCall(
+                                subject = this@ClassInstance,
+                                function = function,
+                                extraPropertyHolders = backingMap,
+                            )
+                        }
+                    }
+                    propType.isMutable && backingHolder != null -> { _, value -> backingHolder.assign(value = value) }
+                    else -> null
+                }
+            )
+        }
+
+        clazz.getInheritedInterfaceCustomAccessors().forEach { (propName, accessor) ->
+            val propType = clazz.findMemberProperty(propName) ?: return@forEach
+            val resolvedPropType = propType.type.resolveTypeParameter()
+            memberPropertyValues[propName] = RuntimeValueDelegate(
+                type = resolvedPropType,
+                reader = accessor.getter?.let { getterFn ->
+                    { interpreter ->
+                        with(interpreter!!) {
+                            FunctionCallNode(
+                                getterFn,
+                                emptyList(),
+                                emptyList(),
+                                SourcePosition("", 1, 1)
+                            ).evalClassMemberAnyFunctionCall(this@ClassInstance, getterFn)
+                        }
                     }
                 },
-                writer = { interpreter, value ->
-                    with(interpreter!!) {
-                        val function = it.value.setter!!
-                        FunctionCallNode(
-                            function,
-                            listOf(
-                                FunctionCallArgumentNode(
-                                    SourcePosition.NONE, index = 0, value = ValueNode(
-                                        SourcePosition.NONE, value
+                writer = accessor.setter?.let { setterFn ->
+                    { interpreter, value ->
+                        with(interpreter!!) {
+                            FunctionCallNode(
+                                setterFn,
+                                listOf(
+                                    FunctionCallArgumentNode(
+                                        SourcePosition.NONE, index = 0, value = ValueNode(
+                                            SourcePosition.NONE, value
+                                        )
                                     )
-                                )
-                            ),
-                            emptyList(),
-                            SourcePosition("", 1, 1)
-                        ).evalClassMemberAnyFunctionCall(this@ClassInstance, function)
+                                ),
+                                emptyList(),
+                                SourcePosition("", 1, 1)
+                            ).evalClassMemberAnyFunctionCall(this@ClassInstance, setterFn)
+                        }
                     }
-                }
+                },
             )
         }
 
@@ -85,29 +162,32 @@ open class ClassInstance(
         hasInitialized = true
     }
 
+    internal fun initBackingField(declaredName: String, value: RuntimeValue) {
+        val holder = backingFieldValues[declaredName]
+            ?: throw RuntimeException("Backing field for property `$declaredName` not found in class ${clazz!!.fullQualifiedName}")
+        holder.assign(value = value)
+    }
+
     fun assign(interpreter: Interpreter? = null, name: String, value: RuntimeValue): Pair<Boolean, FunctionDeclarationNode?> {
-        val name = clazz!!.findMemberPropertyDeclaredName(name, inThisClassOnly = true)
+        val declaredName = clazz!!.findMemberPropertyDeclaredName(name, inThisClassOnly = true)
+            ?: clazz!!.findInterfaceMemberPropertyDeclaredName(name)?.takeIf { memberPropertyValues.containsKey(it) }
             ?: return parentInstance?.assign(interpreter = interpreter, name = name, value = value)
             ?: throw RuntimeException("Property $name is not defined in class ${clazz!!.fullQualifiedName}")
 
-        // TODO remove
-        val customAccessor = clazz!!.findMemberPropertyCustomAccessor(name, inThisClassOnly = true)
-        customAccessor?.setter?.let {
-//            return it
-            memberPropertyValues[name]!!.assign(interpreter, value)
+        val accessor = memberPropertyValues[declaredName]
+            ?: throw RuntimeException("Property $declaredName is not defined in class ${clazz!!.fullQualifiedName}")
+        if (accessor is RuntimeValueDelegate) {
+            accessor.assign(interpreter, value)
             return true to null
         }
 
-        val propertyDefinition = clazz!!.findMemberPropertyWithoutAccessor(name, inThisClassOnly = true)
-            ?: throw RuntimeException("Property $name is not defined in class ${clazz!!.fullQualifiedName}")
-//        if (!propertyDefinition.isMutable && memberPropertyValues.containsKey(name)) {
-//            throw RuntimeException("val cannot be reassigned")
-//        }
+        val propertyDefinition = clazz!!.findMemberPropertyWithoutAccessor(declaredName, inThisClassOnly = true)
+            ?: throw RuntimeException("Property $declaredName is not defined in class ${clazz!!.fullQualifiedName}")
         if (!propertyDefinition.type.resolveTypeParameter().isAssignableFrom(value.type())) {
             throw RuntimeException("Type ${value.type().name} cannot be casted to ${propertyDefinition.type.descriptiveName}")
         }
 
-        memberPropertyValues[name]!!.assign(interpreter, value)
+        accessor.assign(interpreter, value)
         return true to null
     }
 
@@ -115,29 +195,23 @@ open class ClassInstance(
      * Return value must be either FunctionDeclarationNode (if custom getter is defined) or RuntimeValue
      */
     fun read(interpreter: Interpreter? = null, name: String): Any {
-        val name = clazz!!.findMemberPropertyDeclaredName(name, inThisClassOnly = true)
+        val declaredName = clazz!!.findMemberPropertyDeclaredName(name, inThisClassOnly = true)
+            ?: clazz!!.findInterfaceMemberPropertyDeclaredName(name)?.takeIf { memberPropertyValues.containsKey(it) }
             ?: return parentInstance?.read(interpreter = interpreter, name = name)
             ?: throw RuntimeException("Property $name is not defined in class ${clazz!!.fullQualifiedName}")
 
-        // TODO remove
-        val customAccessor = clazz!!.findMemberPropertyCustomAccessor(name, inThisClassOnly = true)
-        customAccessor?.getter?.let {
-//            return it
-            return memberPropertyValues[name]!!.read(interpreter)
-        }
-
-        val propertyDefinition = clazz!!.findMemberPropertyWithoutAccessor(name, inThisClassOnly = true)
-            ?: throw RuntimeException("Property $name is not defined in class ${clazz!!.fullQualifiedName}")
-
-        return memberPropertyValues[name]!!.read(interpreter)
+        val accessor = memberPropertyValues[declaredName]
+            ?: throw RuntimeException("Property $declaredName is not defined in class ${clazz!!.fullQualifiedName}")
+        return accessor.read(interpreter)
     }
 
     fun getPropertyHolder(name: String): RuntimeValueAccessor? {
-        val name = clazz!!.findMemberPropertyDeclaredName(name, inThisClassOnly = true)
+        val declaredName = clazz!!.findMemberPropertyDeclaredName(name, inThisClassOnly = true)
+            ?: clazz!!.findInterfaceMemberPropertyDeclaredName(name)?.takeIf { memberPropertyValues.containsKey(it) }
             ?: return parentInstance?.getPropertyHolder(name)
             ?: throw RuntimeException("Property $name is not declared in class ${clazz!!.fullQualifiedName}")
 
-        return memberPropertyValues[name]
+        return memberPropertyValues[declaredName]
     }
 
     fun findPropertyByDeclaredName(declaredName: String, interpreter: Interpreter? = null): RuntimeValue {

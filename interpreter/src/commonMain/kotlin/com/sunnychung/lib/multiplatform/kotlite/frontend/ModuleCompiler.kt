@@ -40,6 +40,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.ModuleProgramNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ObjectType
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyDeclarationNode
+import com.sunnychung.lib.multiplatform.kotlite.model.PropertyModifier
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyType
 import com.sunnychung.lib.multiplatform.kotlite.model.ReturnNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ScopeType
@@ -51,8 +52,10 @@ import com.sunnychung.lib.multiplatform.kotlite.model.StringNode
 import com.sunnychung.lib.multiplatform.kotlite.model.SymbolTable
 import com.sunnychung.lib.multiplatform.kotlite.model.ThrowNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TryNode
+import com.sunnychung.lib.multiplatform.kotlite.model.TypeAliasDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.UnaryOpNode
+import com.sunnychung.lib.multiplatform.kotlite.model.UserTypeAliasDefinition
 import com.sunnychung.lib.multiplatform.kotlite.model.VariableReferenceNode
 import com.sunnychung.lib.multiplatform.kotlite.model.VisibilityModifier
 import com.sunnychung.lib.multiplatform.kotlite.model.WhenNode
@@ -122,10 +125,43 @@ internal object ModuleCompiler {
         visibility = node.visibility,
         position = node.position,
     ) {
+        val companionName: String = node.declarations
+            .filterIsInstance<ClassDeclarationNode>()
+            .firstOrNull { it.isCompanionObject }
+            ?.name ?: "Companion"
+        val companionCanonicalFqn: String get() = "$canonicalFqn.$companionName"
         lateinit var classDefinition: ClassDefinition
         lateinit var nullableDefinition: ClassDefinition
         lateinit var companionDefinition: ClassDefinition
+        var nullableCompanionDefinition: ClassDefinition? = null
         var enumEntriesExtension: ExtensionProperty? = null
+        var analyzed: Boolean = false
+    }
+
+    private class TypeAliasEntry(
+        file: FileRecord,
+        declOrder: Int,
+        val node: TypeAliasDeclarationNode,
+        val canonicalFqn: String,
+    ) : TopLevelEntry(
+        moduleId = file.moduleId,
+        moduleOrder = file.moduleOrder,
+        file = file,
+        declOrder = declOrder,
+        packageName = file.packageName,
+        name = node.name,
+        visibility = node.visibility,
+        position = node.position,
+    ) {
+        val definition: UserTypeAliasDefinition = UserTypeAliasDefinition(
+            name = node.name,
+            fullQualifiedName = canonicalFqn,
+            typeParameters = node.typeParameters,
+            targetType = node.targetType,
+            visibility = node.visibility,
+            declaringModuleId = file.moduleId,
+            declaringFile = file.path,
+        )
         var analyzed: Boolean = false
     }
 
@@ -214,9 +250,52 @@ internal object ModuleCompiler {
         val accessibleClassesByCanonicalFqn = mutableMapOf<String, ClassEntry>()
         val accessibleClassesByPackageFqn = mutableMapOf<String, ClassEntry>()
 
+        // TypeAliases layered maps
+        val sameFileTypeAliases = mutableMapOf<String, TypeAliasEntry>()
+        val explicitTypeAliases = mutableMapOf<String, TypeAliasEntry>()
+        val samePkgTypeAliases = mutableMapOf<String, TypeAliasEntry>()
+        val starTypeAliases = mutableMapOf<String, MutableList<TypeAliasEntry>>()
+        val accessibleTypeAliasesByCanonicalFqn = mutableMapOf<String, TypeAliasEntry>()
+        val accessibleTypeAliasesByPackageFqn = mutableMapOf<String, TypeAliasEntry>()
+
         // Optional ambiguity tracking (used by entryExpression synthetic scope)
         val ambiguousClassNames = mutableMapOf<String, MutableList<String>>()
+        val ambiguousTypeAliasNames = mutableMapOf<String, MutableList<String>>()
         val ambiguousPropertyNames = mutableMapOf<String, MutableList<String>>()
+
+        private fun lookupTypeAliasEntry(name: String): TypeAliasEntry? {
+            if ('.' in name || '$' in name) {
+                accessibleTypeAliasesByCanonicalFqn[name]?.let { return it }
+                accessibleTypeAliasesByPackageFqn[name]?.let { return it }
+            }
+            sameFileTypeAliases[name]?.let { return it }
+            explicitTypeAliases[name]?.let { return it }
+            ambiguousTypeAliasNames[name]?.let { candidates ->
+                throw SemanticException(
+                    SourcePosition.NONE,
+                    "Ambiguous typealias `$name`: ${candidates.distinct().sorted().joinToString(", ")}",
+                )
+            }
+            samePkgTypeAliases[name]?.let { return it }
+            val stars = starTypeAliases[name]
+            if (!stars.isNullOrEmpty()) {
+                val distinct = stars.distinctBy { it.canonicalFqn }
+                if (distinct.size > 1) {
+                    throw SemanticException(
+                        SourcePosition.NONE,
+                        "Ambiguous typealias `$name` from star imports: ${distinct.map { it.fqName }.sorted().joinToString(", ")}",
+                    )
+                }
+                return distinct.single()
+            }
+            return accessibleTypeAliasesByCanonicalFqn[name]
+        }
+
+        override fun findUserTypeAlias(name: String, isThisScopeOnly: Boolean): Pair<UserTypeAliasDefinition, SymbolTable>? {
+            super.findUserTypeAlias(name, isThisScopeOnly = true)?.let { return it }
+            lookupTypeAliasEntry(name)?.let { return it.definition to this }
+            return if (isThisScopeOnly) null else parentScope?.findUserTypeAlias(name, isThisScopeOnly)
+        }
 
         private fun lookupClassEntry(name: String): ClassEntry? {
             // 1. Canonical mangled FQN or dotted package FQN
@@ -292,11 +371,26 @@ internal object ModuleCompiler {
             if (fullQualifiedName.endsWith("?")) {
                 val base = fullQualifiedName.removeSuffix("?")
                 lookupClassEntry(base)?.let { return it.nullableDefinition to this }
-            } else if (fullQualifiedName.endsWith(".Companion")) {
-                val base = fullQualifiedName.removeSuffix(".Companion")
-                lookupClassEntry(base)?.let { return it.companionDefinition to this }
+                val dotIdx = base.lastIndexOf('.')
+                if (dotIdx > 0) {
+                    val outer = base.substring(0, dotIdx)
+                    val suffix = base.substring(dotIdx + 1)
+                    lookupClassEntry(outer)?.let { ce ->
+                        if (suffix == ce.companionName && ce.nullableCompanionDefinition != null) {
+                            return ce.nullableCompanionDefinition!! to this
+                        }
+                    }
+                }
             } else {
                 lookupClassEntry(fullQualifiedName)?.let { return it.classDefinition to this }
+                val dotIdx = fullQualifiedName.lastIndexOf('.')
+                if (dotIdx > 0) {
+                    val outer = fullQualifiedName.substring(0, dotIdx)
+                    val suffix = fullQualifiedName.substring(dotIdx + 1)
+                    lookupClassEntry(outer)?.let { ce ->
+                        if (suffix == ce.companionName) return ce.companionDefinition to this
+                    }
+                }
             }
             return if (isThisScopeOnly) null else parentScope?.findClass(fullQualifiedName)
         }
@@ -438,10 +532,12 @@ internal object ModuleCompiler {
             isThisScopeOnly: Boolean,
         ): Pair<String, ExtensionProperty>? {
             super.findExtensionPropertyByDeclaration(resolvedReceiver, declaredName, isThisScopeOnly = true)?.let { return it }
-            if (resolvedReceiver.name.endsWith(".Companion")) {
-                val base = resolvedReceiver.name.removeSuffix(".Companion")
+            val dotIdx = resolvedReceiver.name.lastIndexOf('.')
+            if (dotIdx > 0) {
+                val base = resolvedReceiver.name.substring(0, dotIdx)
+                val suffix = resolvedReceiver.name.substring(dotIdx + 1)
                 val entry = lookupClassEntry(base)
-                val ext = entry?.enumEntriesExtension
+                val ext = if (entry != null && suffix == entry.companionName) entry.enumEntriesExtension else null
                 if (ext != null && ext.declaredName == declaredName) {
                     return ext.transformedName!! to ext
                 }
@@ -565,6 +661,7 @@ internal object ModuleCompiler {
 
         // 2. Inventory top-level declarations, reject invalid top-level visibility & impersonation
         val classEntries = mutableListOf<ClassEntry>()
+        val typeAliasEntries = mutableListOf<TypeAliasEntry>()
         val functionEntries = mutableListOf<FunctionEntry>()
         val propertyEntries = mutableListOf<PropertyEntry>()
         val allEntries = mutableListOf<TopLevelEntry>()
@@ -654,9 +751,31 @@ internal object ModuleCompiler {
                 return entry
             }
 
+            fun registerTypeAlias(node: TypeAliasDeclarationNode): TypeAliasEntry {
+                checkTopLevelVisibility(node.position, node.name, node.visibility)
+                checkBuiltinImpersonation(node.position, file.packageName, node.name)
+                val baseFqn = "$pkgPrefix${node.name}"
+                val canonicalFqn = when (node.visibility) {
+                    VisibilityModifier.PRIVATE -> "$baseFqn\$private${file.fileOrder}"
+                    VisibilityModifier.INTERNAL -> "$baseFqn\$internal\$${file.moduleId}"
+                    else -> if (claimedClassFqns.add(baseFqn)) baseFqn else "$baseFqn\$mod\$${file.moduleId}"
+                }
+                node.fullQualifiedName = canonicalFqn
+                val entry = TypeAliasEntry(
+                    file = file,
+                    declOrder = declIdx++,
+                    node = node,
+                    canonicalFqn = canonicalFqn,
+                )
+                typeAliasEntries += entry
+                allEntries += entry
+                return entry
+            }
+
             for (decl in file.fileNode.declarations) {
                 when (decl) {
                     is ClassDeclarationNode -> registerClass(decl, isObjectClass = false)
+                    is TypeAliasDeclarationNode -> registerTypeAlias(decl)
                     is DeclarationsNode -> {
                         val clazz = decl.nodes.filterIsInstance<ClassDeclarationNode>().singleOrNull()
                         val inst = decl.nodes.filterIsInstance<PropertyDeclarationNode>().singleOrNull()
@@ -667,6 +786,7 @@ internal object ModuleCompiler {
                             for (sub in decl.nodes) {
                                 when (sub) {
                                     is ClassDeclarationNode -> registerClass(sub, isObjectClass = false)
+                                    is TypeAliasDeclarationNode -> registerTypeAlias(sub)
                                     is PropertyDeclarationNode -> registerProperty(sub)
                                     is FunctionDeclarationNode -> registerFunction(sub)
                                     else -> throw SemanticException(sub.position, "Unsupported top-level declaration in module file")
@@ -681,8 +801,8 @@ internal object ModuleCompiler {
             }
         }
 
-        // Check class & property conflicts early (functions checked after header types resolve)
-        validateClassAndPropertyConflicts(classEntries, propertyEntries, transitiveVisibleModules)
+        // Check class, typealias & property conflicts early (functions checked after header types resolve)
+        validateClassAndPropertyConflicts(classEntries, typeAliasEntries, propertyEntries, transitiveVisibleModules)
 
         // Pre-create shell ClassDefinitions so cross-file & mutual type references resolve immediately
         for (ce in classEntries) {
@@ -693,6 +813,7 @@ internal object ModuleCompiler {
                     add(ClassModifier.abstract)
                 }
             }
+            val explicitComp = ce.node.declarations.filterIsInstance<ClassDeclarationNode>().firstOrNull { it.isCompanionObject }
             ce.classDefinition = ClassDefinition(
                 currentScope = analyzer.builtinSymbolTable,
                 name = ce.node.name,
@@ -702,13 +823,15 @@ internal object ModuleCompiler {
                 modifiers = baseModifiers,
                 typeParameters = ce.node.typeParameters,
                 orderedInitializersAndPropertyDeclarations = emptyList(),
-                declarations = ce.node.declarations,
+                declarations = ce.node.declarations.filter { !(it is ClassDeclarationNode && it.isCompanionObject) },
                 rawMemberProperties = emptyList(),
                 memberFunctions = ce.node.declarations.filterIsInstance<FunctionDeclarationNode>(),
                 primaryConstructor = ce.node.primaryConstructor,
                 visibility = ce.visibility,
                 declaringModuleId = ce.moduleId,
                 declaringFile = ce.file.path,
+                isSealed = ce.node.isSealed,
+                isObject = ce.isObjectClass,
             )
             ce.nullableDefinition = ClassDefinition(
                 currentScope = analyzer.builtinSymbolTable,
@@ -726,24 +849,30 @@ internal object ModuleCompiler {
                 visibility = ce.visibility,
                 declaringModuleId = ce.moduleId,
                 declaringFile = ce.file.path,
+                isSealed = ce.node.isSealed,
+                isObject = ce.isObjectClass,
             )
             ce.companionDefinition = ClassDefinition(
                 currentScope = analyzer.builtinSymbolTable,
-                name = "${ce.node.name}.Companion",
-                fullQualifiedName = "${ce.canonicalFqn}.Companion",
+                name = "${ce.node.name}.${ce.companionName}",
+                fullQualifiedName = ce.companionCanonicalFqn,
                 isInterface = false,
                 isInstanceCreationAllowed = false,
                 modifiers = emptySet(),
                 typeParameters = emptyList(),
                 orderedInitializersAndPropertyDeclarations = emptyList(),
-                declarations = emptyList(),
+                declarations = explicitComp?.declarations ?: emptyList(),
                 rawMemberProperties = emptyList(),
-                memberFunctions = emptyList(),
+                memberFunctions = explicitComp?.declarations?.filterIsInstance<FunctionDeclarationNode>() ?: emptyList(),
                 primaryConstructor = null,
-                visibility = ce.visibility,
+                visibility = explicitComp?.visibility ?: ce.visibility,
                 declaringModuleId = ce.moduleId,
                 declaringFile = ce.file.path,
-            )
+                isObject = true,
+                isCompanionObject = true,
+            ).also { it.enclosingClassFqn = ce.canonicalFqn }
+            ce.classDefinition.companionObject = ce.companionDefinition
+            ce.classDefinition.companionObjectName = ce.companionName
         }
 
         // Demand-driven inference stacks to detect recursive type inference cycles
@@ -818,7 +947,7 @@ internal object ModuleCompiler {
                 }
             } else if (entry.propertyType == null) {
                 val declType = entry.node.declaredType
-                if (declType != null && entry.node.delegate == null) {
+                if (declType != null && entry.node.delegate == null && PropertyModifier.const !in entry.node.declaredModifiers) {
                     inFileContext(entry.file) {
                         val dataType = entry.file.scope.assertToDataType(declType)
                         entry.propertyType = PropertyType(dataType, entry.node.isMutable)
@@ -877,12 +1006,24 @@ internal object ModuleCompiler {
                     }
                 }
             }
+            for (tae in typeAliasEntries) {
+                if (tae.isVisibleFrom(file, visibleMods)) {
+                    fileScope.accessibleTypeAliasesByCanonicalFqn[tae.canonicalFqn] = tae
+                    if (tae.visibility != VisibilityModifier.PRIVATE && tae.packageName.isNotEmpty()) {
+                        fileScope.accessibleTypeAliasesByPackageFqn[tae.fqName] = tae
+                    }
+                }
+            }
 
             // Layer 1: Same-file declarations
             for (entry in allEntries) {
                 if (entry.file !== file) continue
                 when (entry) {
                     is ClassEntry -> fileScope.sameFileClasses[entry.name] = entry
+                    is TypeAliasEntry -> {
+                        entry.definition.declaringScope = fileScope
+                        fileScope.sameFileTypeAliases[entry.name] = entry
+                    }
                     is PropertyEntry -> {
                         if (entry.isExtension) fileScope.sameFileExtProperties += entry
                         else fileScope.sameFileProperties[entry.name] = entry
@@ -900,6 +1041,7 @@ internal object ModuleCompiler {
                 if (!entry.isVisibleFrom(file, visibleMods)) continue
                 when (entry) {
                     is ClassEntry -> fileScope.samePkgClasses[entry.name] = entry
+                    is TypeAliasEntry -> fileScope.samePkgTypeAliases[entry.name] = entry
                     is PropertyEntry -> {
                         if (entry.isExtension) fileScope.samePkgExtProperties += entry
                         else fileScope.samePkgProperties[entry.name] = entry
@@ -922,6 +1064,7 @@ internal object ModuleCompiler {
                         if (!entry.isVisibleFrom(file, visibleMods)) continue
                         when (entry) {
                             is ClassEntry -> fileScope.starClasses.getOrPut(entry.name) { mutableListOf() } += entry
+                            is TypeAliasEntry -> fileScope.starTypeAliases.getOrPut(entry.name) { mutableListOf() } += entry
                             is PropertyEntry -> {
                                 if (entry.isExtension) fileScope.starExtProperties += entry
                                 else fileScope.starProperties.getOrPut(entry.name) { mutableListOf() } += entry
@@ -976,6 +1119,16 @@ internal object ModuleCompiler {
                                 }
                                 fileScope.explicitClasses[localName] = entry
                             }
+                            is TypeAliasEntry -> {
+                                val existing = fileScope.explicitTypeAliases[localName]
+                                if (existing != null && existing.canonicalFqn != entry.canonicalFqn) {
+                                    throw SemanticException(
+                                        imp.position,
+                                        "Conflicting import for '$localName': '${existing.fqName}' and '${entry.fqName}'",
+                                    )
+                                }
+                                fileScope.explicitTypeAliases[localName] = entry
+                            }
                             is PropertyEntry -> {
                                 if (entry.isExtension) {
                                     fileScope.explicitExtProperties += localName to entry
@@ -1019,12 +1172,24 @@ internal object ModuleCompiler {
                 type.arguments?.forEach { stampTypeNode(it, scope, localTypeParams) }
                 if (type.name == "*" || type.name in localTypeParams) return
                 val lookup = type.transformedRefName ?: type.name
+                val resolvedAlias = scope.findUserTypeAlias(lookup)?.first
+                if (resolvedAlias != null) {
+                    if (resolvedAlias.fullQualifiedName != type.name) {
+                        type.transformedRefName = resolvedAlias.fullQualifiedName
+                    }
+                    return
+                }
                 val resolved = scope.findClass(lookup)?.first
                 if (resolved != null && resolved.fullQualifiedName != type.name) {
                     type.transformedRefName = resolved.fullQualifiedName
                 }
             }
 
+            for (tae in typeAliasEntries) {
+                val tpNames = tae.node.typeParameters.map { it.name }.toSet()
+                tae.node.typeParameters.forEach { stampTypeNode(it.typeUpperBound, tae.file.scope, tpNames) }
+                stampTypeNode(tae.node.targetType, tae.file.scope, tpNames)
+            }
             for (ce in classEntries) {
                 val tpNames = ce.node.typeParameters.map { it.name }.toSet()
                 ce.node.typeParameters.forEach { stampTypeNode(it.typeUpperBound, ce.file.scope, tpNames) }
@@ -1038,19 +1203,32 @@ internal object ModuleCompiler {
                 ce.node.primaryConstructor?.parameters?.forEach { p ->
                     stampTypeNode(p.parameter.declaredType, ce.file.scope, tpNames)
                 }
-                for (member in ce.node.declarations) {
-                    when (member) {
-                        is PropertyDeclarationNode -> stampTypeNode(member.declaredType, ce.file.scope, tpNames)
-                        is FunctionDeclarationNode -> {
-                            val fnTp = tpNames + member.typeParameters.map { it.name }
-                            member.typeParameters.forEach { stampTypeNode(it.typeUpperBound, ce.file.scope, fnTp) }
-                            stampTypeNode(member.receiver, ce.file.scope, fnTp)
-                            member.valueParameters.forEach { stampTypeNode(it.declaredType, ce.file.scope, fnTp) }
-                            stampTypeNode(member.declaredReturnType, ce.file.scope, fnTp)
+                fun stampMemberDecls(decls: List<ASTNode>) {
+                    for (member in decls) {
+                        when (member) {
+                            is PropertyDeclarationNode -> stampTypeNode(member.declaredType, ce.file.scope, tpNames)
+                            is FunctionDeclarationNode -> {
+                                val fnTp = tpNames + member.typeParameters.map { it.name }
+                                member.typeParameters.forEach { stampTypeNode(it.typeUpperBound, ce.file.scope, fnTp) }
+                                stampTypeNode(member.receiver, ce.file.scope, fnTp)
+                                member.valueParameters.forEach { stampTypeNode(it.declaredType, ce.file.scope, fnTp) }
+                                stampTypeNode(member.declaredReturnType, ce.file.scope, fnTp)
+                            }
+                            is ClassDeclarationNode -> if (member.isCompanionObject) {
+                                member.superInvocations?.forEach { inv ->
+                                    when (inv) {
+                                        is FunctionCallNode -> stampTypeNode(inv.function as? TypeNode, ce.file.scope, tpNames)
+                                        is TypeNode -> stampTypeNode(inv, ce.file.scope, tpNames)
+                                        else -> {}
+                                    }
+                                }
+                                stampMemberDecls(member.declarations)
+                            }
+                            else -> {}
                         }
-                        else -> {}
                     }
                 }
+                stampMemberDecls(ce.node.declarations)
             }
             for (fe in functionEntries) {
                 val fnTp = fe.node.typeParameters.map { it.name }.toSet()
@@ -1106,8 +1284,46 @@ internal object ModuleCompiler {
                 }
             }
 
-            // Hook class finalization keyed by canonical FQN (never mutable data-class hashCode)
+            // Validate typealiases (cycles, arity, visibility, unknown types) before class analysis
+            for (tae in typeAliasEntries) {
+                analyzer.preRegisteredTypeAliases += tae.node
+                inFileContext(tae.file) {
+                    with(analyzer) {
+                        tae.node.visit()
+                    }
+                }
+                tae.analyzed = true
+            }
+
+            // Pre-index direct sealed subtypes across files so exhaustiveness checks see all subclasses regardless of analysis order
             val classEntryByFqn = classEntries.associateBy { it.canonicalFqn }
+            val classEntryByCompanionFqn = classEntries.associateBy { it.companionCanonicalFqn }
+            val sealedSubEntriesByParentFqn = mutableMapOf<String, MutableList<ClassEntry>>()
+            for (ce in classEntries) {
+                ce.node.superInvocations?.forEach { inv ->
+                    val typeNode = when (inv) {
+                        is FunctionCallNode -> inv.function as? TypeNode
+                        is TypeNode -> inv
+                        else -> null
+                    } ?: return@forEach
+                    val expanded = runCatching { ce.file.scope.expandUserTypeAlias(typeNode) }.getOrDefault(typeNode)
+                    val resolvedClass = ce.file.scope.findClass(expanded.transformedRefName ?: expanded.name)?.first ?: return@forEach
+                    val parentEntry = classEntryByFqn[resolvedClass.fullQualifiedName] ?: return@forEach
+                    if (parentEntry.node.isSealed) {
+                        sealedSubEntriesByParentFqn.getOrPut(parentEntry.canonicalFqn) { mutableListOf() } += ce
+                    }
+                }
+            }
+            for ((parentFqn, subEntries) in sealedSubEntriesByParentFqn) {
+                val parentDef = classEntryByFqn[parentFqn]?.classDefinition ?: continue
+                subEntries.forEach { subCe ->
+                    if (parentDef.directSealedSubtypes.none { it.fullQualifiedName == subCe.canonicalFqn }) {
+                        parentDef.directSealedSubtypes += subCe.classDefinition
+                    }
+                }
+            }
+
+            // Hook class finalization keyed by canonical FQN (never mutable data-class hashCode)
             analyzer.onClassFinalized = { declNode, finalizedDef ->
                 val ce = classEntryByFqn[declNode.fullQualifiedName]
                 if (ce != null) {
@@ -1115,16 +1331,48 @@ internal object ModuleCompiler {
                     ce.file.scope.findClass("${ce.canonicalFqn}?", isThisScopeOnly = true)?.first?.let {
                         ce.nullableDefinition = it
                     }
-                    ce.file.scope.findClass("${ce.canonicalFqn}.Companion", isThisScopeOnly = true)?.first?.let {
+                    ce.file.scope.findClass(ce.companionCanonicalFqn, isThisScopeOnly = true)?.first?.let {
                         ce.companionDefinition = it
                     }
                     if (ClassModifier.enum in declNode.modifiers) {
                         ce.file.scope.findExtensionPropertyByDeclaration(
-                            TypeNode(SourcePosition.NONE, "${ce.canonicalFqn}.Companion", null, false),
+                            TypeNode(SourcePosition.NONE, ce.companionCanonicalFqn, null, false),
                             "entries",
                             isThisScopeOnly = true,
                         )?.second?.let {
                             ce.enumEntriesExtension = it
+                        }
+                    }
+                    // Preserve pre-indexed sealed subtypes onto finalized sealed ClassDefinition
+                    if (finalizedDef.isSealed) {
+                        sealedSubEntriesByParentFqn[ce.canonicalFqn]?.forEach { subCe ->
+                            if (finalizedDef.directSealedSubtypes.none { it.fullQualifiedName == subCe.canonicalFqn }) {
+                                finalizedDef.directSealedSubtypes += subCe.classDefinition
+                            }
+                        }
+                    }
+                    // Replace shell reference in any sealed parents with this finalized ClassDefinition
+                    sealedSubEntriesByParentFqn.forEach { (parentFqn, subs) ->
+                        if (subs.any { it.canonicalFqn == ce.canonicalFqn }) {
+                            val parentDef = classEntryByFqn[parentFqn]?.classDefinition
+                            if (parentDef != null) {
+                                val idx = parentDef.directSealedSubtypes.indexOfFirst { it.fullQualifiedName == ce.canonicalFqn }
+                                if (idx >= 0) {
+                                    parentDef.directSealedSubtypes[idx] = finalizedDef
+                                } else {
+                                    parentDef.directSealedSubtypes += finalizedDef
+                                }
+                            }
+                        }
+                    }
+                } else if (declNode.isCompanionObject) {
+                    val ownerCe = classEntryByCompanionFqn[declNode.fullQualifiedName]
+                    if (ownerCe != null) {
+                        ownerCe.companionDefinition = finalizedDef
+                        ownerCe.classDefinition.companionObject = finalizedDef
+                        ownerCe.classDefinition.companionObjectName = ownerCe.companionName
+                        ownerCe.file.scope.findClass("${ownerCe.companionCanonicalFqn}?", isThisScopeOnly = true)?.first?.let {
+                            ownerCe.nullableCompanionDefinition = it
                         }
                     }
                 }
@@ -1216,6 +1464,22 @@ internal object ModuleCompiler {
                         }
                     }
                 }
+                for (tae in typeAliasEntries) {
+                    if (tae.isVisibleFrom(syntheticFile, appVisibleMods)) {
+                        entryScope.accessibleTypeAliasesByCanonicalFqn[tae.canonicalFqn] = tae
+                        if (tae.visibility != VisibilityModifier.PRIVATE && tae.packageName.isNotEmpty()) {
+                            entryScope.accessibleTypeAliasesByPackageFqn[tae.fqName] = tae
+                        }
+                        if (tae.moduleId == appModule.moduleId && tae.visibility == VisibilityModifier.PUBLIC) {
+                            val existing = entryScope.samePkgTypeAliases[tae.name]
+                            if (existing != null && existing.canonicalFqn != tae.canonicalFqn) {
+                                entryScope.ambiguousTypeAliasNames.getOrPut(tae.name) { mutableListOf(existing.fqName) }.add(tae.fqName)
+                            } else {
+                                entryScope.samePkgTypeAliases[tae.name] = tae
+                            }
+                        }
+                    }
+                }
                 for (fe in functionEntries) {
                     if (fe.moduleId == appModule.moduleId && fe.visibility == VisibilityModifier.PUBLIC) {
                         if (fe.isExtension) entryScope.samePkgExtFunctions += fe
@@ -1254,6 +1518,7 @@ internal object ModuleCompiler {
 
             // 8. Build ModuleProgramNode (declarations first, then ordered top-level initializers)
             val declarationNodes = buildList<ASTNode> {
+                typeAliasEntries.forEach { add(it.node) }
                 orderedClasses.forEach { add(it.node) }
                 functionEntries.forEach { add(it.node) }
                 propertyEntries.filter { it.isExtension }.forEach { add(it.node) }
@@ -1373,18 +1638,21 @@ internal object ModuleCompiler {
 
     private fun validateClassAndPropertyConflicts(
         classEntries: List<ClassEntry>,
+        typeAliasEntries: List<TypeAliasEntry>,
         propertyEntries: List<PropertyEntry>,
         transitiveVisibleModules: Map<String, Set<String>>,
     ) {
-        for ((_, group) in classEntries.groupBy { it.packageName to it.name }) {
+        val typeEntries: List<TopLevelEntry> = classEntries + typeAliasEntries
+        for ((_, group) in typeEntries.groupBy { it.packageName to it.name }) {
             for (i in group.indices) {
                 for (j in i + 1 until group.size) {
                     val a = group[i]
                     val b = group[j]
                     if (canCoexistInAnyModule(a, b, transitiveVisibleModules)) {
+                        val kind = if (b is TypeAliasEntry) "typealias" else "class"
                         throw SemanticException(
                             b.position,
-                            "Conflicting class declaration '${b.fqName}' (also declared in ${a.file.path}, module '${a.moduleId}')",
+                            "Conflicting $kind declaration '${b.fqName}' (also declared in ${a.file.path}, module '${a.moduleId}')",
                         )
                     }
                 }
@@ -1455,7 +1723,8 @@ internal object ModuleCompiler {
                     is TypeNode -> inv
                     else -> null
                 } ?: continue
-                val resolvedClass = ce.file.scope.findClass(typeNode.transformedRefName ?: typeNode.name)?.first ?: continue
+                val expanded = runCatching { ce.file.scope.expandUserTypeAlias(typeNode) }.getOrDefault(typeNode)
+                val resolvedClass = ce.file.scope.findClass(expanded.transformedRefName ?: expanded.name)?.first ?: continue
                 byFqn[resolvedClass.fullQualifiedName]?.let { deps += it }
             }
             return deps
@@ -1524,6 +1793,10 @@ internal object ModuleCompiler {
                     collectRefs(node.subject, propReads, callTargets)
                 }
                 is FunctionCallNode -> {
+                    node.operatorInvokeCall?.let {
+                        collectRefs(it, propReads, callTargets)
+                        return
+                    }
                     val ref = node.functionRefName
                     if (ref != null) {
                         when (node.callableType) {
@@ -1562,6 +1835,7 @@ internal object ModuleCompiler {
                 }
                 is UnaryOpNode -> {
                     node.call?.let { collectRefs(it, propReads, callTargets) }
+                    node.indexAssignCall?.let { collectRefs(it, propReads, callTargets) }
                     collectRefs(node.node, propReads, callTargets)
                 }
                 is AssignmentNode -> {
@@ -1628,7 +1902,10 @@ internal object ModuleCompiler {
                 is AsOpNode -> collectRefs(node.expression, propReads, callTargets)
                 is StringNode -> node.nodes.forEach { collectRefs(it, propReads, callTargets) }
                 is LambdaLiteralNode -> collectRefs(node.body, propReads, callTargets)
-                is CallableReferenceNode -> collectRefs(node.lambda, propReads, callTargets)
+                is CallableReferenceNode -> {
+                    collectRefs(node.boundReceiver, propReads, callTargets)
+                    collectRefs(node.lambda, propReads, callTargets)
+                }
                 is ClassInstanceInitializerNode -> collectRefs(node.block, propReads, callTargets)
                 else -> {}
             }
@@ -1833,8 +2110,7 @@ internal object ModuleCompiler {
                 position: SourcePosition,
             ): ClassDefinition? {
                 val matches = entriesByPkg[packageName].orEmpty()
-                    .filterIsInstance<ClassEntry>()
-                    .filter { it.name == name }
+                    .filter { (it is ClassEntry || it is TypeAliasEntry) && it.name == name }
                 val accessible = matches.firstOrNull { it.isVisibleFrom(file, visibleModules) }
                 if (accessible == null) {
                     val hidden = matches.firstOrNull()
@@ -1846,7 +2122,15 @@ internal object ModuleCompiler {
                     }
                     return null
                 }
-                return accessible.classDefinition
+                return when (accessible) {
+                    is ClassEntry -> accessible.classDefinition
+                    is TypeAliasEntry -> {
+                        if (accessible.definition.typeParameters.isEmpty()) {
+                            accessible.file.scope.expandUserTypeAliasForConstructor(accessible.definition)?.first
+                        } else null
+                    }
+                    else -> null
+                }
             }
 
             override fun resolveQualifiedCallables(
@@ -1883,6 +2167,9 @@ internal object ModuleCompiler {
                         }
                         is ClassEntry -> {
                             tempScope.putClassAlias(entry.name, entry.classDefinition)
+                        }
+                        is TypeAliasEntry -> {
+                            tempScope.putUserTypeAlias(entry.name, entry.definition)
                         }
                         is PropertyEntry -> if (!entry.isExtension) {
                             ensurePropertyReady(entry)

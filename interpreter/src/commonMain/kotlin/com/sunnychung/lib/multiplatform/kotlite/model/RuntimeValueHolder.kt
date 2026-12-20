@@ -12,7 +12,13 @@ interface RuntimeValueAccessor {
     fun read(interpreter: Interpreter? = null): RuntimeValue
 }
 
-class RuntimeValueHolder(override val type: DataType, val isMutable: Boolean, value: RuntimeValue? = null) : RuntimeValueAccessor {
+class RuntimeValueHolder(
+    override val type: DataType,
+    val isMutable: Boolean,
+    value: RuntimeValue? = null,
+    val isLateinit: Boolean = false,
+    val propertyName: String = "",
+) : RuntimeValueAccessor {
     internal var value: RuntimeValue? = null
 
     init {
@@ -31,7 +37,19 @@ class RuntimeValueHolder(override val type: DataType, val isMutable: Boolean, va
         this.value = value
     }
 
-    override fun read(interpreter: Interpreter?) = value!!
+    override fun read(interpreter: Interpreter?): RuntimeValue {
+        val current = value
+        if (current == null) {
+            if (isLateinit) {
+                throw IllegalStateException("lateinit property `$propertyName` has not been initialized")
+            }
+            if (propertyName.isNotEmpty()) {
+                throw IllegalStateException("`$propertyName` has no value yet: give it one before reading it")
+            }
+            throw IllegalStateException("Property has not been initialized")
+        }
+        return current
+    }
 
     override fun toString(): String = value.toString()
 }

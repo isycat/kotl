@@ -6,8 +6,8 @@ import kotlin.test.assertFailsWith
 
 class InterfaceCheckTest {
     @Test
-    fun notSupportAbstractProperty1() {
-        assertSemanticFail("""
+    fun supportAbstractProperty1() {
+        assertSemanticSuccess("""
             interface A {
                 val a: Int
             }
@@ -15,8 +15,8 @@ class InterfaceCheckTest {
     }
 
     @Test
-    fun notSupportAbstractProperty2() {
-        assertSemanticFail("""
+    fun supportAbstractProperty2() {
+        assertSemanticSuccess("""
             interface A {
                 var a: Int?
             }
@@ -42,25 +42,21 @@ class InterfaceCheckTest {
     }
 
     @Test
-    fun notSupportConcreteFunction1() {
-        assertFailsWith<ParseException> {
-            semanticAnalyzer("""
-                interface A {
-                    fun f() { }
-                }
-            """.trimIndent()).analyze()
-        }
+    fun supportConcreteFunction1() {
+        assertSemanticSuccess("""
+            interface A {
+                fun f() { }
+            }
+        """.trimIndent())
     }
 
     @Test
-    fun notSupportConcreteFunction2() {
-        assertFailsWith<ParseException> {
-            semanticAnalyzer("""
-                interface A {
-                    fun f(): Int = 1
-                }
-            """.trimIndent()).analyze()
-        }
+    fun supportConcreteFunction2() {
+        assertSemanticSuccess("""
+            interface A {
+                fun f(): Int = 1
+            }
+        """.trimIndent())
     }
 
     @Test

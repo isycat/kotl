@@ -1,3 +1,3 @@
 package com.sunnychung.lib.multiplatform.kotlite.model
 
-class FunctionCallArgumentInfo(val name: String?, val type: DataType)
+class FunctionCallArgumentInfo(val name: String?, val type: DataType, val isSpread: Boolean = false)

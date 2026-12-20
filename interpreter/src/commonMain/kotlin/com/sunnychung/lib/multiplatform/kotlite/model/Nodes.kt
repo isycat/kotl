@@ -90,8 +90,10 @@ data class BinaryOpNode(override val position: SourcePosition, val node1: ASTNod
 }
 
 data class UnaryOpNode(override val position: SourcePosition, var node: ASTNode?, val operator: String, @ModifyByAnalyzer var type: TypeNode? = null,) : ASTNode {
-    /** The operator function a `+`, `-` or `!` calls on a value of a class that declares one, as `a.unaryMinus()`. */
+    /** The operator function a `+`, `-`, `!`, `++` or `--` calls on a value of a class that declares one. */
     @ModifyByAnalyzer var call: FunctionCallNode? = null
+    /** The `set` operator call when `++` / `--` targets an `IndexOpNode`, enabling single evaluation of receiver and indices. */
+    @ModifyByAnalyzer var indexAssignCall: FunctionCallNode? = null
 
     override fun toMermaid(): String {
         val self = "${generateId()}[\"Unary Op ${operator}\"]"
@@ -179,6 +181,34 @@ open class TypeNode(override val position: SourcePosition, val name: String, val
     }
 }
 
+/** Compile-time folded value of a `const val` declaration. */
+sealed interface ConstFoldedValue {
+    data class ConstByte(val value: Byte) : ConstFoldedValue
+    data class ConstShort(val value: Short) : ConstFoldedValue
+    data class ConstInt(val value: Int) : ConstFoldedValue
+    data class ConstLong(val value: Long) : ConstFoldedValue
+    data class ConstFloat(val value: Float) : ConstFoldedValue
+    data class ConstDouble(val value: Double) : ConstFoldedValue
+    data class ConstUByte(val value: UByte) : ConstFoldedValue
+    data class ConstUShort(val value: UShort) : ConstFoldedValue
+    data class ConstUInt(val value: UInt) : ConstFoldedValue
+    data class ConstULong(val value: ULong) : ConstFoldedValue
+    data class ConstBoolean(val value: Boolean) : ConstFoldedValue
+    data class ConstChar(val value: Char) : ConstFoldedValue
+    data class ConstString(val value: String) : ConstFoldedValue
+}
+
+data class TypeAliasDeclarationNode(
+    override val position: SourcePosition,
+    val name: String,
+    val typeParameters: List<TypeParameterNode>,
+    val targetType: TypeNode,
+    val visibility: VisibilityModifier = VisibilityModifier.PUBLIC,
+    @ModifyByAnalyzer var fullQualifiedName: String = name,
+) : ASTNode {
+    override fun toMermaid(): String = "${generateId()}[\"TypeAlias `$name`\"]"
+}
+
 data class PropertyDeclarationNode(
     override val position: SourcePosition,
     val name: String,
@@ -199,6 +229,10 @@ data class PropertyDeclarationNode(
     @ModifyByAnalyzer var extension: ScriptExtensionProperty? = null,
     val visibility: VisibilityModifier = VisibilityModifier.PUBLIC,
 ) : ASTNode {
+    @ModifyByAnalyzer var hasBackingField: Boolean = false
+    @ModifyByAnalyzer var backingFieldTransformedName: String? = null
+    @ModifyByAnalyzer var foldedConstValue: ConstFoldedValue? = null
+    @ModifyByAnalyzer var isAbstractInterfaceProperty: Boolean = false
     val type: TypeNode
         get() = declaredType ?: inferredType ?: throw SemanticException(position, "Could not infer type for property `$name`")
     val modifiers: Set<PropertyModifier>
@@ -251,7 +285,11 @@ data class CallableReferenceNode(
     val receiver: TypeNode?,
     val name: String,
     @ModifyByAnalyzer var lambda: LambdaLiteralNode? = null,
+    val boundReceiver: ASTNode? = null,
+    @ModifyByAnalyzer var expectedFunctionType: FunctionTypeNode? = null,
 ) : ASTNode {
+    @ModifyByAnalyzer var boundReceiverCapturedRef: String? = null
+    @ModifyByAnalyzer var resolvedUnboundReceiver: TypeNode? = null
     override fun toMermaid(): String = "${generateId()}[\"Reference `${receiver?.name.orEmpty()}::$name`\"]"
 }
 
@@ -285,7 +323,14 @@ data class AssignmentNode(val subject: ASTNode, val operator: String, val value:
     }
 }
 
-open class VariableReferenceNode(override val position: SourcePosition, val variableName: String, @ModifyByAnalyzer var transformedRefName: String? = null, @ModifyByAnalyzer var ownerRef: PropertyOwnerInfo? = null, @ModifyByAnalyzer var type: TypeNode? = null) : ASTNode {
+open class VariableReferenceNode(
+    override val position: SourcePosition,
+    val variableName: String,
+    @ModifyByAnalyzer var transformedRefName: String? = null,
+    @ModifyByAnalyzer var ownerRef: PropertyOwnerInfo? = null,
+    @ModifyByAnalyzer var type: TypeNode? = null,
+    val superQualifier: TypeNode? = null,
+) : ASTNode {
     @ModifyByAnalyzer var isSmartCast: Boolean = false
     override fun toMermaid(): String = "${generateId()}[\"Variable Reference Node `$variableName`\"]"
 }
@@ -306,7 +351,7 @@ enum class ClassModifier {
 }
 
 enum class PropertyModifier {
-    open, override
+    open, override, const, lateinit, abstract
 }
 
 data class FunctionValueParameterNode(override val position: SourcePosition, val name: String, val declaredType: TypeNode?, val defaultValue: ASTNode?, val modifiers: Set<FunctionValueParameterModifier>, @ModifyByAnalyzer var transformedRefName: String? = null) : ASTNode {
@@ -424,7 +469,13 @@ open class FunctionDeclarationNode(
 
 }
 
-data class FunctionCallArgumentNode(override val position: SourcePosition, val index: Int, val name: String? = null, val value: ASTNode) : ASTNode {
+data class FunctionCallArgumentNode(
+    override val position: SourcePosition,
+    val index: Int,
+    val name: String? = null,
+    val value: ASTNode,
+    val isSpread: Boolean = false,
+) : ASTNode {
     override fun toMermaid(): String {
         val self = "${generateId()}[\"Function Argument Node #$index `$name`\"]"
         return "$self-->${value.toMermaid()}\n"
@@ -454,6 +505,10 @@ data class FunctionCallNode(
     @ModifyByAnalyzer var resolvedOwnerTypeName: String? = null
     /** Type parameter names for resolved generic call targets (used on demand by tooling). */
     @ModifyByAnalyzer var resolvedTypeParameterNames: List<String>? = null
+    /** Lowered `operator fun invoke(...)` call when calling a non-function object/value. */
+    @ModifyByAnalyzer var operatorInvokeCall: FunctionCallNode? = null
+    /** Expanded target class type arguments when constructing a generic class via a `typealias`. */
+    @ModifyByAnalyzer var resolvedClassTypeArguments: List<TypeNode>? = null
     val typeArguments: List<TypeNode>
         get() = declaredTypeArguments.emptyToNull() ?: inferredTypeArguments?.let { args ->
             val nonNullArgs = args.filterNotNull()
@@ -501,7 +556,7 @@ data class IfNode(override val position: SourcePosition, val condition: ASTNode,
     }
 }
 
-data class WhileNode(override val position: SourcePosition, val condition: ASTNode, val body: BlockNode?) : ASTNode {
+data class WhileNode(override val position: SourcePosition, val condition: ASTNode, val body: BlockNode?, val label: LabelNode? = null) : ASTNode {
     override fun toMermaid(): String {
         val self = "${generateId()}[\"While Node\"]"
         return "$self-- condition -->${condition.toMermaid()}\n" +
@@ -509,7 +564,7 @@ data class WhileNode(override val position: SourcePosition, val condition: ASTNo
     }
 }
 
-data class DoWhileNode(override val position: SourcePosition, val condition: ASTNode, val body: BlockNode?) : ASTNode {
+data class DoWhileNode(override val position: SourcePosition, val condition: ASTNode, val body: BlockNode?, val label: LabelNode? = null) : ASTNode {
     override fun toMermaid(): String {
         val self = "${generateId()}[\"Do-While Node\"]"
         return "$self-- condition -->${condition.toMermaid()}\n" +
@@ -567,6 +622,8 @@ data class ClassDeclarationNode(
     val visibility: VisibilityModifier = VisibilityModifier.PUBLIC,
     val isData: Boolean = false,
     val isSealed: Boolean = false,
+    val isObject: Boolean = false,
+    val isCompanionObject: Boolean = false,
 ) : ASTNode {
     @ModifyByAnalyzer val inferredModifiers: MutableSet<ClassModifier> = mutableSetOf()
     val modifiers: Set<ClassModifier>
@@ -595,6 +652,7 @@ data class NavigationNode(
     @ModifyByAnalyzer var transformedRefName: String? = null, // for extension property use
     @ModifyByAnalyzer var resolvedPackageTarget: ASTNode? = null, // for package-qualified module references
 ) : ASTNode {
+    @ModifyByAnalyzer var companionClassFqn: String? = null
     override fun toMermaid(): String {
         val self = "${generateId()}[\"Navigation Node\"]"
         return "$self-- subject -->${subject.toMermaid()}\n" +
@@ -602,7 +660,7 @@ data class NavigationNode(
     }
 
     enum class MemberType {
-        Direct, Extension, Enum
+        Direct, Extension, Enum, Companion
     }
 }
 
@@ -613,6 +671,8 @@ class PropertyAccessorsNode(
     val getter: FunctionDeclarationNode?,
     val setter: FunctionDeclarationNode?,
 ) : ASTNode {
+    @ModifyByAnalyzer var hasBackingField: Boolean = false
+    @ModifyByAnalyzer var resolvedType: TypeNode? = null
     override fun toMermaid(): String {
         val self = "${generateId()}[\"Navigation Node\"]"
         return "$self\n${getter?.let {"$self-- getter -->${it.toMermaid()}\n"} ?: ""}\n" +
@@ -650,9 +710,10 @@ data class LambdaLiteralNode(
     @ModifyByAnalyzer override var receiverType: TypeNode? = null,
 ) : ASTNode, CallableNode {
     @ModifyByAnalyzer var valueParameterIt: FunctionValueParameterNode? = null
+    @ModifyByAnalyzer var implicitLabel: String? = null
 
     override val labelName: String?
-        get() = label?.label
+        get() = label?.label ?: implicitLabel
 
     override val typeParameters: List<TypeParameterNode> = emptyList()
     override val valueParameters: List<FunctionValueParameterNode>
@@ -933,6 +994,7 @@ data class ForNode(
     val variables: List<ValueParameterDeclarationNode>,
     val subject: ASTNode,
     val body: BlockNode,
+    val label: LabelNode? = null,
 ) : ASTNode {
     override fun toMermaid(): String {
         val self = "${generateId()}[\"For\"]"

@@ -182,18 +182,20 @@ class ClassMemberResolver private constructor(symbolTable: SymbolTable, private 
     }
 
     fun findMemberPropertyCustomAccessorWithType(memberName: String): Pair<PropertyAccessorsNode, TypeNode>? {
-        val (accessor, index) = clazz.findMemberPropertyCustomAccessorWithIndex(memberName) ?: return null
-        // A property with no type written has its getter's.
-        val type = (accessor.type ?: accessor.getter!!.returnType).let { type ->
-            type.resolveGenericParameterTypeArguments(genericResolutions[index].second)
+        val (accessor, enclosingTypeName) = clazz.findMemberPropertyCustomAccessorWithEnclosingTypeName(memberName) ?: return null
+        val resolutions = genericResolutionsByTypeName[enclosingTypeName] ?: emptyMap()
+        // A property with no type written has its inferred/resolved type or its getter's.
+        val type = (accessor.type ?: accessor.resolvedType ?: accessor.getter!!.returnType).let { type ->
+            type.resolveGenericParameterTypeArguments(resolutions)
         }
         return accessor to type
     }
 
     fun findMemberPropertyWithoutAccessorWithType(memberName: String): Pair<PropertyType, TypeNode>? {
-        val (property, index) = clazz.findMemberPropertyWithoutAccessorWithIndex(memberName) ?: return null
+        val (property, enclosingTypeName) = clazz.findMemberPropertyWithoutAccessorWithEnclosingTypeName(memberName) ?: return null
+        val resolutions = genericResolutionsByTypeName[enclosingTypeName] ?: emptyMap()
         val type = property.type.let { type ->
-            type.toTypeNode().resolveGenericParameterTypeArguments(genericResolutions[index].second)
+            type.toTypeNode().resolveGenericParameterTypeArguments(resolutions)
         }
         return property to type
     }

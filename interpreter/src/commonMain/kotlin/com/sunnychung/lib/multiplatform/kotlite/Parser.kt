@@ -71,6 +71,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.Token
 import com.sunnychung.lib.multiplatform.kotlite.model.TokenType
 import com.sunnychung.lib.multiplatform.kotlite.model.described
 import com.sunnychung.lib.multiplatform.kotlite.model.TryNode
+import com.sunnychung.lib.multiplatform.kotlite.model.TypeAliasDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeParameterNode
 import com.sunnychung.lib.multiplatform.kotlite.model.UnaryOpNode
@@ -87,6 +88,7 @@ val VISIBILITY_MODIFIERS = setOf("public", "internal", "private", "protected")
 
 val ACCEPTED_MODIFIERS = setOf(
     "open", "override", "operator", "vararg", "enum", "abstract", "infix", "nullaware", "data", "sealed",
+    "const", "lateinit", "companion",
 ) + VISIBILITY_MODIFIERS
 
 /** Soft modifier keywords that may also appear as variable/parameter names when not preceding a declaration. */
@@ -100,7 +102,7 @@ private val HARD_KEYWORDS = setOf(
 )
 
 /** What a declaration a modifier is written before can start with. */
-private val DECLARATION_STARTS = setOf("class", "interface", "object", "fun", "val", "var") + ACCEPTED_MODIFIERS
+private val DECLARATION_STARTS = setOf("class", "interface", "object", "fun", "val", "var", "typealias") + ACCEPTED_MODIFIERS
 
 /**
  * Reference grammar: https://kotlinlang.org/spec/syntax-and-grammar.html#grammar-rule-expression
@@ -244,15 +246,17 @@ open class Parser(protected val lexer: Lexer) {
 
     fun isCurrentTokenLabel(): Boolean {
         val t = currentToken
+        if (t.type != TokenType.Identifier || (t.value as String) in HARD_KEYWORDS) return false
         return parseAndRollback {
             try {
                 val next1 = readToken()
                 val next2 = readToken()
 
-                t.type == TokenType.Identifier && next1.`is`(
-                    TokenType.Symbol,
-                    "@"
-                ) && areTokensConsecutive(t, next1) && !areTokensConsecutive(next1, next2)
+                next1.`is`(TokenType.Symbol, "@") &&
+                    areTokensConsecutive(t, next1) &&
+                    (!areTokensConsecutive(next1, next2) ||
+                        next2.`is`(TokenType.Symbol, "{") ||
+                        (next2.type == TokenType.Identifier && next2.value in setOf("for", "while", "do")))
             } catch (_: Throwable) {
                 false
             }
@@ -489,7 +493,7 @@ open class Parser(protected val lexer: Lexer) {
      */
     fun postfixUnaryExpression(label: LabelNode? = null): ASTNode {
         var result = primaryExpression(label) // TODO complete expression
-        while (currentTokenExcludingNL().type in setOf(TokenType.Operator, TokenType.Symbol)) {
+        while (currentTokenExcludingNL().type in setOf(TokenType.Operator, TokenType.Symbol) || isCurrentTokenLabel()) {
             val newResult = postfixUnarySuffix(result)
             if (newResult == result) break
             result = newResult
@@ -607,8 +611,20 @@ open class Parser(protected val lexer: Lexer) {
                 resetTokenToIndex(originalTokenIndex)
             }
         }
+        if (isDoubleColonAt(t)) {
+            return callableReference(receiver = null, boundReceiver = subject)
+        }
+        if (t.`is`(TokenType.Symbol, "?") && isDoubleColonAt(peekNextToken()) && subject is VariableReferenceNode) {
+            eat(TokenType.Symbol, "?")
+            return callableReference(receiver = TypeNode(subject.position, subject.variableName, null, isNullable = true))
+        }
         if (isCurrentTokenLabel()) {
-            return callSuffix(subject)
+            try {
+                return callSuffix(subject)
+            } catch (failure: ParseException) {
+                swallow(failure)
+                resetTokenToIndex(originalTokenIndex)
+            }
         }
         when (currentTokenExcludingNL().value) {
             ".", "?." -> return navigationSuffix(subject)
@@ -633,7 +649,7 @@ open class Parser(protected val lexer: Lexer) {
             label()
         } else null
         if (isCurrentToken(TokenType.Symbol, "{")) {
-            val lambda = lambdaLiteral()
+            val lambda = lambdaLiteral(label = label)
             arguments += FunctionCallArgumentNode(
                 position = lambda.position,
                 index = arguments.size,
@@ -695,8 +711,13 @@ open class Parser(protected val lexer: Lexer) {
             name
         } else null
         repeatedNL()
+        val isSpread = if (isCurrentToken(TokenType.Operator, "*")) {
+            eat(TokenType.Operator, "*")
+            repeatedNL()
+            true
+        } else false
         val value = expression()
-        return FunctionCallArgumentNode(position = t.position, index = index, name = name, value = value)
+        return FunctionCallArgumentNode(position = t.position, index = index, name = name, value = value, isSpread = isSpread)
     }
 
     /**
@@ -1294,10 +1315,18 @@ open class Parser(protected val lexer: Lexer) {
                 }
 
                 val t = eat(TokenType.Identifier)
-                // `Type::member`: the colons follow the type's name without a space.
-                // (`currentToken` is this function's copy of the token it started at.)
-                if (isDoubleColonAt(this.currentToken) && areTokensConsecutive(t, this.currentToken)) {
-                    return callableReference(TypeNode(t.position, t.value as String, null, false))
+                if (t.value == "super" && isCurrentToken(TokenType.Operator, "<")) {
+                    val superType = tryParse {
+                        eat(TokenType.Operator, "<")
+                        repeatedNL()
+                        val ty = type()
+                        repeatedNL()
+                        eat(TokenType.Operator, ">")
+                        ty
+                    }
+                    if (superType != null) {
+                        return VariableReferenceNode(t.position, "super", superQualifier = superType)
+                    }
                 }
                 return VariableReferenceNode(t.position, t.value as String)
             }
@@ -1572,13 +1601,36 @@ open class Parser(protected val lexer: Lexer) {
                     eat(TokenType.Symbol, "@")
                     eat(TokenType.Identifier).value as String
                 } else ""
-                val expr = if (!isSemi()) {
+                val expr = if (!isSemi() &&
+                    !isCurrentToken(TokenType.Symbol, "}") &&
+                    !isCurrentToken(TokenType.Identifier, "else") &&
+                    !isCurrentToken(TokenType.Operator, ")") &&
+                    currentToken.type != TokenType.EOF
+                ) {
                     expression()
                 } else null
                 return ReturnNode(position = t.position, value = expr, returnToLabel = label, returnToAddress = "")
             }
-            "break" -> return BreakNode(t.position, "", "")
-            "continue" -> return ContinueNode(t.position, "", "")
+            "break" -> {
+                val label = if (currentToken.`is`(TokenType.Symbol, "@")
+                    && peekNextToken().type == TokenType.Identifier
+                    && areTokensConsecutive(t, currentToken, peekNextToken())
+                ) {
+                    eat(TokenType.Symbol, "@")
+                    eat(TokenType.Identifier).value as String
+                } else ""
+                return BreakNode(t.position, label, "")
+            }
+            "continue" -> {
+                val label = if (currentToken.`is`(TokenType.Symbol, "@")
+                    && peekNextToken().type == TokenType.Identifier
+                    && areTokensConsecutive(t, currentToken, peekNextToken())
+                ) {
+                    eat(TokenType.Symbol, "@")
+                    eat(TokenType.Identifier).value as String
+                } else ""
+                return ContinueNode(t.position, label, "")
+            }
         }
         TODO(t.value.toString())
     }
@@ -1905,13 +1957,18 @@ open class Parser(protected val lexer: Lexer) {
     private fun isDoubleColonAt(token: Token): Boolean =
         token.value == ":" && lexer.code.getOrNull(token.position.index + 1) == ':'
 
-    /** `::name`, the receiver's type already read when there is one: a reference to a function or a property. */
-    private fun callableReference(receiver: TypeNode?): CallableReferenceNode {
+    /** `::name`, with optional receiver type or bound expression already read. */
+    private fun callableReference(receiver: TypeNode?, boundReceiver: ASTNode? = null): CallableReferenceNode {
         // Inside parentheses the lexer reads a colon as an operator, elsewhere as a symbol.
         val colons = eat(currentToken.type, ":")
         eat(currentToken.type, ":")
         val name = eat(TokenType.Identifier)
-        return CallableReferenceNode(receiver?.position ?: colons.position, receiver, name.value as String)
+        return CallableReferenceNode(
+            position = boundReceiver?.position ?: receiver?.position ?: colons.position,
+            receiver = receiver,
+            name = name.value as String,
+            boundReceiver = boundReceiver,
+        )
     }
 
     /** `(a, b: T, _)`: the names a destructuring declares in order, each with its type if one is written. */
@@ -2012,9 +2069,85 @@ open class Parser(protected val lexer: Lexer) {
         when (it) {
             "open" -> PropertyModifier.open
             "override" -> PropertyModifier.override
+            "const" -> PropertyModifier.const
+            "lateinit" -> PropertyModifier.lateinit
+            "abstract" -> PropertyModifier.abstract
             else -> throw ParseException(position = position, message = "Modifier `$it` cannot be applied to properties")
         }
     }.toSet()
+
+    private fun isPropertyGetterAhead(isProcessBody: Boolean, allowLeadingSemi: Boolean): Boolean {
+        val saved = tokenIndex
+        return try {
+            repeatedNL()
+            if (allowLeadingSemi && currentToken.type == TokenType.Semicolon) {
+                eat(TokenType.Semicolon)
+                repeatedNL()
+            }
+            if (!currentToken.`is`(TokenType.Identifier, "get")) return false
+            eat(TokenType.Identifier, "get")
+            repeatedNL()
+            if (!currentToken.`is`(TokenType.Operator, "(")) return false
+            eat(TokenType.Operator, "(")
+            repeatedNL()
+            if (!currentToken.`is`(TokenType.Operator, ")")) return false
+            eat(TokenType.Operator, ")")
+            if (!isProcessBody) return true
+            repeatedNL()
+            if (currentToken.`is`(TokenType.Symbol, ":")) {
+                eat(TokenType.Symbol, ":")
+                repeatedNL()
+                type()
+                repeatedNL()
+            }
+            currentToken.`is`(TokenType.Symbol, "{") || currentToken.`is`(TokenType.Symbol, "=")
+        } catch (_: Throwable) {
+            false
+        } finally {
+            resetTokenToIndex(saved)
+        }
+    }
+
+    private fun isPropertySetterAhead(isProcessBody: Boolean, allowLeadingSemi: Boolean): Boolean {
+        val saved = tokenIndex
+        return try {
+            repeatedNL()
+            if (allowLeadingSemi && currentToken.type == TokenType.Semicolon) {
+                eat(TokenType.Semicolon)
+                repeatedNL()
+            }
+            if (!currentToken.`is`(TokenType.Identifier, "set")) return false
+            eat(TokenType.Identifier, "set")
+            repeatedNL()
+            if (!currentToken.`is`(TokenType.Operator, "(")) return false
+            eat(TokenType.Operator, "(")
+            repeatedNL()
+            if (currentToken.type != TokenType.Identifier || currentToken.value in HARD_KEYWORDS) return false
+            eat(TokenType.Identifier)
+            repeatedNL()
+            if (currentToken.`is`(TokenType.Symbol, ":")) {
+                eat(TokenType.Symbol, ":")
+                repeatedNL()
+                type()
+                repeatedNL()
+            }
+            if (!currentToken.`is`(TokenType.Operator, ")")) return false
+            eat(TokenType.Operator, ")")
+            if (!isProcessBody) return true
+            repeatedNL()
+            if (currentToken.`is`(TokenType.Symbol, ":")) {
+                eat(TokenType.Symbol, ":")
+                repeatedNL()
+                type()
+                repeatedNL()
+            }
+            currentToken.`is`(TokenType.Symbol, "{") || currentToken.`is`(TokenType.Symbol, "=")
+        } catch (_: Throwable) {
+            false
+        } finally {
+            resetTokenToIndex(saved)
+        }
+    }
 
     /**
      * propertyDeclaration:
@@ -2071,49 +2204,48 @@ open class Parser(protected val lexer: Lexer) {
         }
 //        repeatedNL() // this would cause the NL before the next statement not recognized
 
-        fun nextNonNLSemiToken(): Token {
-            val originalTokenIndex = tokenIndex
-            var token = currentTokenExcludingNL(isResetIndex = false)
-            if (token.type == TokenType.Semicolon) {
-                token = readToken()
-            }
-            resetTokenToIndex(originalTokenIndex)
-            return token
-        }
-
-        val nextToken = currentTokenExcludingNL()
-        val accessors = when (nextToken.value.takeIf { initialValue == null && delegate == null && nextToken.type == TokenType.Identifier }) {
-            "get" -> {
-                repeatedNL()
-                // As in Kotlin, a getter written as an expression gives the property its type.
-                val getter = getter(type, isProcessBody)
-                if (type == null && getter.body?.format != FunctionBodyFormat.Expression) {
-                    throw ParseException(position = nextToken.position, message = "Write the type of `$name`: its getter is not an expression")
-                }
-                val next = nextNonNLSemiToken()
-                val setter = if (next.type == TokenType.Identifier && next.value == "set") {
+        val accessors = if (delegate == null) {
+            when {
+                isPropertyGetterAhead(isProcessBody = isProcessBody, allowLeadingSemi = true) -> {
                     repeatedNL()
                     if (isSemi()) semi()
-                    setter(type ?: throw ParseException(position = next.position, message = "Write the type of `$name`, which has a setter"), isProcessBody)
-                } else null
-                PropertyAccessorsNode(nextToken.position, type, getter, setter)
-            }
-            "set" -> {
-                repeatedNL()
-                if (type == null) { // TODO make type infer possible
-                    throw RuntimeException("Type is needed if there is custom accessor")
+                    repeatedNL()
+                    val startPos = currentToken.position
+                    val getter = getter(type, isProcessBody)
+                    if (type == null && initialValue == null && getter.declaredReturnType == null && getter.body?.format != FunctionBodyFormat.Expression) {
+                        throw ParseException(position = startPos, message = "Write the type of `$name`: its getter is not an expression")
+                    }
+                    val setter = if (isPropertySetterAhead(isProcessBody = isProcessBody, allowLeadingSemi = true)) {
+                        repeatedNL()
+                        if (isSemi()) semi()
+                        repeatedNL()
+                        if (type == null && initialValue == null && getter.declaredReturnType == null) {
+                            throw ParseException(position = currentToken.position, message = "Write the type of `$name`, which has a setter")
+                        }
+                        setter(type ?: getter.declaredReturnType, isProcessBody)
+                    } else null
+                    PropertyAccessorsNode(startPos, type ?: getter.declaredReturnType, getter, setter)
                 }
-                val setter = setter(type, isProcessBody)
-                val next = nextNonNLSemiToken()
-                val getter = if (next.type == TokenType.Identifier && next.value == "get") {
+                isPropertySetterAhead(isProcessBody = isProcessBody, allowLeadingSemi = true) -> {
                     repeatedNL()
                     if (isSemi()) semi()
-                    getter(type, isProcessBody)
-                } else null
-                PropertyAccessorsNode(nextToken.position, type, getter, setter)
+                    repeatedNL()
+                    val startPos = currentToken.position
+                    if (type == null && initialValue == null) {
+                        throw ParseException(position = startPos, message = "Type is needed if there is custom accessor")
+                    }
+                    val setter = setter(type, isProcessBody)
+                    val getter = if (isPropertyGetterAhead(isProcessBody = isProcessBody, allowLeadingSemi = true)) {
+                        repeatedNL()
+                        if (isSemi()) semi()
+                        repeatedNL()
+                        getter(type, isProcessBody)
+                    } else null
+                    PropertyAccessorsNode(startPos, type, getter, setter)
+                }
+                else -> null
             }
-            else -> null
-        }
+        } else null
         return PropertyDeclarationNode(position = t.position, name = name, declaredModifiers = modifiers, typeParameters = typeParameters, receiver = receiver, declaredType = type, isMutable = isMutable, initialValue = initialValue, accessors = accessors, delegate = delegate, visibility = visibility)
     }
 
@@ -2129,8 +2261,13 @@ open class Parser(protected val lexer: Lexer) {
         repeatedNL()
         eat(TokenType.Operator, ")")
         repeatedNL()
+        val explicitType = if (isCurrentToken(TokenType.Symbol, ":")) {
+            eat(TokenType.Symbol, ":")
+            repeatedNL()
+            type().also { repeatedNL() }
+        } else null
         val body = if (isProcessBody) functionBody() else dummyBlockNode()
-        return FunctionDeclarationNode(position = t.position, name = "get", declaredReturnType = type, valueParameters = emptyList(), body = body)
+        return FunctionDeclarationNode(position = t.position, name = "get", declaredReturnType = explicitType ?: type, valueParameters = emptyList(), body = body)
     }
 
     /**
@@ -2144,17 +2281,21 @@ open class Parser(protected val lexer: Lexer) {
      *     simpleIdentifier {NL} [':' {NL} type]
      *
      */
-    fun setter(type: TypeNode, isProcessBody: Boolean = true): FunctionDeclarationNode {
+    fun setter(type: TypeNode?, isProcessBody: Boolean = true): FunctionDeclarationNode {
         val t = eat(TokenType.Identifier, "set")
         repeatedNL()
         eat(TokenType.Operator, "(")
         repeatedNL()
         val parameterName = userDefinedIdentifier()
         repeatedNL()
+        val explicitParamType = if (isCurrentToken(TokenType.Symbol, ":")) {
+            eat(TokenType.Symbol, ":")
+            repeatedNL()
+            type().also { repeatedNL() }
+        } else null
         eat(TokenType.Operator, ")")
         repeatedNL()
-        val returnType = if (false /* Kotlin only permits Unit as return type. No point to support this syntax */
-                && isCurrentToken(TokenType.Symbol, ":")) {
+        val returnType = if (isCurrentToken(TokenType.Symbol, ":")) {
             eat(TokenType.Symbol, ":")
             repeatedNL()
             type().also { repeatedNL() }
@@ -2167,7 +2308,7 @@ open class Parser(protected val lexer: Lexer) {
             name = "set",
             declaredReturnType = returnType,
             valueParameters = listOf(
-                FunctionValueParameterNode(t.position, parameterName, type, null, emptySet())
+                FunctionValueParameterNode(t.position, parameterName, explicitParamType ?: type, null, emptySet())
             ),
             body = body
         )
@@ -2376,7 +2517,7 @@ open class Parser(protected val lexer: Lexer) {
      *     [{NL} functionBody]
      *
      */
-    fun functionDeclaration(modifiers: Set<String>, isProcessBody: Boolean = true): FunctionDeclarationNode {
+    fun functionDeclaration(modifiers: Set<String>, isProcessBody: Boolean = true, isInterface: Boolean = false): FunctionDeclarationNode {
         val (visibility, nonVisModifiers) = extractVisibility(modifiers, currentToken.position)
         val modifiers = nonVisModifiers.toFunctionModifiers(currentToken.position)
         val t = eat(TokenType.Identifier, "fun")
@@ -2396,7 +2537,15 @@ open class Parser(protected val lexer: Lexer) {
         } else {
             null
         }
-        val body = if (!isProcessBody || FunctionModifier.abstract in modifiers) {
+        val body = if (!isProcessBody) {
+            null
+        } else if (isInterface) {
+            if (currentToken.`is`(TokenType.Symbol, "{") || currentToken.`is`(TokenType.Symbol, "=")) {
+                functionBody()
+            } else {
+                null
+            }
+        } else if (FunctionModifier.abstract in modifiers) {
             null
         } else {
             functionBody()
@@ -2691,9 +2840,17 @@ open class Parser(protected val lexer: Lexer) {
                 }
             }
         }
+        val declarations = if (isCurrentTokenExcludingNL(TokenType.Symbol, ";")) {
+            repeatedNL()
+            eat(TokenType.Symbol, ";")
+            repeatedNL()
+            classMemberDeclarations(isInterface = false)
+        } else {
+            emptyList()
+        }
         repeatedNL()
         eat(TokenType.Symbol, "}")
-        return Pair(enumEntries, emptyList())
+        return Pair(enumEntries, declarations)
     }
 
     /**
@@ -2861,9 +3018,49 @@ open class Parser(protected val lexer: Lexer) {
 
     /**
      * `object Name [: supertypes] [classBody]`: a class of that name and its one instance, a `val` of the same name.
+     * `companion object [Name] [: supertypes] [classBody]`: companion object inside a class or interface.
      */
-    fun objectDeclaration(modifiers: Set<String>): DeclarationsNode {
+    fun objectDeclaration(modifiers: Set<String>): ASTNode {
         val t = eat(TokenType.Identifier, "object")
+        val (visibility, nonVisModifiers) = extractVisibility(modifiers, t.position)
+        if ("companion" in nonVisModifiers) {
+            val extraMods = nonVisModifiers - "companion"
+            if (extraMods.isNotEmpty()) {
+                throw ParseException(position = t.position, message = "Modifier `${extraMods.first()}` cannot be applied to companion object")
+            }
+            val name = if (currentToken.type == TokenType.Identifier && currentToken.value !in HARD_KEYWORDS) {
+                userDefinedIdentifier()
+            } else {
+                "Companion"
+            }
+            val superInvocations = if (isCurrentTokenExcludingNL(TokenType.Symbol, ":")) {
+                repeatedNL()
+                eat(TokenType.Symbol, ":")
+                repeatedNL()
+                delegationSpecifiers()
+            } else null
+            val declarations = if (isCurrentTokenExcludingNL(TokenType.Symbol, "{")) {
+                repeatedNL()
+                classBody(isInterface = false)
+            } else emptyList()
+            val desugaredDeclarations = declarations.flatMap {
+                if (it is PropertyDeclarationNode && it.delegate != null) delegatedMember(it) else listOf(it)
+            }
+            return ClassDeclarationNode(
+                position = t.position,
+                name = name,
+                isInterface = false,
+                declaredModifiers = emptySet(),
+                typeParameters = emptyList(),
+                primaryConstructor = null,
+                superInvocations = superInvocations,
+                declarations = desugaredDeclarations,
+                enumEntries = emptyList(),
+                visibility = visibility,
+                isObject = true,
+                isCompanionObject = true,
+            )
+        }
         repeatedNL()
         val name = userDefinedIdentifier()
         val superInvocations = if (isCurrentTokenExcludingNL(TokenType.Symbol, ":")) {
@@ -2876,7 +3073,9 @@ open class Parser(protected val lexer: Lexer) {
             repeatedNL()
             classBody(isInterface = false)
         } else emptyList()
-        val (visibility, nonVisModifiers) = extractVisibility(modifiers, t.position)
+        val desugaredDeclarations = declarations.flatMap {
+            if (it is PropertyDeclarationNode && it.delegate != null) delegatedMember(it) else listOf(it)
+        }
         val clazz = ClassDeclarationNode(
             position = t.position,
             name = name,
@@ -2885,12 +3084,13 @@ open class Parser(protected val lexer: Lexer) {
             typeParameters = emptyList(),
             primaryConstructor = null,
             superInvocations = superInvocations,
-            declarations = declarations + if ("data" in nonVisModifiers) {
+            declarations = desugaredDeclarations + if ("data" in nonVisModifiers) {
                 val syntheticLexer = Lexer(lexer.filename, "{\noverride fun toString(): String = \"$name\"\n}").also { l -> frontendBudget?.let { l.attachFrontendBudget(it) } }
                 Parser(syntheticLexer).classBody(isInterface = false)
             } else emptyList(),
             enumEntries = emptyList(),
             visibility = visibility,
+            isObject = true,
         )
         val instance = PropertyDeclarationNode(
             position = t.position,
@@ -2909,6 +3109,36 @@ open class Parser(protected val lexer: Lexer) {
             visibility = visibility,
         )
         return DeclarationsNode(t.position, listOf(clazz, instance))
+    }
+
+    /**
+     * typeAlias:
+     *     [modifiers] 'typealias' {NL} simpleIdentifier [{NL} typeParameters] {NL} '=' {NL} type
+     */
+    fun typeAliasDeclaration(modifiers: Set<String>): TypeAliasDeclarationNode {
+        val (visibility, nonVisModifiers) = extractVisibility(modifiers, currentToken.position)
+        if (nonVisModifiers.isNotEmpty()) {
+            throw ParseException(position = currentToken.position, message = "Modifier `${nonVisModifiers.first()}` cannot be applied to typealias")
+        }
+        val t = eat(TokenType.Identifier, "typealias")
+        repeatedNL()
+        val name = userDefinedIdentifier()
+        repeatedNL()
+        val typeParameters = if (currentToken.`is`(TokenType.Operator, "<")) {
+            typeParameters().also { repeatedNL() }
+        } else {
+            emptyList()
+        }
+        eat(TokenType.Symbol, "=")
+        repeatedNL()
+        val targetType = type()
+        return TypeAliasDeclarationNode(
+            position = t.position,
+            name = name,
+            typeParameters = typeParameters,
+            targetType = targetType,
+            visibility = visibility,
+        )
     }
 
     /**
@@ -2933,9 +3163,10 @@ open class Parser(protected val lexer: Lexer) {
                 } else {
                     propertyDeclaration(modifiers ?: emptySet())
                 }
-                "fun" -> return functionDeclaration(modifiers ?: emptySet(), isProcessBody = !isInterface)
+                "fun" -> return functionDeclaration(modifiers ?: emptySet(), isProcessBody = true, isInterface = isInterface)
                 "class", "interface" -> return classDeclaration(modifiers ?: emptySet())
                 "object" -> return objectDeclaration(modifiers ?: emptySet())
+                "typealias" -> return typeAliasDeclaration(modifiers ?: emptySet())
                 in ACCEPTED_MODIFIERS -> {
                     if (modifiers == null) {
                         modifiers = modifiers()
@@ -2985,7 +3216,7 @@ open class Parser(protected val lexer: Lexer) {
      *     {NL}
      *     (controlStructureBody | ';')
      */
-    fun whileStatement(): WhileNode {
+    fun whileStatement(label: LabelNode? = null): WhileNode {
         val t = eat(TokenType.Identifier, "while")
         repeatedNL()
         eat(TokenType.Operator, "(")
@@ -3000,7 +3231,7 @@ open class Parser(protected val lexer: Lexer) {
         } else {
             controlStructureBody(ScopeType.While)
         }
-        return WhileNode(position = t.position, condition = condition, body = loopBody)
+        return WhileNode(position = t.position, condition = condition, body = loopBody, label = label)
     }
 
     /**
@@ -3015,7 +3246,7 @@ open class Parser(protected val lexer: Lexer) {
      *     expression
      *     ')'
      */
-    fun doWhileStatement(): DoWhileNode {
+    fun doWhileStatement(label: LabelNode? = null): DoWhileNode {
         val t = eat(TokenType.Identifier, "do")
         repeatedNL()
         val body = controlStructureBody(ScopeType.DoWhile)
@@ -3025,7 +3256,7 @@ open class Parser(protected val lexer: Lexer) {
         eat(TokenType.Operator, "(")
         val condition = expression()
         eat(TokenType.Operator, ")")
-        return DoWhileNode(position = t.position, condition = condition, body = body)
+        return DoWhileNode(position = t.position, condition = condition, body = body, label = label)
     }
 
     /**
@@ -3041,7 +3272,7 @@ open class Parser(protected val lexer: Lexer) {
      *     {NL}
      *     [controlStructureBody]
      */
-    fun forStatement(): ForNode {
+    fun forStatement(label: LabelNode? = null): ForNode {
         val t = eat(TokenType.Identifier, "for")
         repeatedNL()
         eat(TokenType.Operator, "(")
@@ -3059,6 +3290,7 @@ open class Parser(protected val lexer: Lexer) {
             variables = listOf(ValueParameterDeclarationNode(varToken.position, varName, varType)),
             subject = expr,
             body = names?.let { loopBody.copy(statements = destructured(varToken.position, varName, it) + loopBody.statements) } ?: loopBody,
+            label = label,
         )
     }
 
@@ -3068,15 +3300,15 @@ open class Parser(protected val lexer: Lexer) {
      *     | whileStatement
      *     | doWhileStatement
      */
-    fun loopStatement(): ASTNode {
+    fun loopStatement(label: LabelNode? = null): ASTNode {
         if (currentToken.type != TokenType.Identifier) throw UnexpectedTokenException(currentToken)
         val budget = frontendBudget
         budget?.enterNesting(currentToken.position)
         return try {
             when (currentToken.value) {
-                "for" -> forStatement()
-                "while" -> whileStatement()
-                "do" -> doWhileStatement()
+                "for" -> forStatement(label)
+                "while" -> whileStatement(label)
+                "do" -> doWhileStatement(label)
                 else -> TODO()
             }
         } finally {
@@ -3110,9 +3342,10 @@ open class Parser(protected val lexer: Lexer) {
             when (declKw) {
                 "class" -> seenMods.all { it in setOf("open", "enum", "abstract", "data", "sealed") || it in VISIBILITY_MODIFIERS }
                 "interface" -> seenMods.all { it in setOf("open", "abstract", "sealed") || it in VISIBILITY_MODIFIERS }
-                "object" -> seenMods.all { it == "data" || it in VISIBILITY_MODIFIERS }
+                "object" -> seenMods.all { it in setOf("data", "companion") || it in VISIBILITY_MODIFIERS }
                 "fun" -> seenMods.all { it in setOf("open", "override", "operator", "abstract", "infix", "nullaware") || it in VISIBILITY_MODIFIERS }
-                "val", "var" -> seenMods.all { it in setOf("open", "override") || it in VISIBILITY_MODIFIERS }
+                "val", "var" -> seenMods.all { it in setOf("open", "override", "const", "lateinit", "abstract") || it in VISIBILITY_MODIFIERS }
+                "typealias" -> seenMods.all { it in VISIBILITY_MODIFIERS }
                 else -> false
             }
         } catch (_: Throwable) {
@@ -3128,13 +3361,22 @@ open class Parser(protected val lexer: Lexer) {
      */
     fun statement(): ASTNode { // TODO complete
         frontendBudget?.chargeAstNode(currentToken.position)
+        if (isCurrentTokenLabel()) {
+            val saved = tokenIndex
+            val lbl = label()
+            repeatedNL()
+            if (currentToken.type == TokenType.Identifier && currentToken.value in setOf("for", "while", "do")) {
+                return loopStatement(lbl)
+            }
+            resetTokenToIndex(saved)
+        }
         if (currentToken.type == TokenType.Identifier) {
             when (currentToken.value) {
                 "interface" -> return declaration(isInterface = true)
                 in SOFT_MODIFIERS -> if (isSoftModifierDeclarationStart()) {
                     return declaration(isInterface = false)
                 }
-                "val", "var", "fun", "class", "object" -> return declaration(isInterface = false)
+                "val", "var", "fun", "class", "object", "typealias" -> return declaration(isInterface = false)
                 "for", "while", "do" -> return loopStatement()
             }
         }
@@ -3291,7 +3533,7 @@ open class Parser(protected val lexer: Lexer) {
                 throw ParseException(position = currentToken.position, message = "Top-level statements are not allowed in Kotlin module files; expected a declaration")
             }
             val tokenVal = currentToken.value as String
-            if (tokenVal !in setOf("class", "interface", "object", "fun", "val", "var") && tokenVal !in ACCEPTED_MODIFIERS) {
+            if (tokenVal !in setOf("class", "interface", "object", "fun", "val", "var", "typealias") && tokenVal !in ACCEPTED_MODIFIERS) {
                 throw ParseException(position = currentToken.position, message = "Top-level statements are not allowed in Kotlin module files; unexpected `$tokenVal`")
             }
             declarations += declaration(isInterface = (tokenVal == "interface"))

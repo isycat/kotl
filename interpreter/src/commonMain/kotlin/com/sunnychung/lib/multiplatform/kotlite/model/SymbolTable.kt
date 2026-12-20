@@ -11,6 +11,39 @@ import com.sunnychung.lib.multiplatform.kotlite.lexer.Lexer
 import com.sunnychung.lib.multiplatform.kotlite.log
 import com.sunnychung.lib.multiplatform.kotlite.util.ClassMemberResolver
 
+data class UserTypeAliasDefinition(
+    val name: String,
+    val fullQualifiedName: String,
+    val typeParameters: List<TypeParameterNode>,
+    val targetType: TypeNode,
+    var declaringScope: SymbolTable? = null,
+    val visibility: VisibilityModifier = VisibilityModifier.PUBLIC,
+    val declaringModuleId: String? = null,
+    val declaringFile: String? = null,
+    val position: SourcePosition = SourcePosition.NONE,
+)
+
+/** Extracts the element type of an array type when used with the spread operator (`*arr`), or null if not a non-null array. */
+internal fun spreadElementType(arrayType: DataType, symbolTable: SymbolTable): DataType? {
+    if (arrayType.isNullable) return null
+    return when (arrayType.name) {
+        "Array" -> (arrayType as? ObjectType)?.arguments?.firstOrNull()
+        "IntArray" -> symbolTable.IntType
+        "ByteArray" -> symbolTable.ByteType
+        "ShortArray" -> symbolTable.ShortType
+        "LongArray" -> symbolTable.LongType
+        "FloatArray" -> symbolTable.FloatType
+        "DoubleArray" -> symbolTable.DoubleType
+        "BooleanArray" -> symbolTable.BooleanType
+        "CharArray" -> symbolTable.CharType
+        "UByteArray" -> symbolTable.UByteType
+        "UShortArray" -> symbolTable.UShortType
+        "UIntArray" -> symbolTable.UIntType
+        "ULongArray" -> symbolTable.ULongType
+        else -> null
+    }
+}
+
 open class SymbolTable(
     val scopeLevel: Int,
     val scopeName: String,
@@ -41,6 +74,7 @@ open class SymbolTable(
     private val classDeclarations = mutableMapOf<String, ClassDefinition>()
     private val typeAlias = mutableMapOf<String, DataType>()
     private val typeAliasResolution = mutableMapOf<String, DataType>()
+    internal val userTypeAliases = mutableMapOf<String, UserTypeAliasDefinition>()
 
     /**
      * Declares here everything [other] declares, sharing the declared things themselves: how a library's built-ins,
@@ -60,6 +94,7 @@ open class SymbolTable(
         classDeclarations.putAll(other.classDeclarations)
         typeAlias.putAll(other.typeAlias)
         typeAliasResolution.putAll(other.typeAliasResolution)
+        userTypeAliases.putAll(other.userTypeAliases)
     }
 
     internal lateinit var rootScope: SymbolTable
@@ -200,6 +235,115 @@ open class SymbolTable(
         return typeAlias[name]?.let { it to this } ?: parentScope?.findTypeAlias(name)
     }
 
+    open fun findUserTypeAlias(name: String, isThisScopeOnly: Boolean = false): Pair<UserTypeAliasDefinition, SymbolTable>? {
+        return userTypeAliases[name]?.let { it to this }
+            ?: Unit.takeIf { !isThisScopeOnly }?.let { parentScope?.findUserTypeAlias(name, isThisScopeOnly) }
+    }
+
+    fun declareUserTypeAlias(position: SourcePosition, alias: UserTypeAliasDefinition) {
+        if (userTypeAliases.containsKey(alias.name) || classDeclarations.containsKey(alias.name)) {
+            throw DuplicateIdentifierException(position, alias.name, IdentifierClassifier.TypeAlias)
+        }
+        userTypeAliases[alias.name] = alias
+        if (alias.fullQualifiedName != alias.name) {
+            userTypeAliases[alias.fullQualifiedName] = alias
+        }
+    }
+
+    internal fun putUserTypeAlias(localName: String, alias: UserTypeAliasDefinition) {
+        userTypeAliases[localName] = alias
+    }
+
+    /**
+     * Expands user-defined `typealias` references in [type], performing arity validation,
+     * generic parameter substitution, nullability merging, and cycle detection.
+     */
+    fun expandUserTypeAlias(
+        type: TypeNode,
+        seen: MutableSet<String> = mutableSetOf(),
+        protectedTypeParams: Set<String> = emptySet(),
+    ): TypeNode {
+        if (type is FunctionTypeNode) {
+            val newRecv = type.receiverType?.let { expandUserTypeAlias(it, seen, protectedTypeParams) }
+            val newParams = type.parameterTypes?.map { expandUserTypeAlias(it, seen, protectedTypeParams) }
+            val newRet = type.returnType?.let { expandUserTypeAlias(it, seen, protectedTypeParams) }
+            if (newRecv === type.receiverType && newParams == type.parameterTypes && newRet === type.returnType) {
+                return type
+            }
+            return FunctionTypeNode(
+                position = type.position,
+                receiverType = newRecv,
+                parameterTypes = newParams,
+                returnType = newRet,
+                isNullable = type.isNullable,
+                extensionFunctionRefName = type.extensionFunctionRefName,
+            )
+        }
+        if (type.name == "*" || type.name == "<Repeated>" || type.name == TypeNode.IGNORE.name || type.name in protectedTypeParams) {
+            return type
+        }
+        // Generic type parameters in scope shadow outer user typealiases.
+        if (findTypeAlias(type.name) != null || findTypeAlias("${type.name}?") != null) {
+            return type
+        }
+        val lookupName = type.transformedRefName ?: type.name
+        val found = findUserTypeAlias(lookupName)
+            ?: if (type.transformedRefName != null) findUserTypeAlias(type.name) else null
+        if (found == null) {
+            val args = type.arguments ?: return type
+            val newArgs = args.map { expandUserTypeAlias(it, seen, protectedTypeParams) }
+            return if (newArgs == args) type else TypeNode(type.position, type.name, newArgs, type.isNullable, type.transformedRefName)
+        }
+        val alias = found.first
+        if (!seen.add(alias.fullQualifiedName)) {
+            throw SemanticException(type.position, "Cyclic typealias detected involving `${alias.name}`")
+        }
+        return try {
+            val expectedCount = alias.typeParameters.size
+            val actualCount = type.arguments?.size ?: 0
+            if (actualCount != expectedCount) {
+                throw SemanticException(
+                    type.position,
+                    "Typealias `${alias.name}` expects $expectedCount type argument(s), but $actualCount provided"
+                )
+            }
+            val expandedArgs = type.arguments?.map { expandUserTypeAlias(it, seen, protectedTypeParams) }.orEmpty()
+            val substituted = if (alias.typeParameters.isNotEmpty()) {
+                val argMap = alias.typeParameters.mapIndexed { i, tp -> tp.name to expandedArgs[i] }.toMap()
+                alias.targetType.resolveGenericParameterTypeArguments(argMap)
+            } else {
+                alias.targetType
+            }
+            val merged = if (type.isNullable && !substituted.isNullable) {
+                substituted.copy(isNullable = true)
+            } else {
+                substituted
+            }
+            (alias.declaringScope ?: this).expandUserTypeAlias(merged, seen, protectedTypeParams)
+        } finally {
+            seen.remove(alias.fullQualifiedName)
+        }
+    }
+
+    /**
+     * Expands [alias]'s target type while preserving [alias]'s own type parameters as placeholders,
+     * returning the resolved target class and target TypeNode if constructible.
+     */
+    fun expandUserTypeAliasForConstructor(alias: UserTypeAliasDefinition): Pair<ClassDefinition, TypeNode>? {
+        val ownTpNames = alias.typeParameters.map { it.name }.toSet()
+        val scope = alias.declaringScope ?: this
+        val expanded = scope.expandUserTypeAlias(
+            type = alias.targetType,
+            seen = mutableSetOf(alias.fullQualifiedName),
+            protectedTypeParams = ownTpNames,
+        )
+        if (expanded is FunctionTypeNode || expanded.isNullable) return null
+        val targetClass = scope.findClass(expanded.transformedRefName ?: expanded.name)?.first
+            ?: findClass(expanded.transformedRefName ?: expanded.name)?.first
+            ?: return null
+        return targetClass to expanded
+    }
+
     fun declareTypeAlias(position: SourcePosition, name: String, typeUpperBound: TypeNode?, referenceSymbolTable: SymbolTable = this) {
         if (typeAlias.containsKey(name) || typeAlias.containsKey("$name?")) {
             throw DuplicateIdentifierException(position, name, IdentifierClassifier.TypeAlias)
@@ -284,6 +428,7 @@ open class SymbolTable(
         if (type.name == "*") return true
         val lookupName = type.transformedRefName ?: type.name
         if (findTypeAlias(lookupName) != null || findTypeAlias("$lookupName?") != null) return false
+        if (findUserTypeAlias(lookupName) != null) return false
         val (clazz, scope) = findClass(lookupName) ?: return false
         if (scope.scopeLevel != 0) return false
         into += clazz
@@ -323,6 +468,10 @@ open class SymbolTable(
                 ?: TypeParameterType(type.name, type.isNullable, alias.first)).also {
                 visitCache.postVisit(type, it)
             }
+        }
+        val expandedType = expandUserTypeAlias(type)
+        if (expandedType !== type) {
+            return resolveTypeNode(expandedType, visitCache)
         }
         if (type is FunctionTypeNode) {
             return FunctionType(
@@ -576,6 +725,7 @@ open class SymbolTable(
         while (scope != null) {
             scope.classDeclarations.keys.mapTo(this) { it.substringAfterLast('.') }
             scope.typeAlias.keys.filterTo(this) { !it.endsWith("?") }
+            scope.userTypeAliases.keys.mapTo(this) { it.substringAfterLast('.') }
             scope = scope.parentScope
         }
     }
@@ -587,6 +737,10 @@ open class SymbolTable(
             member.memberFunctionsMap.values.mapTo(this) { it.name }
             addAll(member.getAllMemberProperties().keys)
             member = member.superClass
+        }
+        clazz?.getAllSuperInterfaces()?.forEach { iface ->
+            iface.memberFunctionsMap.values.mapTo(this) { it.name }
+            addAll(iface.getAllMemberProperties().keys)
         }
         var scope: SymbolTable? = this@SymbolTable
         while (scope != null) {
@@ -795,9 +949,25 @@ open class SymbolTable(
         return name
     }
 
+    fun findRuntimeZeroArgFunction(receiverType: DataType, declaredName: String): FunctionDeclarationNode? {
+        val typeName = receiverType.name
+        findClass(typeName)?.first?.findMemberFunctionsByDeclaredName(declaredName)?.values
+            ?.firstOrNull { it.valueParameters.isEmpty() }
+            ?.let { return it }
+        var cur: SymbolTable? = this
+        while (cur != null) {
+            cur.extensionFunctionDeclarations.values.firstOrNull { (_, fn) ->
+                fn.name == declaredName && fn.valueParameters.isEmpty() && fn.receiver?.name == typeName
+            }?.second?.let { return it }
+            cur = cur.parentScope
+        }
+        return null
+    }
+
     // this is expensive
     fun findFunctionOrExtensionFunctionIncludingSuperclassesByDeclaredName(receiver: TypeNode, declaredName: String): Collection<FunctionDeclarationNode> {
-        val clazz = findClass(receiver.name)!!.first
+        val expandedReceiver = expandUserTypeAlias(receiver)
+        val clazz = findClass(expandedReceiver.transformedRefName ?: expandedReceiver.name)!!.first
         clazz.findMemberFunctionsByDeclaredName(declaredName).values
             .also {
                 if (it.isNotEmpty()) {
@@ -805,15 +975,13 @@ open class SymbolTable(
                 }
             }
 
-        var type: DataType = assertToDataType(receiver)
-//        while (type != null) {
-        (listOf(type) + ((type as? ObjectType)?.superTypes ?: emptyList())).forEach { type ->
-            findExtensionFunctionsByDeclaredName(type.toTypeNode(), declaredName).also {
+        var type: DataType = assertToDataType(expandedReceiver)
+        (listOf(type) + ((type as? ObjectType)?.superTypes ?: emptyList())).forEach { t ->
+            findExtensionFunctionsByDeclaredName(t.toTypeNode(), declaredName).also {
                 if (it.isNotEmpty()) {
                     return it
                 }
             }
-//            type = (type as? ObjectType)?.superType
         }
 
         throw RuntimeException("Function $declaredName for receiver ${receiver.descriptiveName()} not found")

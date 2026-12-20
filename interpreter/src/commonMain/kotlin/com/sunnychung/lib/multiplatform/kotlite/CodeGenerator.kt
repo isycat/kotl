@@ -55,6 +55,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.StringLiteralNode
 import com.sunnychung.lib.multiplatform.kotlite.model.StringNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ThrowNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TryNode
+import com.sunnychung.lib.multiplatform.kotlite.model.TypeAliasDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeParameterNode
 import com.sunnychung.lib.multiplatform.kotlite.model.UnaryOpNode
@@ -111,6 +112,7 @@ open class CodeGenerator(protected val node: ASTNode, val isPrintDebugInfo: Bool
             is KPropertyNode -> "::$name"
             is DestructuringDeclarationNode -> (listOf(holder) + parts).joinToString("\n") { it.generate() }
             is DeclarationsNode -> nodes.joinToString("\n") { it.generate() }
+            is TypeAliasDeclarationNode -> "typealias $name = ${targetType.generate()}"
             is CallableReferenceNode -> "${receiver?.name.orEmpty()}::$name"
             is PropertyDeclarationNode -> this.generate()
             is ReturnNode -> this.generate()

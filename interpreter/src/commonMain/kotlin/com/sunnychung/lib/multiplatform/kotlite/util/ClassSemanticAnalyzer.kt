@@ -7,16 +7,32 @@ import com.sunnychung.lib.multiplatform.kotlite.model.FunctionDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionModifier
 import com.sunnychung.lib.multiplatform.kotlite.model.SemanticAnalyzerSymbolTable
 import com.sunnychung.lib.multiplatform.kotlite.model.SourcePosition
-import com.sunnychung.lib.multiplatform.kotlite.model.toSignature
 
 class ClassSemanticAnalyzer(val symbolTable: SemanticAnalyzerSymbolTable, val position: SourcePosition, val classDefinition: ClassDefinition) {
 
-    private val topmostFunctionsBySignature: MutableMap<String, FunctionDeclarationNode> = mutableMapOf()
     private var hasAbstractMembers = false
-    private val visitedTypes = mutableSetOf<String>()
-    private val implementedFunctions = mutableSetOf<FunctionDeclarationNode>()
+    private val abstractMemberNames = mutableListOf<String>()
 
     private val classMemberResolver = ClassMemberResolver.create(symbolTable, classDefinition, null)!!
+
+    private fun isSubtypeOf(sub: ClassDefinition, sup: ClassDefinition): Boolean {
+        if (sub.fullQualifiedName == sup.fullQualifiedName) return true
+        if (sup.fullQualifiedName == "Any") return true
+        return sub.isSubclassOf(sup)
+    }
+
+    private fun collectAllTypes(): List<ClassDefinition> {
+        val result = mutableListOf<ClassDefinition>()
+        val visited = mutableSetOf<String>()
+        fun visitType(clazz: ClassDefinition) {
+            if (!visited.add(clazz.fullQualifiedName)) return
+            result += clazz
+            clazz.superClass?.let { visitType(it) }
+            clazz.superInterfaces.forEach { visitType(it) }
+        }
+        visitType(classDefinition)
+        return result
+    }
 
     /**
      * This function assumes all member FunctionDeclarationNode#visit() and
@@ -24,71 +40,146 @@ class ClassSemanticAnalyzer(val symbolTable: SemanticAnalyzerSymbolTable, val po
      */
     @Throws(SemanticException::class)
     fun check() {
-        visit(classDefinition)
+        val allTypes = collectAllTypes()
+        checkMethods(allTypes)
+        checkProperties(allTypes)
 
-        if (hasAbstractMembers && ClassModifier.abstract !in classDefinition.modifiers) {
-            throw SemanticException(position, "Class ${classDefinition.fullQualifiedName} must be marked as abstract, because it contains an abstract member")
+        if (hasAbstractMembers && !classDefinition.isInterface && ClassModifier.abstract !in classDefinition.modifiers) {
+            val detail = abstractMemberNames.firstOrNull()?.let { " (missing implementation for `$it`)" } ?: ""
+            throw SemanticException(position, "Class ${classDefinition.fullQualifiedName} must be marked as abstract, because it contains an abstract member$detail")
         }
     }
 
-    private fun visit(clazz: ClassDefinition) {
-        if (clazz.fullQualifiedName in visitedTypes) return
-        visitedTypes += clazz.fullQualifiedName
+    private data class MethodEntry(
+        val owner: ClassDefinition,
+        val func: FunctionDeclarationNode,
+        val isAbstract: Boolean,
+    )
 
-        clazz.getMemberFunctionsDeclaredInThisClass().forEach {
-            val func = it.value
-
-            if (func !in implementedFunctions) {
-                // func is a topmost member that is not overridden
-
-                if (FunctionModifier.abstract in func.modifiers || func.body == null) {
-                    hasAbstractMembers = true
-                }
-            }
-
-            if (FunctionModifier.override in func.modifiers) {
-                val resolvedFunc = classMemberResolver.resolveTypes(func, clazz.fullQualifiedName)
-                val superClassIdenticalFunctions = (listOfNotNull(clazz.superClass) + clazz.superInterfaces).flatMap { superType ->
-                    classMemberResolver.findMemberFunctionsAndExactTypesByDeclaredName(func.name, superType).values
-                }
-                    .distinctBy { it.function }
-                    .filter { FunctionModifier.open in it.function.modifiers }
-                    .filter {
-                        it.resolvedValueParameterTypes.size == resolvedFunc.function.valueParameters.size
-                            && it.resolvedValueParameterTypes.withIndex().all {
-                                it.value.type == resolvedFunc.function.valueParameters[it.index].type
-                            }
+    private fun checkMethods(allTypes: List<ClassDefinition>) {
+        val entriesBySig = linkedMapOf<String, MutableList<MethodEntry>>()
+        for (owner in allTypes) {
+            for (func in owner.getMemberFunctionsDeclaredInThisClass().values) {
+                val resolvedFunc = classMemberResolver.resolveTypes(func, owner.fullQualifiedName)
+                val paramSig = resolvedFunc.resolvedValueParameterTypes.joinToString(",") { p ->
+                    val pType = p.declaredType ?: p.type
+                    val expanded = try {
+                        symbolTable.expandUserTypeAlias(pType)
+                    } catch (_: Throwable) {
+                        pType
                     }
-                if (superClassIdenticalFunctions.isNotEmpty()) {
-                    implementedFunctions += func
-                    implementedFunctions += superClassIdenticalFunctions.map { it.function }
-//                } else {
-//                    throw SemanticException(func.position, "Function `${func.name}` overrides nothing.")
+                    expanded.descriptiveName()
                 }
+                val sigKey = "${func.name}($paramSig)"
+                val isAbstract = FunctionModifier.abstract in func.modifiers || func.body == null
+                entriesBySig.getOrPut(sigKey) { mutableListOf() } += MethodEntry(owner, func, isAbstract)
+            }
+        }
+
+        for ((_, entries) in entriesBySig) {
+            val ownEntry = entries.firstOrNull { it.owner.fullQualifiedName == classDefinition.fullQualifiedName }
+            if (ownEntry != null) {
+                if (ownEntry.isAbstract) {
+                    hasAbstractMembers = true
+                    abstractMemberNames += ownEntry.func.name
+                }
+                continue
             }
 
+            val maximal = entries.filter { e ->
+                entries.none { other ->
+                    other.owner.fullQualifiedName != e.owner.fullQualifiedName && isSubtypeOf(other.owner, e.owner)
+                }
+            }
+            val concreteMax = maximal.filter { !it.isAbstract }
+            val abstractMax = maximal.filter { it.isAbstract }
 
-//            val signature = func.toSignature(symbolTable)
-//            if (!topmostFunctionsBySignature.containsKey(signature)) {
-//                // func is a topmost member that is not overridden
-//                topmostFunctionsBySignature[signature] = func
-//
-//                if (FunctionModifier.abstract in func.modifiers || func.body == null) {
-//                    hasAbstractMembers = true
-//                }
-//            } else {
-//                if (!topmostFunctionsBySignature[signature]!!.modifiers.contains(FunctionModifier.override)) {
-//                    throw SemanticException(position, "Abstract function `${func.name}` is repeatedly defined. It can be resolved by overriding the function.")
-//                }
-//            }
+            when {
+                concreteMax.size > 1 -> {
+                    val sources = concreteMax.map { it.owner.fullQualifiedName }.distinct().joinToString(" and ")
+                    throw SemanticException(
+                        position,
+                        "Class `${classDefinition.fullQualifiedName}` inherits conflicting defaults for `${entries.first().func.name}` from $sources; override explicitly",
+                    )
+                }
+                concreteMax.size == 1 -> {
+                    val concrete = concreteMax.single()
+                    if (concrete.owner.isInterface && abstractMax.isNotEmpty()) {
+                        val sources = (listOf(concrete.owner.fullQualifiedName) + abstractMax.map { it.owner.fullQualifiedName }).distinct().joinToString(" and ")
+                        throw SemanticException(
+                            position,
+                            "Class `${classDefinition.fullQualifiedName}` inherits conflicting defaults for `${entries.first().func.name}` from $sources; override explicitly",
+                        )
+                    }
+                }
+                else -> {
+                    if (abstractMax.isNotEmpty()) {
+                        hasAbstractMembers = true
+                        abstractMemberNames += entries.first().func.name
+                    }
+                }
+            }
+        }
+    }
+
+    private data class PropertyEntry(
+        val owner: ClassDefinition,
+        val name: String,
+        val isAbstract: Boolean,
+    )
+
+    private fun checkProperties(allTypes: List<ClassDefinition>) {
+        val entriesByName = linkedMapOf<String, MutableList<PropertyEntry>>()
+        for (owner in allTypes) {
+            for (propName in owner.getDeclaredMemberPropertyTypes().keys) {
+                val isAbstract = owner.isAbstractProperty(propName)
+                entriesByName.getOrPut(propName) { mutableListOf() } += PropertyEntry(owner, propName, isAbstract)
+            }
         }
 
-        clazz.superClass?.let {
-            visit(it)
-        }
+        for ((propName, entries) in entriesByName) {
+            val ownEntry = entries.firstOrNull { it.owner.fullQualifiedName == classDefinition.fullQualifiedName }
+            if (ownEntry != null) {
+                if (ownEntry.isAbstract) {
+                    hasAbstractMembers = true
+                    abstractMemberNames += propName
+                }
+                continue
+            }
 
-        clazz.superInterfaces.forEach {
-            visit(it)
+            val maximal = entries.filter { e ->
+                entries.none { other ->
+                    other.owner.fullQualifiedName != e.owner.fullQualifiedName && isSubtypeOf(other.owner, e.owner)
+                }
+            }
+            val concreteMax = maximal.filter { !it.isAbstract }
+            val abstractMax = maximal.filter { it.isAbstract }
+
+            when {
+                concreteMax.size > 1 -> {
+                    val sources = concreteMax.map { it.owner.fullQualifiedName }.distinct().joinToString(" and ")
+                    throw SemanticException(
+                        position,
+                        "Class `${classDefinition.fullQualifiedName}` inherits conflicting defaults for `$propName` from $sources; override explicitly",
+                    )
+                }
+                concreteMax.size == 1 -> {
+                    val concrete = concreteMax.single()
+                    if (concrete.owner.isInterface && abstractMax.isNotEmpty()) {
+                        val sources = (listOf(concrete.owner.fullQualifiedName) + abstractMax.map { it.owner.fullQualifiedName }).distinct().joinToString(" and ")
+                        throw SemanticException(
+                            position,
+                            "Class `${classDefinition.fullQualifiedName}` inherits conflicting defaults for `$propName` from $sources; override explicitly",
+                        )
+                    }
+                }
+                else -> {
+                    if (abstractMax.isNotEmpty()) {
+                        hasAbstractMembers = true
+                        abstractMemberNames += propName
+                    }
+                }
+            }
         }
     }
 }

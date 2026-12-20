@@ -14,6 +14,8 @@ data class FindCallableResult(
     val definition: Any,
     var isSpecialFunction: Boolean = false,
     val scope: SymbolTable,
+    val aliasedTargetType: TypeNode? = null,
+    val aliasedTypeAlias: UserTypeAliasDefinition? = null,
 ) {
     fun toDisplayableSignature() = buildString {
         if (receiverType != null) {

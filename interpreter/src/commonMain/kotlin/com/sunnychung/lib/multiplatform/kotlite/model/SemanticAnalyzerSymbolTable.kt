@@ -1,6 +1,7 @@
 package com.sunnychung.lib.multiplatform.kotlite.model
 
 import com.sunnychung.lib.multiplatform.kotlite.error.IdentifierClassifier
+import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeArguments
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeToUpperBound
 import com.sunnychung.lib.multiplatform.kotlite.log
 import com.sunnychung.lib.multiplatform.kotlite.util.ClassMemberResolver
@@ -100,6 +101,39 @@ open class SemanticAnalyzerSymbolTable(
                     definition = it.first,
                     scope = this
                 )
+            } ?: findUserTypeAlias(originalName, isThisScopeOnly = true)?.let { (alias, _) ->
+                expandUserTypeAliasForConstructor(alias)?.let { (targetClass, expandedTarget) ->
+                    val classParamMap = if (
+                        targetClass.typeParameters.isNotEmpty() &&
+                        expandedTarget.arguments != null &&
+                        expandedTarget.arguments.size == targetClass.typeParameters.size
+                    ) {
+                        targetClass.typeParameters.mapIndexed { i, tp -> tp.name to expandedTarget.arguments[i] }.toMap()
+                    } else {
+                        emptyMap()
+                    }
+                    val ctorParams = targetClass.primaryConstructor?.parameters?.map { cp ->
+                        val p = cp.parameter
+                        if (classParamMap.isEmpty()) p
+                        else p.copy(declaredType = p.declaredType?.resolveGenericParameterTypeArguments(classParamMap))
+                    } ?: emptyList()
+                    thisScopeCandidates += FindCallableResult(
+                        transformedName = targetClass.fullQualifiedName,
+                        originalName = alias.name,
+                        owner = null,
+                        type = CallableType.Constructor,
+                        isVararg = false,
+                        arguments = ctorParams,
+                        typeParameters = alias.typeParameters,
+                        receiverType = null,
+                        returnType = expandedTarget,
+                        signature = "${alias.fullQualifiedName}=>${targetClass.fullQualifiedName}",
+                        definition = targetClass,
+                        scope = this,
+                        aliasedTargetType = expandedTarget,
+                        aliasedTypeAlias = alias,
+                    )
+                }
             }
             if (modifierFilter != SearchFunctionModifier.ConstructorOnly) getPropertyTypeOrNull(originalName, isThisScopeOnly = true)?.let {
                 if (it.first.type !is FunctionType || it.first.type.isNullable) {
@@ -222,7 +256,7 @@ open class SemanticAnalyzerSymbolTable(
                     }
                     when (callable.arguments.first()) {
                         is DataType /* is a lambda */ -> return@filter arguments.size == callable.arguments.size &&
-                                arguments.all { it.name == null } &&
+                                arguments.all { it.name == null && !it.isSpread } &&
                                 callable.arguments.foldIndexed(true) { i, acc, it -> acc && (it as DataType).isAssignableFrom(arguments[i].type) }
                         is FunctionValueParameterNode -> {
                             val parameters = callable.arguments.map { it as FunctionValueParameterNode }
@@ -246,10 +280,21 @@ open class SemanticAnalyzerSymbolTable(
                             parameters.indices.all { p ->
                                 val given = arguments.indices.filter { mapped[it] == p }
                                 when {
-                                    p == varargIndex -> given.all { accepts(parameters[p], arguments[it].type) }
+                                    p == varargIndex -> given.all { idx ->
+                                        val arg = arguments[idx]
+                                        if (arg.isSpread) {
+                                            val elemType = spreadElementType(arg.type, currentSymbolTable) ?: return@all false
+                                            accepts(parameters[p], elemType)
+                                        } else {
+                                            accepts(parameters[p], arg.type)
+                                        }
+                                    }
                                     given.isEmpty() -> parameters[p].defaultValue != null
                                     given.size > 1 -> false
-                                    else -> accepts(parameters[p], arguments[given.single()].type)
+                                    else -> {
+                                        val arg = arguments[given.single()]
+                                        if (arg.isSpread) false else accepts(parameters[p], arg.type)
+                                    }
                                 }
                             }
                         }
@@ -502,6 +547,18 @@ open class SemanticAnalyzerSymbolTable(
         return null
     }
 
+    fun findMemberAndExtensionFunctionsForCallableRef(receiver: TypeNode, declaredName: String): List<FunctionDeclarationNode> {
+        val expanded = expandUserTypeAlias(receiver)
+        val result = mutableListOf<FunctionDeclarationNode>()
+        val receiverDataType = runCatching { assertToDataType(expanded) }.getOrNull() ?: return emptyList()
+        val clazz = findClass(receiverDataType.nameWithNullable)?.first
+        if (clazz != null) {
+            result += clazz.findMemberFunctionsByDeclaredName(declaredName).values
+        }
+        result += findExtensionFunctionsIncludingSuperClasses(receiverDataType, declaredName).map { it.function }
+        return result.distinct()
+    }
+
     fun DataType.toTypeNode(): TypeNode =
         if (this is NothingType) {
             TypeNode(SourcePosition.NONE, "Nothing", null, true)
@@ -524,14 +581,18 @@ fun FunctionDeclarationNode.toSignature(symbolTable: SemanticAnalyzerSymbolTable
     with (symbolTable) {
         val typeParameters = (symbolTable.listTypeAliasInAllScopes() + typeParameters /* typeParameters has higher precedence */)
             .associateBy { it.name }
-        fun nameOf(type: TypeNode): String = when {
-            typeParameters.containsKey(type.name) -> typeParameters[type.name]!!.typeUpperBound?.toClass()?.fullQualifiedName ?: "Any?"
-            // Overloads may differ only in what a function-type parameter returns, as `sumOf` does.
-            type is FunctionTypeNode -> "Function->" + (type.returnType?.let(::nameOf) ?: "?")
-            else -> findClass(type.transformedRefName ?: type.name)?.first?.fullQualifiedName
-                ?: type.descriptiveName() // TODO this is dirty. any way to get upper bound type name?
+        fun nameOf(rawType: TypeNode): String {
+            val type = runCatching { symbolTable.expandUserTypeAlias(rawType) }.getOrDefault(rawType)
+            return when {
+                typeParameters.containsKey(type.name) -> typeParameters[type.name]!!.typeUpperBound?.toClass()?.fullQualifiedName ?: "Any?"
+                // Overloads may differ only in what a function-type parameter returns, as `sumOf` does.
+                type is FunctionTypeNode -> "Function->" + (type.returnType?.let(::nameOf) ?: "?")
+                else -> findClass(type.transformedRefName ?: type.name)?.first?.fullQualifiedName
+                    ?: type.descriptiveName() // TODO this is dirty. any way to get upper bound type name?
+            }
         }
-        return (receiver?.let { "${it.descriptiveName()}/" } ?: "") + name + "//" + valueParameters.joinToString("/") { nameOf(it.type) }
+        val expandedRecv = receiver?.let { runCatching { symbolTable.expandUserTypeAlias(it) }.getOrDefault(it) }
+        return (expandedRecv?.let { "${it.descriptiveName()}/" } ?: "") + name + "//" + valueParameters.joinToString("/") { nameOf(it.type) }
     }
 }
 

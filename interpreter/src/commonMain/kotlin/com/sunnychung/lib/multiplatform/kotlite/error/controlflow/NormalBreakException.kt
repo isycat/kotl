@@ -1,3 +1,3 @@
 package com.sunnychung.lib.multiplatform.kotlite.error.controlflow
 
-class NormalBreakException : NormalControlFlowException("Break")
+class NormalBreakException(val label: String = "") : NormalControlFlowException("Break")

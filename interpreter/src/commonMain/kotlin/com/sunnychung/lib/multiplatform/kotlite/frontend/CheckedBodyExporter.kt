@@ -45,6 +45,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.StringLiteralNode
 import com.sunnychung.lib.multiplatform.kotlite.model.StringNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ThrowNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TryNode
+import com.sunnychung.lib.multiplatform.kotlite.model.TypeAliasDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.UIntNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ULongNode
@@ -424,7 +425,7 @@ internal object CheckedBodyExporter {
                     if (lowered != null) {
                         exportExpr(lowered)
                     } else {
-                        CheckedUnsupportedExprV1("CallableReference", "${node.receiver?.name.orEmpty()}::${node.name}", span = sp)
+                        CheckedUnsupportedExprV1("CallableReference", "${(node.receiver ?: node.resolvedUnboundReceiver)?.name.orEmpty()}::${node.name}", span = sp)
                     }
                 }
                 is ThrowNode -> CheckedThrowV1(exportExpr(node.value), span = sp)
@@ -456,6 +457,7 @@ internal object CheckedBodyExporter {
         }
 
         private fun exportCall(node: FunctionCallNode): CheckedCallV1 {
+            node.operatorInvokeCall?.let { return exportCall(it) }
             val sp = spanOf(node.position)
             val targetRef = node.functionRefName
             val ownerType = node.resolvedOwnerTypeName
@@ -595,6 +597,7 @@ internal object CheckedBodyExporter {
                     )
                 )
                 is BlockNode -> listOf(CheckedBlockStmtV1(exportBlock(node), sp))
+                is TypeAliasDeclarationNode -> emptyList()
                 is FunctionDeclarationNode, is ClassDeclarationNode, is DeclarationsNode -> listOf(
                     CheckedUnsupportedStmtV1(
                         nodeKind = node::class.simpleName ?: "LocalDeclaration",
@@ -669,6 +672,9 @@ internal object CheckedBodyExporter {
             val memberFns = cls.declarations.filterIsInstance<FunctionDeclarationNode>().map {
                 exportFunction(it, moduleId, pkg, cls.fullQualifiedName)
             }
+            cls.declarations.filterIsInstance<ClassDeclarationNode>().filter { it.isCompanionObject }.forEach { comp ->
+                classes += exportClass(comp, moduleId, pkg, isObject = true)
+            }
             return CheckedClassV1(
                 id = id,
                 fqn = cls.fullQualifiedName,
@@ -723,7 +729,8 @@ internal object CheckedBodyExporter {
                         scriptStatements += exportStmtList(node)
                     }
                 }
-                is ClassDeclarationNode -> classes += exportClass(node, moduleId, pkg, isObject = false)
+                is ClassDeclarationNode -> classes += exportClass(node, moduleId, pkg, isObject = node.isObject || node.isCompanionObject)
+                is TypeAliasDeclarationNode -> {}
                 else -> if (recordScriptStmt) {
                     scriptStatements += exportStmtList(node)
                 }
