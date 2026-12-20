@@ -7,8 +7,7 @@ import com.sunnychung.lib.multiplatform.kotlite.error.UnknownTypeException
 import com.sunnychung.lib.multiplatform.kotlite.error.SemanticException
 import com.sunnychung.lib.multiplatform.kotlite.error.TypeMismatchException
 import com.sunnychung.lib.multiplatform.kotlite.extension.emptyToNull
-import com.sunnychung.lib.multiplatform.kotlite.extension.isValidIntegerLiteralAssignToByte
-import com.sunnychung.lib.multiplatform.kotlite.extension.isValidIntegerLiteralAssignToLong
+import com.sunnychung.lib.multiplatform.kotlite.extension.isValidNumericLiteralCoercion
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterType
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeArguments
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeToUpperBound
@@ -51,6 +50,11 @@ import com.sunnychung.lib.multiplatform.kotlite.model.CustomFunctionParameter
 import com.sunnychung.lib.multiplatform.kotlite.model.DataType
 import com.sunnychung.lib.multiplatform.kotlite.model.DoWhileNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DoubleNode
+import com.sunnychung.lib.multiplatform.kotlite.model.FloatNode
+import com.sunnychung.lib.multiplatform.kotlite.model.UIntNode
+import com.sunnychung.lib.multiplatform.kotlite.model.ULongNode
+import com.sunnychung.lib.multiplatform.kotlite.model.isNonNullFloatingType
+import com.sunnychung.lib.multiplatform.kotlite.model.isNonNullUnsignedType
 import com.sunnychung.lib.multiplatform.kotlite.model.ElvisOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.EnumEntryNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
@@ -90,6 +94,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyNode
 import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyClass
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyDelegation
 import com.sunnychung.lib.multiplatform.kotlite.model.ObjectType
+import com.sunnychung.lib.multiplatform.kotlite.model.PrimitiveType
 import com.sunnychung.lib.multiplatform.kotlite.model.PrimitiveTypeName
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyAccessorsNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyDeclarationNode
@@ -362,33 +367,53 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
     /** Notes that whether [value] fits [subjectType] depends on the value or target width of the literal it is, if it is one. */
     private fun readLiteralAssignedTo(value: ASTNode?, subjectType: DataType) {
-        val isByte = subjectType isPrimitiveTypeOf PrimitiveTypeName.Byte
-        val isLong = subjectType isPrimitiveTypeOf PrimitiveTypeName.Long
-        if (!isByte && !isLong) return
-        val literal = (value as? UnaryOpNode)?.takeIf { it.operator == "+" || it.operator == "-" }?.node ?: value
-        if (literal is IntegerNode) {
-            literalsReadSet += literal.position.index
-            val file = activeFilePath ?: literal.position.filename
-            if (file.isNotEmpty()) {
-                literalsReadByFile.getOrPut(file) { mutableSetOf() } += literal.position.index
-            }
-            literalDependencyRecorder?.invoke(
-                LiteralDependencyRecord(
-                    file = file,
-                    offset = literal.position.index,
-                    kind = if (isByte) LiteralDependencyKind.RANGE_CHECK else LiteralDependencyKind.TYPE_COERCION,
-                    targetType = if (isByte) "Byte" else "Long",
-                )
-            )
+        val targetName = (subjectType as? PrimitiveType)?.typeName ?: return
+        val isSignedCoerced = targetName == PrimitiveTypeName.Byte || targetName == PrimitiveTypeName.Short || targetName == PrimitiveTypeName.Long
+        val isUnsignedCoerced = targetName == PrimitiveTypeName.UByte || targetName == PrimitiveTypeName.UShort || targetName == PrimitiveTypeName.ULong
+        if (!isSignedCoerced && !isUnsignedCoerced) return
+        val literal = if (isSignedCoerced) {
+            (value as? UnaryOpNode)?.takeIf { it.operator == "+" || it.operator == "-" }?.node ?: value
+        } else {
+            value
         }
+        val pos = when {
+            isSignedCoerced && literal is IntegerNode -> literal.position
+            isUnsignedCoerced && literal is UIntNode -> literal.position
+            else -> null
+        } ?: return
+        literalsReadSet += pos.index
+        val file = activeFilePath ?: pos.filename
+        if (file.isNotEmpty()) {
+            literalsReadByFile.getOrPut(file) { mutableSetOf() } += pos.index
+        }
+        val kind = if (targetName == PrimitiveTypeName.Long || targetName == PrimitiveTypeName.ULong) {
+            LiteralDependencyKind.TYPE_COERCION
+        } else {
+            LiteralDependencyKind.RANGE_CHECK
+        }
+        literalDependencyRecorder?.invoke(
+            LiteralDependencyRecord(
+                file = file,
+                offset = pos.index,
+                kind = kind,
+                targetType = targetName.name,
+            )
+        )
     }
 
     // a cache of common types for optimization. not a must to use them
     val typeRegistry = listOf(
         TypeNode(SourcePosition.NONE, "Any", null, false),
+        TypeNode(SourcePosition.NONE, "Byte", null, false),
+        TypeNode(SourcePosition.NONE, "Short", null, false),
         TypeNode(SourcePosition.NONE, "Int", null, false),
         TypeNode(SourcePosition.NONE, "Long", null, false),
+        TypeNode(SourcePosition.NONE, "Float", null, false),
         TypeNode(SourcePosition.NONE, "Double", null, false),
+        TypeNode(SourcePosition.NONE, "UByte", null, false),
+        TypeNode(SourcePosition.NONE, "UShort", null, false),
+        TypeNode(SourcePosition.NONE, "UInt", null, false),
+        TypeNode(SourcePosition.NONE, "ULong", null, false),
         TypeNode(SourcePosition.NONE, "Boolean", null, false),
         TypeNode(SourcePosition.NONE, "String", null, false),
         TypeNode(SourcePosition.NONE, "Char", null, false),
@@ -608,7 +633,10 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             is FunctionValueParameterNode -> TODO() //this.visit(modifier = modifier)
             is IntegerNode -> {}
             is LongNode -> {}
+            is FloatNode -> {}
             is DoubleNode -> {}
+            is UIntNode -> {}
+            is ULongNode -> {}
             is BooleanNode -> {}
             is NullNode -> {}
             is KPropertyNode -> {}
@@ -749,24 +777,40 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         if (operator in setOf("pre++", "pre--", "post++", "post--") && node is VariableReferenceNode) {
             checkPropertyWriteAccess(this, (node as VariableReferenceNode).variableName)
         }
-        val functionName = UNARY_OPERATOR_FUNCTIONS[operator] ?: return
-        val subjectType = node!!.type(ResolveTypeModifier(isSkipGenerics = true))
-        if (subjectType.name in BUILT_IN_UNARY_SUBJECTS) return
-        if (currentScope.findMatchingCallables(
-                currentSymbolTable = currentScope,
-                originalName = functionName,
-                receiverType = subjectType.toDataType(),
-                arguments = emptyList(),
-                modifierFilter = SearchFunctionModifier.OperatorFunctionOnly,
-            ).isNotEmpty()
-        ) {
-            call = FunctionCallNode(
-                function = NavigationNode(position, node!!, ".", ClassMemberReferenceNode(position, functionName)),
-                arguments = emptyList(),
-                declaredTypeArguments = emptyList(),
-                position = position,
-                modifierFilter = SearchFunctionModifier.OperatorFunctionOnly,
-            ).also { it.visit(modifier = modifier) }
+        val functionName = UNARY_OPERATOR_FUNCTIONS[operator]
+        if (functionName != null) {
+            val subjectType = node!!.type(ResolveTypeModifier(isSkipGenerics = true))
+            val subjectDataType = subjectType.toDataType().unboxTypeParameterType().unboxRepeatedType(currentScope)
+            val isBuiltinUnary = when (operator) {
+                "+", "-" -> subjectDataType.isNonNullNumberType()
+                "!" -> subjectDataType.`is`(PrimitiveTypeName.Boolean, isNullable = false)
+                else -> false
+            }
+            if (!isBuiltinUnary) {
+                if (currentScope.findMatchingCallables(
+                        currentSymbolTable = currentScope,
+                        originalName = functionName,
+                        receiverType = subjectDataType,
+                        arguments = emptyList(),
+                        modifierFilter = SearchFunctionModifier.OperatorFunctionOnly,
+                    ).isNotEmpty()
+                ) {
+                    call = FunctionCallNode(
+                        function = NavigationNode(position, node!!, ".", ClassMemberReferenceNode(position, functionName)),
+                        arguments = emptyList(),
+                        declaredTypeArguments = emptyList(),
+                        position = position,
+                        modifierFilter = SearchFunctionModifier.OperatorFunctionOnly,
+                    ).also { it.visit(modifier = modifier) }
+                } else {
+                    throw SemanticException(position, "Unary operator `$operator` is not applicable to type `${subjectDataType.descriptiveName}`")
+                }
+            }
+        } else if (operator in setOf("pre++", "pre--", "post++", "post--")) {
+            val subjectDataType = node!!.type(ResolveTypeModifier(isSkipGenerics = true)).toDataType().unboxTypeParameterType().unboxRepeatedType(currentScope)
+            if (!subjectDataType.isNonNullNumberType() && !subjectDataType.isNonNullUnsignedType() && !subjectDataType.`is`(PrimitiveTypeName.Char, isNullable = false)) {
+                throw SemanticException(position, "Operator `$operator` is not applicable to type `${subjectDataType.descriptiveName}`")
+            }
         }
     }
 
@@ -881,6 +925,32 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 else -> throw SemanticException(position, "$subject cannot be assigned")
             }
         }
+        if (operator == "=" && subject is IndexOpNode) {
+            subject.visit(modifier = modifier, isWriteOnly = true)
+            value.visit(modifier = modifier)
+            assignFunctionCall = FunctionCallNode(
+                function = NavigationNode(
+                    position,
+                    subject.subject,
+                    ".",
+                    ClassMemberReferenceNode(position, "set")
+                ),
+                arguments = subject.arguments.mapIndexed { index, it ->
+                    FunctionCallArgumentNode(position = it.position, index = index, value = it)
+                } + listOf(
+                    FunctionCallArgumentNode(
+                        position = value.position,
+                        index = subject.arguments.size,
+                        value = value
+                    )
+                ),
+                declaredTypeArguments = emptyList(),
+                position = position,
+                modifierFilter = SearchFunctionModifier.OperatorFunctionOnly,
+            )
+            assignFunctionCall!!.visit(modifier)
+            return
+        }
         if (operator == "=") {
             visitSubject(isRead = true, isWrite = true)
         } else {
@@ -967,6 +1037,18 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             if (operator == "+=" && subjectType isPrimitiveTypeOf PrimitiveTypeName.String) {
                 return // string can concat anything
             }
+            if (subjectType.isNonNullUnsignedType()) {
+                if (!valueType.isNonNullUnsignedType()) {
+                    throw TypeMismatchException(position, "non-null unsigned number type", valueType.nameWithNullable)
+                }
+                if (subjectType isPrimitiveTypeOf PrimitiveTypeName.ULong) {
+                    return
+                }
+                if (subjectType isPrimitiveTypeOf PrimitiveTypeName.UInt && !(valueType isPrimitiveTypeOf PrimitiveTypeName.ULong)) {
+                    return
+                }
+                throw TypeMismatchException(value.start(), subjectType.nameWithNullable, if (valueType isPrimitiveTypeOf PrimitiveTypeName.ULong) "ULong" else "UInt")
+            }
             if (!subjectType.isNonNullNumberType()) {
                 throw SemanticException(position, "Missing `$operatorFunctionName` or `$preAssignFunctionName` operator function for type ${subjectType.descriptiveName}")
             }
@@ -976,13 +1058,23 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             if (subjectType isPrimitiveTypeOf PrimitiveTypeName.Double) {
                 return // ok
             }
+            if (subjectType isPrimitiveTypeOf PrimitiveTypeName.Float && !(valueType isPrimitiveTypeOf PrimitiveTypeName.Double)) {
+                return // ok
+            }
             if (subjectType isPrimitiveTypeOf PrimitiveTypeName.Long && valueType.isNonNullIntegralType()) {
                 return // ok
+            }
+            if (subjectType isPrimitiveTypeOf PrimitiveTypeName.Int && valueType.isNonNullIntegralType() && !(valueType isPrimitiveTypeOf PrimitiveTypeName.Long)) {
+                return // ok
+            }
+            // Byte/Short arithmetic widens to Int in Kotlin and cannot compound-assign back to Byte/Short.
+            if (subjectType isPrimitiveTypeOf PrimitiveTypeName.Byte || subjectType isPrimitiveTypeOf PrimitiveTypeName.Short) {
+                throw TypeMismatchException(value.start(), subjectType.nameWithNullable, "Int")
             }
         }
 
         readLiteralAssignedTo(value, subjectType)
-        if (isValidIntegerLiteralAssignToByte(value, subjectType) || isValidIntegerLiteralAssignToLong(value, subjectType)) {
+        if (isValidNumericLiteralCoercion(value, subjectType)) {
             return
         }
 
@@ -1059,7 +1151,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
             val subjectType = type.toDataType()
             readLiteralAssignedTo(initialValue, subjectType)
-            if (isValidIntegerLiteralAssignToByte(initialValue, subjectType) || isValidIntegerLiteralAssignToLong(initialValue, subjectType)) {
+            if (isValidNumericLiteralCoercion(initialValue, subjectType)) {
                 // ok
             } else if (!subjectType.isAssignableFrom(valueType) && subjectType != valueType) {
                 throw TypeMismatchException(initialValue.start(), subjectType.descriptiveName, valueType.descriptiveName)
@@ -2970,9 +3062,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         }
         if (isWriteOnly) {
             subject.visit(modifier)
-            arguments.forEach {
-                visit(modifier)
-                type()
+            arguments.forEach { arg ->
+                arg.visit(modifier)
+                arg.type()
             }
             hasFunctionCall = false
         } else {
@@ -3567,6 +3659,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                         position = position,
                         modifierFilter = SearchFunctionModifier.InfixFunctionOnly,
                     ).also { it.visit(modifier = modifier) }
+                } else if (resolveBuiltinBitwiseInfixType(functionName, type1, type2) != null) {
+                    // Built-in Kotlin bitwise/shift infix operation on primitive integers/booleans.
                 } else {
                     throw SemanticException(position, "Infix function `$functionName` for type ${type1.descriptiveName} not found.")
                 }
@@ -3864,7 +3958,10 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
             is IntegerNode -> typeRegistry["Int"]!!
             is LongNode -> typeRegistry["Long"]!!
+            is FloatNode -> typeRegistry["Float"]!!
             is DoubleNode -> typeRegistry["Double"]!!
+            is UIntNode -> typeRegistry["UInt"]!!
+            is ULongNode -> typeRegistry["ULong"]!!
             is BooleanNode -> typeRegistry["Boolean"]!!
             NullNode -> typeRegistry["Null"]!!
             is StringLiteralNode -> TODO()
@@ -3903,21 +4000,26 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                         type = it
                         return it
                     }
-                    if (t1 isPrimitiveTypeOf PrimitiveTypeName.String || t1 is NothingType || t2 isPrimitiveTypeOf PrimitiveTypeName.String || t2 is NothingType) {
+                    if (operator == "+" && (t1 isPrimitiveTypeOf PrimitiveTypeName.String || t1 is NothingType || t2 isPrimitiveTypeOf PrimitiveTypeName.String || t2 is NothingType)) {
                         typeRegistry["String"]!!
-                    } else if ((t1.`is`(PrimitiveTypeName.Double, isNullable = false) && t2.isNonNullNumberType())
-                        || (t2.`is`(PrimitiveTypeName.Double, isNullable = false) && t2.isNonNullNumberType())
-                    ) {
-                        typeRegistry["Double"]!!
-                    } else if ((t1.`is`(PrimitiveTypeName.Long, isNullable = false) && t2.isNonNullIntegralType())
-                        || (t2.`is`(PrimitiveTypeName.Long, isNullable = false) && t2.isNonNullIntegralType())
-                    ) {
-                        typeRegistry["Long"]!!
-                    } else if (t1.`is`(PrimitiveTypeName.Int, isNullable = false)
-                        && t2.`is`(PrimitiveTypeName.Int, isNullable = false)
-                    ) {
-                        typeRegistry["Int"]!!
-                    } else if (operator == "+" && t1 isPrimitiveTypeOf PrimitiveTypeName.Char && t2 isPrimitiveTypeOf PrimitiveTypeName.Int) {
+                    } else if (t1.isNonNullNumberType() && t2.isNonNullNumberType()) {
+                        when {
+                            t1.`is`(PrimitiveTypeName.Double, isNullable = false) || t2.`is`(PrimitiveTypeName.Double, isNullable = false) ->
+                                typeRegistry["Double"]!!
+                            t1.`is`(PrimitiveTypeName.Float, isNullable = false) || t2.`is`(PrimitiveTypeName.Float, isNullable = false) ->
+                                typeRegistry["Float"]!!
+                            t1.`is`(PrimitiveTypeName.Long, isNullable = false) || t2.`is`(PrimitiveTypeName.Long, isNullable = false) ->
+                                typeRegistry["Long"]!!
+                            else ->
+                                typeRegistry["Int"]!!
+                        }
+                    } else if (t1.isNonNullUnsignedType() && t2.isNonNullUnsignedType()) {
+                        if (t1.`is`(PrimitiveTypeName.ULong, isNullable = false) || t2.`is`(PrimitiveTypeName.ULong, isNullable = false)) {
+                            typeRegistry["ULong"]!!
+                        } else {
+                            typeRegistry["UInt"]!!
+                        }
+                    } else if ((operator == "+" || operator == "-") && t1 isPrimitiveTypeOf PrimitiveTypeName.Char && t2 isPrimitiveTypeOf PrimitiveTypeName.Int) {
                         typeRegistry["Char"]!!
                     } else if (operator == "-" && t1 isPrimitiveTypeOf PrimitiveTypeName.Char && t2 isPrimitiveTypeOf PrimitiveTypeName.Char) {
                         typeRegistry["Int"]!!
@@ -3929,7 +4031,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 "<", "<=", ">", ">=" -> {
                     if (
                         hasFunctionCall == true
-                        || (t1.isNonNullNumberTypeOrByte() && t2.isNonNullNumberTypeOrByte())
+                        || (t1.isNonNullNumberType() && t2.isNonNullNumberType())
+                        || (t1.isNonNullUnsignedType() && t2.isNonNullUnsignedType())
                         || (t1 isPrimitiveTypeOf PrimitiveTypeName.String && t2 isPrimitiveTypeOf PrimitiveTypeName.String)
                         || (t1 isPrimitiveTypeOf PrimitiveTypeName.Char && t2 isPrimitiveTypeOf PrimitiveTypeName.Char)
                     ) {
@@ -3963,12 +4066,32 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 }
 
                 "==", "!=" -> {
-                    if (
-                        (t1 isPrimitiveTypeOf PrimitiveTypeName.Byte && !(t2 isPrimitiveTypeOf PrimitiveTypeName.Byte))
-                        || (!(t1 isPrimitiveTypeOf PrimitiveTypeName.Byte) && t2 isPrimitiveTypeOf PrimitiveTypeName.Byte)
-                    ) {
-                        throwError()
+                    val isNullOrAny = t1 is NothingType || t2 is NothingType || t1 is AnyType || t2 is AnyType
+                    if (!isNullOrAny) {
+                        val p1 = (t1 as? PrimitiveType)?.typeName
+                        val p2 = (t2 as? PrimitiveType)?.typeName
+                        val s1 = t1.copyOf(isNullable = false).isNonNullNumberType()
+                        val s2 = t2.copyOf(isNullable = false).isNonNullNumberType()
+                        val u1 = t1.copyOf(isNullable = false).isNonNullUnsignedType()
+                        val u2 = t2.copyOf(isNullable = false).isNonNullUnsignedType()
+                        if ((s1 && u2) || (u1 && s2)) {
+                            throwError()
+                        }
+                        if (p1 == PrimitiveTypeName.Byte && p2 != PrimitiveTypeName.Byte) throwError()
+                        if (p2 == PrimitiveTypeName.Byte && p1 != PrimitiveTypeName.Byte) throwError()
+                        if (p1 == PrimitiveTypeName.Short && p2 != PrimitiveTypeName.Short) throwError()
+                        if (p2 == PrimitiveTypeName.Short && p1 != PrimitiveTypeName.Short) throwError()
+                        if (u1 && u2 && p1 != p2) throwError()
                     }
+                    val f1 = (t1 as? PrimitiveType)?.typeName.let { it == PrimitiveTypeName.Float || it == PrimitiveTypeName.Double }
+                    val f2 = (t2 as? PrimitiveType)?.typeName.let { it == PrimitiveTypeName.Float || it == PrimitiveTypeName.Double }
+                    if (f1 && f2) {
+                        isIeeeEquality = true
+                    }
+                    typeRegistry["Boolean"]!!
+                }
+
+                "===", "!==" -> {
                     typeRegistry["Boolean"]!!
                 }
 
@@ -3993,7 +4116,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             node!!.type(modifier = modifier).copy(isNullable = false)
         } else {
             node!!.type(modifier = modifier).let {
-                if (it.name == "Byte" && operator in setOf("+", "-")) {
+                if ((it.name == "Byte" || it.name == "Short") && operator in setOf("+", "-")) {
                     TypeNode(it.position, "Int", it.arguments, it.isNullable)
                 } else {
                     it
@@ -4172,6 +4295,29 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             .also { type = it }
     }
 
+    private fun resolveBuiltinBitwiseInfixType(functionName: String, type1: DataType, type2: DataType): TypeNode? {
+        val t1 = type1.unboxTypeParameterType().unboxRepeatedType(currentScope)
+        val t2 = type2.unboxTypeParameterType().unboxRepeatedType(currentScope)
+        if (t1 !is PrimitiveType || t2 !is PrimitiveType || t1.isNullable || t2.isNullable) return null
+        return when (functionName) {
+            "shl", "shr" -> if (t2.typeName == PrimitiveTypeName.Int && t1.typeName in setOf(
+                    PrimitiveTypeName.Int, PrimitiveTypeName.Long, PrimitiveTypeName.UInt, PrimitiveTypeName.ULong
+                )
+            ) typeRegistry[t1.typeName.name] else null
+            "ushr" -> if (t2.typeName == PrimitiveTypeName.Int && t1.typeName in setOf(
+                    PrimitiveTypeName.Int, PrimitiveTypeName.Long
+                )
+            ) typeRegistry[t1.typeName.name] else null
+            "and", "or", "xor" -> if (t1.typeName == t2.typeName && t1.typeName in setOf(
+                    PrimitiveTypeName.Int, PrimitiveTypeName.Long,
+                    PrimitiveTypeName.UByte, PrimitiveTypeName.UShort, PrimitiveTypeName.UInt, PrimitiveTypeName.ULong,
+                    PrimitiveTypeName.Boolean,
+                )
+            ) typeRegistry[t1.typeName.name] else null
+            else -> null
+        }
+    }
+
     fun InfixFunctionCallNode.type(modifier: ResolveTypeModifier = ResolveTypeModifier()): TypeNode {
         type?.let { return it }
         call?.let { it.type(modifier = modifier) }?.let {
@@ -4181,7 +4327,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         return when (functionName) {
             "to" -> TypeNode(SourcePosition.NONE, "Pair", arguments = listOf(node1.type(modifier), node2.type(modifier)), isNullable = false)
             "is", "!is" -> typeRegistry["Boolean"]!!
-            else -> throw UnsupportedOperationException("Infix function `$functionName` not found")
+            else -> resolveBuiltinBitwiseInfixType(functionName, node1.type(modifier).toDataType(), node2.type(modifier).toDataType())
+                ?: throw UnsupportedOperationException("Infix function `$functionName` not found")
         }.also { type = it }
     }
 

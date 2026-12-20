@@ -6,6 +6,7 @@ class AllStdLibModules(outputToConsoleFunction: (String) -> Unit = { print(it) }
     name = "AllStdlib",
     modules = listOf(
         CoreLibModule(),
+        NumbersLibModule(),
         object : IOLibModule() {
             override fun outputToConsole(output: String) {
                 outputToConsoleFunction(output)
@@ -17,5 +18,6 @@ class AllStdLibModules(outputToConsoleFunction: (String) -> Unit = { print(it) }
         MathLibModule(),
         ByteLibModule(),
         RangeLibModule(),
+        ArrayLibModule(),
     )
 )

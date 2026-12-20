@@ -79,6 +79,18 @@ open class SymbolTable(
     val CharType: PrimitiveType get() = rootScope.ownCharType
     private lateinit var ownByteType: PrimitiveType
     val ByteType: PrimitiveType get() = rootScope.ownByteType
+    private lateinit var ownShortType: PrimitiveType
+    val ShortType: PrimitiveType get() = rootScope.ownShortType
+    private lateinit var ownFloatType: PrimitiveType
+    val FloatType: PrimitiveType get() = rootScope.ownFloatType
+    private lateinit var ownUByteType: PrimitiveType
+    val UByteType: PrimitiveType get() = rootScope.ownUByteType
+    private lateinit var ownUShortType: PrimitiveType
+    val UShortType: PrimitiveType get() = rootScope.ownUShortType
+    private lateinit var ownUIntType: PrimitiveType
+    val UIntType: PrimitiveType get() = rootScope.ownUIntType
+    private lateinit var ownULongType: PrimitiveType
+    val ULongType: PrimitiveType get() = rootScope.ownULongType
     private lateinit var ownNullableIntType: PrimitiveType
     val NullableIntType: PrimitiveType get() = rootScope.ownNullableIntType
     private lateinit var ownNullableLongType: PrimitiveType
@@ -93,6 +105,18 @@ open class SymbolTable(
     val NullableCharType: PrimitiveType get() = rootScope.ownNullableCharType
     private lateinit var ownNullableByteType: PrimitiveType
     val NullableByteType: PrimitiveType get() = rootScope.ownNullableByteType
+    private lateinit var ownNullableShortType: PrimitiveType
+    val NullableShortType: PrimitiveType get() = rootScope.ownNullableShortType
+    private lateinit var ownNullableFloatType: PrimitiveType
+    val NullableFloatType: PrimitiveType get() = rootScope.ownNullableFloatType
+    private lateinit var ownNullableUByteType: PrimitiveType
+    val NullableUByteType: PrimitiveType get() = rootScope.ownNullableUByteType
+    private lateinit var ownNullableUShortType: PrimitiveType
+    val NullableUShortType: PrimitiveType get() = rootScope.ownNullableUShortType
+    private lateinit var ownNullableUIntType: PrimitiveType
+    val NullableUIntType: PrimitiveType get() = rootScope.ownNullableUIntType
+    private lateinit var ownNullableULongType: PrimitiveType
+    val NullableULongType: PrimitiveType get() = rootScope.ownNullableULongType
 
     protected fun initPrimitiveTypes() {
         fun getPrimitiveClass(typeName: PrimitiveTypeName, isNullable: Boolean): ClassDefinition {
@@ -124,6 +148,12 @@ open class SymbolTable(
             ownStringType = getPrimitiveType(PrimitiveTypeName.String, isNullable = false)
             ownCharType = getPrimitiveType(PrimitiveTypeName.Char, isNullable = false)
             ownByteType = getPrimitiveType(PrimitiveTypeName.Byte, isNullable = false)
+            ownShortType = getPrimitiveType(PrimitiveTypeName.Short, isNullable = false)
+            ownFloatType = getPrimitiveType(PrimitiveTypeName.Float, isNullable = false)
+            ownUByteType = getPrimitiveType(PrimitiveTypeName.UByte, isNullable = false)
+            ownUShortType = getPrimitiveType(PrimitiveTypeName.UShort, isNullable = false)
+            ownUIntType = getPrimitiveType(PrimitiveTypeName.UInt, isNullable = false)
+            ownULongType = getPrimitiveType(PrimitiveTypeName.ULong, isNullable = false)
             ownNullableIntType = getPrimitiveType(PrimitiveTypeName.Int, isNullable = true)
             ownNullableLongType = getPrimitiveType(PrimitiveTypeName.Long, isNullable = true)
             ownNullableDoubleType = getPrimitiveType(PrimitiveTypeName.Double, isNullable = true)
@@ -131,6 +161,12 @@ open class SymbolTable(
             ownNullableStringType = getPrimitiveType(PrimitiveTypeName.String, isNullable = true)
             ownNullableCharType = getPrimitiveType(PrimitiveTypeName.Char, isNullable = true)
             ownNullableByteType = getPrimitiveType(PrimitiveTypeName.Byte, isNullable = true)
+            ownNullableShortType = getPrimitiveType(PrimitiveTypeName.Short, isNullable = true)
+            ownNullableFloatType = getPrimitiveType(PrimitiveTypeName.Float, isNullable = true)
+            ownNullableUByteType = getPrimitiveType(PrimitiveTypeName.UByte, isNullable = true)
+            ownNullableUShortType = getPrimitiveType(PrimitiveTypeName.UShort, isNullable = true)
+            ownNullableUIntType = getPrimitiveType(PrimitiveTypeName.UInt, isNullable = true)
+            ownNullableULongType = getPrimitiveType(PrimitiveTypeName.ULong, isNullable = true)
         }
     }
 

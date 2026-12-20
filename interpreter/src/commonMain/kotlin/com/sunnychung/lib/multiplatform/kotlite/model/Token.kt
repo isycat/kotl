@@ -14,7 +14,7 @@ fun Token.described(): String = when (type) {
 /** What a token of [this] type is to a reader of the source: "a name", "a number". */
 fun TokenType.described(): String = when (this) {
     TokenType.Identifier -> "a name"
-    TokenType.Integer, TokenType.Long, TokenType.Double -> "a number"
+    TokenType.Integer, TokenType.Long, TokenType.Float, TokenType.Double, TokenType.UInt, TokenType.ULong, TokenType.LongMinMagnitude -> "a number"
     TokenType.Char -> "a character"
     TokenType.StringLiteral, TokenType.StringFieldIdentifier -> "a string"
     TokenType.NewLine -> "a line break"

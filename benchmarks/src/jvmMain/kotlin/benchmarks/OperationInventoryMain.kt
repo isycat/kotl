@@ -21,11 +21,13 @@ import com.sunnychung.lib.multiplatform.kotlite.stdlib.AbstractMathLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.AbstractRangeLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.AbstractRegexLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.AbstractTextLibModule
+import com.sunnychung.lib.multiplatform.kotlite.stdlib.ArrayLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.ByteLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.CollectionsLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.CoreLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.IOLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.MathLibModule
+import com.sunnychung.lib.multiplatform.kotlite.stdlib.NumbersLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.RangeLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.RegexLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.TextLibModule
@@ -320,9 +322,6 @@ object OperationInventoryGenerator {
             val isWithIndex = fnNode.name == "withIndex"
             val isStackTrace = fnNode.name == "stackTraceToString"
             val issues = mutableListOf<String>()
-            if (fnNode.receiver?.descriptiveName() == "PrimitiveIterable<T>" && fnNode.name == "iterator") {
-                issues += "casts-primitive-iterable-elements-as-RuntimeValue"
-            }
             entries += InventoryEntry(
                 id = "Base#fn:$sig",
                 module = "Base",
@@ -357,6 +356,7 @@ object OperationInventoryGenerator {
 
         val modulePairs: List<Pair<LibraryModule, LibraryModule?>> = listOf(
             CoreLibModule() to object : AbstractCoreLibModule() {},
+            NumbersLibModule() to null,
             IOLibModule() to null,
             CollectionsLibModule() to object : AbstractCollectionsLibModule() {},
             TextLibModule() to object : AbstractTextLibModule() {},
@@ -364,6 +364,7 @@ object OperationInventoryGenerator {
             MathLibModule() to object : AbstractMathLibModule() {},
             ByteLibModule() to object : AbstractByteLibModule() {},
             RangeLibModule() to object : AbstractRangeLibModule() {},
+            ArrayLibModule() to null,
         )
 
         modulePairs.forEach { (module, generatedBase) ->
@@ -460,7 +461,8 @@ object OperationInventoryGenerator {
         val effects = if (name == "Regex") listOf("host-regex-engine") else listOf("none")
         val retained = when (name) {
             "MutableCollection", "MutableList", "MutableMap", "MutableSet", "MapEntry" -> "mutable-collection"
-            "ByteArray" -> "mutable-array"
+            "ByteArray", "ShortArray", "IntArray", "LongArray", "FloatArray", "DoubleArray", "BooleanArray", "CharArray",
+            "UByteArray", "UShortArray", "UIntArray", "ULongArray", "Array" -> "mutable-array"
             "Sequence", "Lazy", "Comparator" -> "pinned-interpreter-closure"
             "Regex" -> "compiled-regex"
             else -> "none"
@@ -573,7 +575,7 @@ object OperationInventoryGenerator {
         if (module == "IO") effects += "console-output"
         if (name in randomNames) effects += "host-random"
         if (module == "Regex") effects += "host-regex-engine"
-        if (name in mutatingCollectionOps || (module == "Byte" && name in setOf("set", "fill", "reverse", "sort", "sortDescending"))) {
+        if (name in mutatingCollectionOps || (module in setOf("Byte", "Array") && name in setOf("set", "fill", "reverse", "sort", "sortDescending"))) {
             effects += "host-mutation"
         }
         if (effects.isEmpty()) effects += "none"
@@ -614,7 +616,7 @@ object OperationInventoryGenerator {
         val allocation = when {
             isO1ProgressionReversed || isO1PairToList || isO1CharCase || isO1RangeContains || isO1SequenceWrapper -> "o1"
             isAggregate -> "o1-streaming"
-            name in setOf("List", "MutableList", "repeat", "padStart", "padEnd", "copyOf") && fn.parameterTypes.any { it.type == "Int" } -> "precharged-param"
+            name in setOf("List", "MutableList", "ByteArray", "ShortArray", "IntArray", "LongArray", "FloatArray", "DoubleArray", "BooleanArray", "CharArray", "UByteArray", "UShortArray", "UIntArray", "ULongArray", "Array", "arrayOfNulls", "repeat", "padStart", "padEnd", "copyOf") && fn.parameterTypes.any { it.type == "Int" } -> "precharged-param"
             name in setOf("windowed", "replace", "replaceFirst", "prependIndent", "joinToString", "flatMap", "flatMapIndexed") -> "precharged-or-metered"
             isSequenceBuffering || isBuilder || isMutableAddAll || isByteArraySliceOrCopy || isStringLinearAlloc -> "linear-input"
             isComparatorConsumer && name != "compare" -> "linear-input"
@@ -627,13 +629,13 @@ object OperationInventoryGenerator {
                 "chunked", "distinct", "distinctBy", "groupBy", "associate", "associateBy", "associateWith",
                 "partition", "zip", "zipWithNext", "unzip", "union", "intersect", "subtract",
                 "runningFold", "runningFoldIndexed", "runningReduce", "scan", "scanIndexed", "shuffled",
-                "encodeToByteArray", "decodeToString", "contentToString",
+                "encodeToByteArray", "decodeToString", "contentToString", "sliceArray",
                 "substring", "substringBefore", "substringAfter", "substringBeforeLast", "substringAfterLast",
                 "removePrefix", "removeSuffix", "removeSurrounding", "removeRange", "replaceRange",
                 "replaceBefore", "replaceAfter", "replaceBeforeLast", "replaceAfterLast",
                 "trim", "trimStart", "trimEnd", "lowercase", "uppercase", "toByteArray",
             ) -> "linear-input"
-            name in setOf("listOf", "mutableListOf", "listOfNotNull", "mapOf", "mutableMapOf", "setOf", "mutableSetOf", "setOfNotNull", "byteArrayOf", "sequenceOf") -> "linear-input"
+            name in setOf("listOf", "mutableListOf", "listOfNotNull", "mapOf", "mutableMapOf", "setOf", "mutableSetOf", "setOfNotNull", "byteArrayOf", "shortArrayOf", "intArrayOf", "longArrayOf", "floatArrayOf", "doubleArrayOf", "booleanArrayOf", "charArrayOf", "ubyteArrayOf", "ushortArrayOf", "uintArrayOf", "ulongArrayOf", "arrayOf", "sequenceOf") -> "linear-input"
             else -> "o1"
         }
 
@@ -645,7 +647,7 @@ object OperationInventoryGenerator {
                 (fn.returnType.startsWith("List") || fn.returnType.startsWith("MutableList") ||
                     fn.returnType.startsWith("Set") || fn.returnType.startsWith("MutableSet") ||
                     fn.returnType.startsWith("Map") || fn.returnType.startsWith("MutableMap") ||
-                    fn.returnType == "ByteArray" || isSequenceBuffering) -> "collection-bounded"
+                    fn.returnType == "ByteArray" || fn.returnType.endsWith("Array") || fn.returnType.startsWith("Array<") || isSequenceBuffering) -> "collection-bounded"
             else -> "none"
         }
 
@@ -653,7 +655,7 @@ object OperationInventoryGenerator {
             fn.returnType.startsWith("Sequence") || name == "lazy" || name == "withDefault" || fn.returnType.startsWith("Comparator") -> "run-scoped-closure"
             fn.returnType == "Regex" -> "compiled-regex"
             fn.returnType.startsWith("Mutable") -> "mutable-collection"
-            fn.returnType == "ByteArray" -> "mutable-array"
+            fn.returnType == "ByteArray" || fn.returnType.endsWith("Array") || fn.returnType.startsWith("Array<") -> "mutable-array"
             fn.returnType.startsWith("Iterator") -> "mutable-iterator"
             else -> "none"
         }

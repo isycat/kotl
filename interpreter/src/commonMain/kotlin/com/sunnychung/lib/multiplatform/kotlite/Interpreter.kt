@@ -15,6 +15,10 @@ import com.sunnychung.lib.multiplatform.kotlite.extension.emptyToNull
 import com.sunnychung.lib.multiplatform.kotlite.extension.fullClassName
 import com.sunnychung.lib.multiplatform.kotlite.extension.isValidIntegerLiteralAssignToByte
 import com.sunnychung.lib.multiplatform.kotlite.extension.isValidIntegerLiteralAssignToLong
+import com.sunnychung.lib.multiplatform.kotlite.extension.isValidIntegerLiteralAssignToShort
+import com.sunnychung.lib.multiplatform.kotlite.extension.isValidUnsignedLiteralAssignToUByte
+import com.sunnychung.lib.multiplatform.kotlite.extension.isValidUnsignedLiteralAssignToULong
+import com.sunnychung.lib.multiplatform.kotlite.extension.isValidUnsignedLiteralAssignToUShort
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeArguments
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeToUpperBound
 import com.sunnychung.lib.multiplatform.kotlite.model.ASTNode
@@ -52,6 +56,16 @@ import com.sunnychung.lib.multiplatform.kotlite.model.DataType
 import com.sunnychung.lib.multiplatform.kotlite.model.DoWhileNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DoubleNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DoubleValue
+import com.sunnychung.lib.multiplatform.kotlite.model.FloatNode
+import com.sunnychung.lib.multiplatform.kotlite.model.FloatValue
+import com.sunnychung.lib.multiplatform.kotlite.model.ShortValue
+import com.sunnychung.lib.multiplatform.kotlite.model.UByteValue
+import com.sunnychung.lib.multiplatform.kotlite.model.UIntNode
+import com.sunnychung.lib.multiplatform.kotlite.model.UIntValue
+import com.sunnychung.lib.multiplatform.kotlite.model.ULongNode
+import com.sunnychung.lib.multiplatform.kotlite.model.ULongValue
+import com.sunnychung.lib.multiplatform.kotlite.model.UShortValue
+import com.sunnychung.lib.multiplatform.kotlite.model.UnsignedNumberValue
 import com.sunnychung.lib.multiplatform.kotlite.model.ElvisOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.EnumEntryNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ExceptionValue
@@ -398,6 +412,14 @@ open class Interpreter(
                                 appendBounded("}")
                             }
                             is ByteArray -> appendBounded("ByteArray(size=${raw.size})")
+                            is ShortArray -> appendBounded("ShortArray(size=${raw.size})")
+                            is IntArray -> appendBounded("IntArray(size=${raw.size})")
+                            is LongArray -> appendBounded("LongArray(size=${raw.size})")
+                            is FloatArray -> appendBounded("FloatArray(size=${raw.size})")
+                            is DoubleArray -> appendBounded("DoubleArray(size=${raw.size})")
+                            is BooleanArray -> appendBounded("BooleanArray(size=${raw.size})")
+                            is CharArray -> appendBounded("CharArray(size=${raw.size})")
+                            is Array<*> -> appendBounded("Array(size=${raw.size})")
                             else -> appendBounded("$className(...)")
                         }
                     } else {
@@ -578,7 +600,10 @@ open class Interpreter(
             is BinaryOpNode -> this.eval()
             is IntegerNode -> this.eval()
             is LongNode -> this.eval()
+            is FloatNode -> this.eval()
             is DoubleNode -> this.eval()
+            is UIntNode -> this.eval()
+            is ULongNode -> this.eval()
             is BooleanNode -> this.eval()
             is NullNode -> this.eval()
             is KPropertyNode -> KPropertyValue(name, symbolTable())
@@ -682,6 +707,16 @@ open class Interpreter(
     fun <T : RuntimeValue, R: RuntimeValue> castType(a: Any, b: Any, calculation: (T, T) -> R): R
         = calculation(a as T, b as T)
 
+    private fun isReferentiallyEqual(r1: RuntimeValue, r2: RuntimeValue): Boolean = when {
+        r1 === r2 -> true
+        r1 is NullValue || r2 is NullValue -> r1 === r2
+        r1 is UnitValue || r2 is UnitValue -> r1 === r2
+        r1 is ClassInstance || r2 is ClassInstance -> r1 === r2
+        r1 is LambdaValue || r2 is LambdaValue -> r1 === r2
+        r1 is PrimitiveValue && r2 is PrimitiveValue -> r1 == r2
+        else -> r1 === r2
+    }
+
     fun BinaryOpNode.eval(): RuntimeValue {
         if (hasFunctionCall == true) {
             val result = call!!.eval()
@@ -694,7 +729,7 @@ open class Interpreter(
             }
         }
 
-        return when (operator) { // TODO overflow
+        return when (operator) {
             "+" -> {
                 val r1 = node1.eval() as RuntimeValue
                 val r2 = node2.eval() as RuntimeValue
@@ -705,6 +740,8 @@ open class Interpreter(
                     StringValue(s1 + s2)
                 } else if (r1 is CharValue && r2 is IntValue) {
                     CharValue(r1.value + r2.value)
+                } else if (r1 is UnsignedNumberValue<*> && r2 is UnsignedNumberValue<*>) {
+                    r1 + r2
                 } else {
                     castType<NumberValue<*>, NumberValue<*>>(r1, r2) { a, b -> a + b }
                 }
@@ -714,35 +751,60 @@ open class Interpreter(
                 val r2 = node2.eval() as RuntimeValue
                 if (r1 is CharValue && r2 is CharValue) {
                     IntValue(r1.value - r2.value)
+                } else if (r1 is CharValue && r2 is IntValue) {
+                    CharValue(r1.value - r2.value)
+                } else if (r1 is UnsignedNumberValue<*> && r2 is UnsignedNumberValue<*>) {
+                    r1 - r2
                 } else {
                     castType<NumberValue<*>, NumberValue<*>>(r1, r2) { a, b -> a - b }
                 }
             }
-            "*" -> castType<NumberValue<*>, NumberValue<*>>(node1.eval(), node2.eval()) { a, b -> a * b }
-            "/" -> castType<NumberValue<*>, NumberValue<*>>(node1.eval(), node2.eval()) { a, b -> a / b }
-            "%" -> castType<NumberValue<*>, NumberValue<*>>(node1.eval(), node2.eval()) { a, b -> a % b }
-
-            "<" -> {
-//                val r1 = node1.eval() as RuntimeValue
-//                val r2 = node2.eval() as RuntimeValue
-//                val r1 = node1.eval() as ComparableRuntimeValue<Comparable<Comparable<*>>>
-//                val r2 = node2.eval() as ComparableRuntimeValue<Comparable<Comparable<*>>>
-//                BooleanValue(r1 < r2)
-                BooleanValue(node1.eval() as ComparableRuntimeValue<Comparable<Comparable<*>>, Comparable<Comparable<*>>> < node2.eval() as ComparableRuntimeValue<Comparable<Comparable<*>>, Comparable<Comparable<*>>>)
-//                if (r1 is )
-//                castType<NumberValue<*>, BooleanValue>(node1.eval(), node2.eval()) { a, b -> BooleanValue(a < b) }
+            "*" -> {
+                val r1 = node1.eval() as RuntimeValue
+                val r2 = node2.eval() as RuntimeValue
+                if (r1 is UnsignedNumberValue<*> && r2 is UnsignedNumberValue<*>) r1 * r2
+                else castType<NumberValue<*>, NumberValue<*>>(r1, r2) { a, b -> a * b }
             }
-            "<=" -> BooleanValue(node1.eval() as ComparableRuntimeValue<Comparable<Comparable<*>>, Comparable<Comparable<*>>> <= node2.eval() as ComparableRuntimeValue<Comparable<Comparable<*>>, Comparable<Comparable<*>>>)
-            ">" -> BooleanValue(node1.eval() as ComparableRuntimeValue<Comparable<Comparable<*>>, Comparable<Comparable<*>>> > node2.eval() as ComparableRuntimeValue<Comparable<Comparable<*>>, Comparable<Comparable<*>>>)
-            ">=" -> BooleanValue(node1.eval() as ComparableRuntimeValue<Comparable<Comparable<*>>, Comparable<Comparable<*>>> >= node2.eval() as ComparableRuntimeValue<Comparable<Comparable<*>>, Comparable<Comparable<*>>>)
+            "/" -> {
+                val r1 = node1.eval() as RuntimeValue
+                val r2 = node2.eval() as RuntimeValue
+                if (r1 is UnsignedNumberValue<*> && r2 is UnsignedNumberValue<*>) r1 / r2
+                else castType<NumberValue<*>, NumberValue<*>>(r1, r2) { a, b -> a / b }
+            }
+            "%" -> {
+                val r1 = node1.eval() as RuntimeValue
+                val r2 = node2.eval() as RuntimeValue
+                if (r1 is UnsignedNumberValue<*> && r2 is UnsignedNumberValue<*>) r1 % r2
+                else castType<NumberValue<*>, NumberValue<*>>(r1, r2) { a, b -> a % b }
+            }
+
+            "<", "<=", ">", ">=" -> {
+                val r1 = node1.eval() as RuntimeValue
+                val r2 = node2.eval() as RuntimeValue
+                if (r1 is NumberValue<*> && r2 is NumberValue<*>) {
+                    BooleanValue(r1.ieeeRelational(operator, r2))
+                } else {
+                    @Suppress("UNCHECKED_CAST")
+                    val cmp = (r1 as ComparableRuntimeValue<Comparable<Comparable<*>>, Comparable<Comparable<*>>>)
+                        .compareTo(r2 as ComparableRuntimeValue<Comparable<Comparable<*>>, Comparable<Comparable<*>>>)
+                    BooleanValue(
+                        when (operator) {
+                            "<" -> cmp < 0
+                            "<=" -> cmp <= 0
+                            ">" -> cmp > 0
+                            else -> cmp >= 0
+                        }
+                    )
+                }
+            }
             "==" -> {
                 val r1 = node1.eval() as RuntimeValue
                 val r2 = node2.eval() as RuntimeValue
-//                if (r1 is NullValue || r2 is NullValue) {
-//                    return BooleanValue(r1 == r2)
-//                }
+                if (isIeeeEquality && r1 is NumberValue<*> && r2 is NumberValue<*>) {
+                    return BooleanValue(r1.ieeeEquals(r2))
+                }
                 if (r1 is NumberValue<*> && r2 is NumberValue<*>) {
-                    return castType<NumberValue<*>, BooleanValue>(r1, r2) { a, b -> BooleanValue(a == b) }
+                    return BooleanValue(r1 == r2)
                 }
                 if (r1 is ClassInstance) {
                     r1.clazz!!.getSpecialFunction(SpecialFunction.Name.Equals)?.let { func ->
@@ -755,11 +817,11 @@ open class Interpreter(
             "!=" -> {
                 val r1 = node1.eval() as RuntimeValue
                 val r2 = node2.eval() as RuntimeValue
-//                if (r1 is NullValue || r2 is NullValue) {
-//                    return BooleanValue(r1 != r2)
-//                }
+                if (isIeeeEquality && r1 is NumberValue<*> && r2 is NumberValue<*>) {
+                    return BooleanValue(!r1.ieeeEquals(r2))
+                }
                 if (r1 is NumberValue<*> && r2 is NumberValue<*>) {
-                    return castType<NumberValue<*>, BooleanValue>(r1, r2) { a, b -> BooleanValue(a != b) }
+                    return BooleanValue(r1 != r2)
                 }
                 if (r1 is ClassInstance) {
                     r1.clazz!!.getSpecialFunction(SpecialFunction.Name.Equals)?.let { func ->
@@ -769,6 +831,16 @@ open class Interpreter(
                     }
                 }
                 return BooleanValue(r1 != r2)
+            }
+            "===" -> {
+                val r1 = node1.eval() as RuntimeValue
+                val r2 = node2.eval() as RuntimeValue
+                BooleanValue(isReferentiallyEqual(r1, r2))
+            }
+            "!==" -> {
+                val r1 = node1.eval() as RuntimeValue
+                val r2 = node2.eval() as RuntimeValue
+                BooleanValue(!isReferentiallyEqual(r1, r2))
             }
 
             "||" -> castType<BooleanValue, BooleanValue>(node1.eval()) { a -> if (a.value) BooleanValue(true) else node2.eval() as BooleanValue }
@@ -783,12 +855,14 @@ open class Interpreter(
         val literal = when (operand) {
             is IntegerNode -> operand.position
             is LongNode -> operand.position
+            is FloatNode -> operand.position
             is DoubleNode -> operand.position
             else -> return value
         }
         return when (value) {
             is IntValue -> IntValue(value.value, symbolTable(), literal)
             is LongValue -> LongValue(value.value, symbolTable(), literal)
+            is FloatValue -> FloatValue(value.value, symbolTable(), literal)
             is DoubleValue -> DoubleValue(value.value, symbolTable(), literal)
             else -> value
         }
@@ -805,25 +879,73 @@ open class Interpreter(
         }
         return when (result) {
             is NumberValue<*> -> when (operator) {
-                "+" -> signedLiteral(IntValue(0) + result, node)
-                "-" -> signedLiteral(IntValue(0) - result, node)
+                "+" -> signedLiteral(result.unaryPlusValue(), node)
+                "-" -> signedLiteral(result.unaryMinusValue(), node)
                 "pre++" -> {
-                    val newValue = result + IntValue(1)
+                    val newValue = result.incValue()
                     node!!.write(newValue)
                     newValue
                 }
                 "pre--" -> {
-                    val newValue = result - IntValue(1)
+                    val newValue = result.decValue()
                     node!!.write(newValue)
                     newValue
                 }
                 "post++" -> {
-                    val newValue = result + IntValue(1)
+                    val newValue = result.incValue()
                     node!!.write(newValue)
                     result
                 }
                 "post--" -> {
-                    val newValue = result - IntValue(1)
+                    val newValue = result.decValue()
+                    node!!.write(newValue)
+                    result
+                }
+                else -> throw UnsupportedOperationException()
+            }
+
+            is UnsignedNumberValue<*> -> when (operator) {
+                "pre++" -> {
+                    val newValue = result.incValue()
+                    node!!.write(newValue)
+                    newValue
+                }
+                "pre--" -> {
+                    val newValue = result.decValue()
+                    node!!.write(newValue)
+                    newValue
+                }
+                "post++" -> {
+                    val newValue = result.incValue()
+                    node!!.write(newValue)
+                    result
+                }
+                "post--" -> {
+                    val newValue = result.decValue()
+                    node!!.write(newValue)
+                    result
+                }
+                else -> throw UnsupportedOperationException()
+            }
+
+            is CharValue -> when (operator) {
+                "pre++" -> {
+                    val newValue = CharValue(result.value + 1)
+                    node!!.write(newValue)
+                    newValue
+                }
+                "pre--" -> {
+                    val newValue = CharValue(result.value - 1)
+                    node!!.write(newValue)
+                    newValue
+                }
+                "post++" -> {
+                    val newValue = CharValue(result.value + 1)
+                    node!!.write(newValue)
+                    result
+                }
+                "post--" -> {
+                    val newValue = CharValue(result.value - 1)
                     node!!.write(newValue)
                     result
                 }
@@ -857,19 +979,49 @@ open class Interpreter(
         else -> null
     }
 
+    private fun extractSignedLiteralLong(node: ASTNode, evaluated: Any): Long = when (node) {
+        is IntegerNode -> literals[node.position.index]?.toLong() ?: node.value.toLong()
+        is UnaryOpNode -> (node.node as? IntegerNode)?.let { lit ->
+            val v = literals[lit.position.index]?.toLong() ?: lit.value.toLong()
+            if (node.operator == "-") -v else v
+        } ?: (evaluated as IntValue).value.toLong()
+        else -> (evaluated as IntValue).value.toLong()
+    }
+
     private fun coerceByteLiteralAtRuntime(node: ASTNode, evaluated: Any, declared: DataType): ByteValue {
-        val raw = when (node) {
-            is IntegerNode -> literals[node.position.index]?.toLong() ?: node.value.toLong()
-            is UnaryOpNode -> (node.node as? IntegerNode)?.let { lit ->
-                val v = literals[lit.position.index]?.toLong() ?: lit.value.toLong()
-                if (node.operator == "-") -v else v
-            } ?: (evaluated as IntValue).value.toLong()
-            else -> (evaluated as IntValue).value.toLong()
-        }
+        val raw = extractSignedLiteralLong(node, evaluated)
         if (raw !in Byte.MIN_VALUE.toLong()..Byte.MAX_VALUE.toLong()) {
             throw RuntimeException("The integer value $raw cannot be assigned to a Byte due to out of range")
         }
         return ByteValue(raw.toByte(), symbolTable())
+    }
+
+    private fun coerceShortLiteralAtRuntime(node: ASTNode, evaluated: Any): ShortValue {
+        val raw = extractSignedLiteralLong(node, evaluated)
+        if (raw !in Short.MIN_VALUE.toLong()..Short.MAX_VALUE.toLong()) {
+            throw RuntimeException("The integer value $raw cannot be assigned to a Short due to out of range")
+        }
+        return ShortValue(raw.toShort(), symbolTable())
+    }
+
+    private fun coerceNumericLiteralAtRuntime(node: ASTNode, evaluated: Any, declared: DataType): RuntimeValue = when {
+        isValidIntegerLiteralAssignToByte(node, declared) -> coerceByteLiteralAtRuntime(node, evaluated, declared)
+        isValidIntegerLiteralAssignToShort(node, declared) -> coerceShortLiteralAtRuntime(node, evaluated)
+        isValidUnsignedLiteralAssignToUByte(node, declared) -> {
+            val v = (evaluated as UIntValue).value
+            if (v > UByte.MAX_VALUE.toUInt()) throw RuntimeException("The unsigned value $v cannot be assigned to a UByte due to out of range")
+            UByteValue(v.toUByte(), symbolTable())
+        }
+        isValidUnsignedLiteralAssignToUShort(node, declared) -> {
+            val v = (evaluated as UIntValue).value
+            if (v > UShort.MAX_VALUE.toUInt()) throw RuntimeException("The unsigned value $v cannot be assigned to a UShort due to out of range")
+            UShortValue(v.toUShort(), symbolTable())
+        }
+        isValidUnsignedLiteralAssignToULong(node, declared) -> {
+            val v = (evaluated as UIntValue).value
+            ULongValue(v.toULong(), symbolTable(), (node as? UIntNode)?.position)
+        }
+        else -> evaluated as RuntimeValue
     }
 
     fun PropertyDeclarationNode.eval() {
@@ -906,9 +1058,7 @@ open class Interpreter(
                 initialValue.eval()
             }
             symbolTable.declareProperty(position, name, type, isMutable)
-            if (isValidIntegerLiteralAssignToByte(initialValue, declared)) {
-                value = coerceByteLiteralAtRuntime(initialValue, value, declared)
-            }
+            value = coerceNumericLiteralAtRuntime(initialValue, value, declared)
             symbolTable.assign(name, value as RuntimeValue)
         } else {
             symbolTable.declareProperty(position, name, type, isMutable)
@@ -1014,17 +1164,15 @@ open class Interpreter(
         }
 
         val finalResult = if (operator == "=") {
-            val targetType = subject.declaredType()
-            if (targetType isPrimitiveTypeOf PrimitiveTypeName.Byte && result !is ByteValue) {
-                if (isValidIntegerLiteralAssignToByte(value, targetType)) {
-                    coerceByteLiteralAtRuntime(value, result, targetType)
-                } else {
-                    throw RuntimeException("The integer value cannot be assigned to a Byte due to out of range")
-                }
-            } else if (targetType isPrimitiveTypeOf PrimitiveTypeName.Long && result !is LongValue && isValidIntegerLiteralAssignToLong(value, targetType)) {
-                evalCoercedLongLiteral(value) ?: result
-            } else {
+            if (assignFunctionCall != null) {
                 result
+            } else {
+                val targetType = subject.declaredType()
+                if (targetType isPrimitiveTypeOf PrimitiveTypeName.Long && result !is LongValue && isValidIntegerLiteralAssignToLong(value, targetType)) {
+                    evalCoercedLongLiteral(value) ?: result
+                } else {
+                    coerceNumericLiteralAtRuntime(value, result, targetType)
+                }
             }
         } else {
             val existing = read()
@@ -1039,14 +1187,16 @@ open class Interpreter(
                         val s2 = result.convertToString()
                         activeInvocation?.chargeAllocation(s1.length.toLong() + s2.length.toLong(), 2L, 40L, position)
                         StringValue(s1 + s2)
-                    }  else {
+                    } else if (existing is UnsignedNumberValue<*>) {
+                        existing + result as UnsignedNumberValue<*>
+                    } else {
                         (existing as NumberValue<*>) + result as NumberValue<*>
                     }
                 }
-                "-=" -> (existing as NumberValue<*>) - result as NumberValue<*>
-                "*=" -> (existing as NumberValue<*>) * result as NumberValue<*>
-                "/=" -> (existing as NumberValue<*>) / result as NumberValue<*>
-                "%=" -> (existing as NumberValue<*>) % result as NumberValue<*>
+                "-=" -> if (existing is UnsignedNumberValue<*>) existing - result as UnsignedNumberValue<*> else (existing as NumberValue<*>) - result as NumberValue<*>
+                "*=" -> if (existing is UnsignedNumberValue<*>) existing * result as UnsignedNumberValue<*> else (existing as NumberValue<*>) * result as NumberValue<*>
+                "/=" -> if (existing is UnsignedNumberValue<*>) existing / result as UnsignedNumberValue<*> else (existing as NumberValue<*>) / result as NumberValue<*>
+                "%=" -> if (existing is UnsignedNumberValue<*>) existing % result as UnsignedNumberValue<*> else (existing as NumberValue<*>) % result as NumberValue<*>
                 else -> throw UnsupportedOperationException()
             }
             newResult
@@ -2188,8 +2338,74 @@ open class Interpreter(
                 val isType = type.isAssignableFrom(n1.type())
                 BooleanValue(if (functionName == "is") isType else !isType)
             }
+            "shl", "shr", "ushr", "and", "or", "xor" -> {
+                val n2 = node2.eval() as RuntimeValue
+                evalBuiltinBitwiseInfix(functionName, n1, n2)
+            }
             else -> throw RuntimeException("Unknown infix function `$functionName`")
         }
+    }
+
+    private fun evalBuiltinBitwiseInfix(op: String, a: RuntimeValue, b: RuntimeValue): RuntimeValue = when (op) {
+        "shl" -> {
+            val shift = (b as IntValue).value
+            when (a) {
+                is IntValue -> IntValue(a.value shl shift)
+                is LongValue -> LongValue(a.value shl shift)
+                is UIntValue -> UIntValue(a.value shl shift, symbolTable())
+                is ULongValue -> ULongValue(a.value shl shift, symbolTable())
+                else -> throw RuntimeException("Unsupported `shl` receiver `${a.type().descriptiveName}`")
+            }
+        }
+        "shr" -> {
+            val shift = (b as IntValue).value
+            when (a) {
+                is IntValue -> IntValue(a.value shr shift)
+                is LongValue -> LongValue(a.value shr shift)
+                is UIntValue -> UIntValue(a.value shr shift, symbolTable())
+                is ULongValue -> ULongValue(a.value shr shift, symbolTable())
+                else -> throw RuntimeException("Unsupported `shr` receiver `${a.type().descriptiveName}`")
+            }
+        }
+        "ushr" -> {
+            val shift = (b as IntValue).value
+            when (a) {
+                is IntValue -> IntValue(a.value ushr shift)
+                is LongValue -> LongValue(a.value ushr shift)
+                else -> throw RuntimeException("Unsupported `ushr` receiver `${a.type().descriptiveName}`")
+            }
+        }
+        "and" -> when (a) {
+            is IntValue -> IntValue(a.value and (b as IntValue).value)
+            is LongValue -> LongValue(a.value and (b as LongValue).value)
+            is UByteValue -> UByteValue(a.value and (b as UByteValue).value, symbolTable())
+            is UShortValue -> UShortValue(a.value and (b as UShortValue).value, symbolTable())
+            is UIntValue -> UIntValue(a.value and (b as UIntValue).value, symbolTable())
+            is ULongValue -> ULongValue(a.value and (b as ULongValue).value, symbolTable())
+            is BooleanValue -> BooleanValue(a.value and (b as BooleanValue).value)
+            else -> throw RuntimeException("Unsupported `and` receiver `${a.type().descriptiveName}`")
+        }
+        "or" -> when (a) {
+            is IntValue -> IntValue(a.value or (b as IntValue).value)
+            is LongValue -> LongValue(a.value or (b as LongValue).value)
+            is UByteValue -> UByteValue(a.value or (b as UByteValue).value, symbolTable())
+            is UShortValue -> UShortValue(a.value or (b as UShortValue).value, symbolTable())
+            is UIntValue -> UIntValue(a.value or (b as UIntValue).value, symbolTable())
+            is ULongValue -> ULongValue(a.value or (b as ULongValue).value, symbolTable())
+            is BooleanValue -> BooleanValue(a.value or (b as BooleanValue).value)
+            else -> throw RuntimeException("Unsupported `or` receiver `${a.type().descriptiveName}`")
+        }
+        "xor" -> when (a) {
+            is IntValue -> IntValue(a.value xor (b as IntValue).value)
+            is LongValue -> LongValue(a.value xor (b as LongValue).value)
+            is UByteValue -> UByteValue(a.value xor (b as UByteValue).value, symbolTable())
+            is UShortValue -> UShortValue(a.value xor (b as UShortValue).value, symbolTable())
+            is UIntValue -> UIntValue(a.value xor (b as UIntValue).value, symbolTable())
+            is ULongValue -> ULongValue(a.value xor (b as ULongValue).value, symbolTable())
+            is BooleanValue -> BooleanValue(a.value xor (b as BooleanValue).value)
+            else -> throw RuntimeException("Unsupported `xor` receiver `${a.type().descriptiveName}`")
+        }
+        else -> throw RuntimeException("Unknown bitwise infix `$op`")
     }
 
     fun ElvisOpNode.eval(): RuntimeValue {
@@ -2503,7 +2719,10 @@ open class Interpreter(
 
     fun IntegerNode.eval() = IntValue(literals[position.index]?.toInt() ?: value, symbolTable(), position)
     fun LongNode.eval() = LongValue(literals[position.index]?.toLong() ?: value, symbolTable(), position)
+    fun FloatNode.eval() = FloatValue(literals[position.index]?.toFloat() ?: value, symbolTable(), position)
     fun DoubleNode.eval() = DoubleValue(literals[position.index]?.toDouble() ?: value, symbolTable(), position)
+    fun UIntNode.eval() = UIntValue(value, symbolTable(), position)
+    fun ULongNode.eval() = ULongValue(value, symbolTable(), position)
     fun BooleanNode.eval() = BooleanValue(value)
     fun CharNode.eval() = CharValue(value)
     fun NullNode.eval() = NullValue

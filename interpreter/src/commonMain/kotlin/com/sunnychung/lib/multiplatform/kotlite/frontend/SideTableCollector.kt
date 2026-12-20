@@ -23,6 +23,9 @@ import com.sunnychung.lib.multiplatform.kotlite.model.DeclarationsNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DestructuringDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DoWhileNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DoubleNode
+import com.sunnychung.lib.multiplatform.kotlite.model.FloatNode
+import com.sunnychung.lib.multiplatform.kotlite.model.UIntNode
+import com.sunnychung.lib.multiplatform.kotlite.model.ULongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ElvisOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.EnumEntryNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ForNode
@@ -368,7 +371,10 @@ internal object SideTableCollector {
             is IntegerNode -> "Int"
             is BooleanNode -> "Boolean"
             is LongNode -> "Long"
+            is FloatNode -> "Float"
             is DoubleNode -> "Double"
+            is UIntNode -> "UInt"
+            is ULongNode -> "ULong"
             is CharNode -> "Char"
             is StringNode, is StringLiteralNode -> "String"
             is NullNode -> "Nothing?"
@@ -384,9 +390,28 @@ internal object SideTableCollector {
         fun walkExprOrStmt(node: ASTNode?, acc: DeclAccumulator?, moduleId: String, callerId: String) {
             if (node == null) return
             when (node) {
-                is IntegerNode, is BooleanNode, is ValueNode -> {}
-                is LongNode -> addFeature(acc, moduleId, "types.long")
+                is IntegerNode -> {
+                    if (node.radix == 16) addFeature(acc, moduleId, "syntax.hex-literal")
+                    else if (node.radix == 2) addFeature(acc, moduleId, "syntax.binary-literal")
+                }
+                is BooleanNode, is ValueNode -> {}
+                is LongNode -> {
+                    addFeature(acc, moduleId, "types.long")
+                    if (node.radix == 16) addFeature(acc, moduleId, "syntax.hex-literal")
+                    else if (node.radix == 2) addFeature(acc, moduleId, "syntax.binary-literal")
+                }
+                is FloatNode -> addFeature(acc, moduleId, "types.float")
                 is DoubleNode -> addFeature(acc, moduleId, "types.double")
+                is UIntNode -> {
+                    addFeature(acc, moduleId, "types.uint")
+                    if (node.radix == 16) addFeature(acc, moduleId, "syntax.hex-literal")
+                    else if (node.radix == 2) addFeature(acc, moduleId, "syntax.binary-literal")
+                }
+                is ULongNode -> {
+                    addFeature(acc, moduleId, "types.ulong")
+                    if (node.radix == 16) addFeature(acc, moduleId, "syntax.hex-literal")
+                    else if (node.radix == 2) addFeature(acc, moduleId, "syntax.binary-literal")
+                }
                 is CharNode -> addFeature(acc, moduleId, "types.char")
                 is StringLiteralNode -> addFeature(acc, moduleId, "types.string")
                 is StringNode -> {
@@ -469,6 +494,11 @@ internal object SideTableCollector {
                         val ownerType = node.resolvedOwnerTypeName
                         val memberName = (node.function as? NavigationNode)?.member?.name
                             ?: (node.function as? VariableReferenceNode)?.variableName
+                        if (memberName in setOf("shl", "shr", "ushr")) {
+                            addFeature(acc, moduleId, "calls.shifts")
+                        } else if (memberName in setOf("and", "or", "xor", "inv")) {
+                            addFeature(acc, moduleId, "calls.bitwise")
+                        }
                         val userMemberTargetId = if (node.callableType == CallableType.ClassMemberFunction && ownerType != null) {
                             memberIdByOwnerAndRef["$ownerType::$targetRef"]
                         } else null
@@ -544,6 +574,9 @@ internal object SideTableCollector {
                         walkExprOrStmt(opCall, acc, moduleId, callerId)
                         return
                     }
+                    if (node.operator == "===" || node.operator == "!==") {
+                        addFeature(acc, moduleId, "checks.identity-equality")
+                    }
                     if (node.operator == "==" || node.operator == "!=") {
                         val t1 = exprStaticTypeName(node.node1)
                         val t2 = exprStaticTypeName(node.node2)
@@ -608,6 +641,11 @@ internal object SideTableCollector {
                 is InfixFunctionCallNode -> {
                     if (node.functionName !in setOf("is", "!is", "in", "!in")) {
                         addFeature(acc, moduleId, "calls.infix")
+                    }
+                    if (node.functionName in setOf("shl", "shr", "ushr")) {
+                        addFeature(acc, moduleId, "calls.shifts")
+                    } else if (node.functionName in setOf("and", "or", "xor")) {
+                        addFeature(acc, moduleId, "calls.bitwise")
                     }
                     if (node.call != null) {
                         walkExprOrStmt(node.call, acc, moduleId, callerId)

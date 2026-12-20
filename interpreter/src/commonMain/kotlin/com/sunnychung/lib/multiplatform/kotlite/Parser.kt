@@ -24,6 +24,9 @@ import com.sunnychung.lib.multiplatform.kotlite.model.ClassPrimaryConstructorNod
 import com.sunnychung.lib.multiplatform.kotlite.model.ContinueNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DoWhileNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DoubleNode
+import com.sunnychung.lib.multiplatform.kotlite.model.FloatNode
+import com.sunnychung.lib.multiplatform.kotlite.model.UIntNode
+import com.sunnychung.lib.multiplatform.kotlite.model.ULongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ElvisOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.EnumEntryNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ForNode
@@ -401,6 +404,32 @@ open class Parser(protected val lexer: Lexer) {
      *     {unaryPrefix} postfixUnaryExpression
      *
      */
+    private fun literalRadixOf(token: Token): Int {
+        val code = lexer.code
+        val start = token.position.index
+        val end = token.endExclusive.index
+        if (start >= 0 && start + 1 < end && start + 1 < code.length && code[start] == '0') {
+            return when (code[start + 1]) {
+                'x', 'X' -> 16
+                'b', 'B' -> 2
+                else -> 10
+            }
+        }
+        return 10
+    }
+
+    private fun hasExplicitLongSuffix(token: Token): Boolean {
+        val code = lexer.code
+        val end = token.endExclusive.index
+        return end > token.position.index && end - 1 < code.length && code[end - 1] == 'L'
+    }
+
+    private fun isPostfixSuffixStarter(token: Token): Boolean = when {
+        token.type == TokenType.Operator && token.value in setOf(".", "?.", "(", "[", "++", "--", "!") -> true
+        token.type == TokenType.Symbol && token.value == "{" -> true
+        else -> false
+    }
+
     fun prefixUnaryExpression(): ASTNode {
         val nodes = mutableListOf<UnaryOpNode>()
         var label: LabelNode? = null
@@ -415,6 +444,36 @@ open class Parser(protected val lexer: Lexer) {
                 label = curr
             }
         } while (curr != null)
+        // Kotlin signed minimum literals: `-2147483648` is Int.MIN_VALUE and `-9223372036854775808[L]` is Long.MIN_VALUE.
+        if (nodes.isNotEmpty() && nodes.last().operator == "-") {
+            val t = currentToken
+            val next = peekNextToken()
+            if (!isPostfixSuffixStarter(next)) {
+                if (t.type == TokenType.LongMinMagnitude) {
+                    eat(TokenType.LongMinMagnitude)
+                    recordLiteralPosition(t.position.index)
+                    val folded = LongNode(t.position, Long.MIN_VALUE, radix = 10, hasExplicitLongSuffix = t.value as Boolean)
+                    nodes.removeAt(nodes.lastIndex)
+                    return if (nodes.isNotEmpty()) {
+                        nodes.last().node = folded
+                        nodes.first()
+                    } else {
+                        folded
+                    }
+                } else if (t.type == TokenType.Long && t.value == 2147483648L && literalRadixOf(t) == 10 && !hasExplicitLongSuffix(t)) {
+                    eat(TokenType.Long)
+                    recordLiteralPosition(t.position.index)
+                    val folded = IntegerNode(t.position, Int.MIN_VALUE, radix = 10)
+                    nodes.removeAt(nodes.lastIndex)
+                    return if (nodes.isNotEmpty()) {
+                        nodes.last().node = folded
+                        nodes.first()
+                    } else {
+                        folded
+                    }
+                }
+            }
+        }
         val expr = postfixUnaryExpression(label = label)
         if (nodes.isNotEmpty()) {
             nodes.last().node = expr
@@ -1182,17 +1241,40 @@ open class Parser(protected val lexer: Lexer) {
             TokenType.Integer -> {
                 eat(TokenType.Integer)
                 recordLiteralPosition(currentToken.position.index)
-                return IntegerNode(currentToken.position, currentToken.value as Int)
+                return IntegerNode(currentToken.position, currentToken.value as Int, radix = literalRadixOf(currentToken))
             }
             TokenType.Long -> {
                 eat(TokenType.Long)
                 recordLiteralPosition(currentToken.position.index)
-                return LongNode(currentToken.position, currentToken.value as Long)
+                return LongNode(
+                    currentToken.position,
+                    currentToken.value as Long,
+                    radix = literalRadixOf(currentToken),
+                    hasExplicitLongSuffix = hasExplicitLongSuffix(currentToken),
+                )
+            }
+            TokenType.Float -> {
+                eat(TokenType.Float)
+                recordLiteralPosition(currentToken.position.index)
+                return FloatNode(currentToken.position, currentToken.value as Float)
             }
             TokenType.Double -> {
                 eat(TokenType.Double)
                 recordLiteralPosition(currentToken.position.index)
                 return DoubleNode(currentToken.position, currentToken.value as Double)
+            }
+            TokenType.UInt -> {
+                eat(TokenType.UInt)
+                recordLiteralPosition(currentToken.position.index)
+                return UIntNode(currentToken.position, currentToken.value as UInt, radix = literalRadixOf(currentToken))
+            }
+            TokenType.ULong -> {
+                eat(TokenType.ULong)
+                recordLiteralPosition(currentToken.position.index)
+                return ULongNode(currentToken.position, currentToken.value as ULong, radix = literalRadixOf(currentToken))
+            }
+            TokenType.LongMinMagnitude -> {
+                throw ParseException(position = currentToken.position, message = "Long literal `9223372036854775808` is out of range.")
             }
             TokenType.Char -> {
                 eat(TokenType.Char)

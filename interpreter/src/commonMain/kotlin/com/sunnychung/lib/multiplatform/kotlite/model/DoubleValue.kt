@@ -15,13 +15,10 @@ class DoubleValue(
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is DoubleValue) return false
-
-        if (value != other.value) return false
-
-        return true
+        return value.toBits() == other.value.toBits()
     }
 
     override fun hashCode(): Int {
-        return value.hashCode()
+        return value.toBits().hashCode()
     }
 }

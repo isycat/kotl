@@ -199,19 +199,132 @@ open class Lexer(val filename: String, val code: String, val isParseComment: Boo
         throw ParseException(message = "Unterminated block comment", position = startPos)
     }
 
+    private fun Char.isHexDigit(): Boolean =
+        this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
+
+    private fun Char.isBinaryDigit(): Boolean =
+        this == '0' || this == '1'
+
+    private fun Char.isNumberSuffixTailChar(): Boolean =
+        this.isLetterOrDigit() || this == '_'
+
+    private fun readRadixDigits(isDigitChar: (Char) -> Boolean, radixName: String, startPos: SourcePosition): String {
+        val first = currentChar()
+        if (first == null || !isDigitChar(first)) {
+            throw ParseException(position = startPos, message = "Invalid $radixName literal: expected a digit after prefix.")
+        }
+        val sb = StringBuilder()
+        var lastWasUnderscore = false
+        while (true) {
+            val c = currentChar() ?: break
+            when {
+                isDigitChar(c) -> {
+                    sb.append(c)
+                    lastWasUnderscore = false
+                }
+                c == '_' -> {
+                    lastWasUnderscore = true
+                }
+                else -> break
+            }
+            advanceChar()
+        }
+        if (lastWasUnderscore) {
+            throw ParseException(position = makeSourcePosition(), message = "Invalid trailing underscore in $radixName literal.")
+        }
+        return sb.toString()
+    }
+
+    private fun readIntegerSuffix(position: SourcePosition, allowFloat: Boolean): String {
+        val c = currentChar() ?: return ""
+        return when (c) {
+            'f', 'F' -> {
+                if (!allowFloat) {
+                    throw ParseException(position = position, message = "Floating-point suffix `$c` is not valid on this literal.")
+                }
+                advanceChar()
+                if (currentChar()?.isNumberSuffixTailChar() == true) {
+                    throw ParseException(position = makeSourcePosition(), message = "Invalid number literal suffix.")
+                }
+                "f"
+            }
+            'L' -> {
+                advanceChar()
+                if (currentChar()?.isNumberSuffixTailChar() == true) {
+                    throw ParseException(position = makeSourcePosition(), message = "Invalid Long literal suffix.")
+                }
+                "L"
+            }
+            'u', 'U' -> {
+                advanceChar()
+                val isULong = currentChar() == 'L'
+                if (isULong) advanceChar()
+                if (currentChar()?.isNumberSuffixTailChar() == true) {
+                    throw ParseException(position = makeSourcePosition(), message = "Invalid unsigned literal suffix.")
+                }
+                if (isULong) "uL" else "u"
+            }
+            'l' -> throw ParseException(position = makeSourcePosition(), message = "Use uppercase `L` instead of `l` for Long literals.")
+            'd', 'D' -> throw ParseException(position = makeSourcePosition(), message = "Suffix `$c` is not valid in Kotlin number literals.")
+            else -> {
+                if (!allowFloat && c.isNumberSuffixTailChar()) {
+                    throw ParseException(position = makeSourcePosition(), message = "Invalid character `$c` in integer literal.")
+                }
+                ""
+            }
+        }
+    }
+
     internal fun readNumber(): Token {
         try {
             val position = makeSourcePosition()
+            if (currentChar() == '0' && (nextChar() == 'x' || nextChar() == 'X' || nextChar() == 'b' || nextChar() == 'B')) {
+                val isHex = nextChar() == 'x' || nextChar() == 'X'
+                val radix = if (isHex) 16 else 2
+                val radixName = if (isHex) "hexadecimal" else "binary"
+                advanceChar() // eat '0'
+                advanceChar() // eat 'x'/'b'
+                val digits = readRadixDigits(
+                    isDigitChar = if (isHex) { ch -> ch.isHexDigit() } else { ch -> ch.isBinaryDigit() },
+                    radixName = radixName,
+                    startPos = position,
+                )
+                val suffix = readIntegerSuffix(position, allowFloat = false)
+                val uVal = digits.toULongOrNull(radix)
+                    ?: throw ParseException(position = makeSourcePosition(), message = "Number `$digits` ($radixName) is out of range.")
+                return when (suffix) {
+                    "uL" -> Token(TokenType.ULong, uVal, position, makeSourcePosition())
+                    "u" -> if (uVal > UInt.MAX_VALUE.toULong()) {
+                        Token(TokenType.ULong, uVal, position, makeSourcePosition())
+                    } else {
+                        Token(TokenType.UInt, uVal.toUInt(), position, makeSourcePosition())
+                    }
+                    "L" -> {
+                        if (uVal > Long.MAX_VALUE.toULong()) {
+                            throw ParseException(position = makeSourcePosition(), message = "Long `$digits` ($radixName) is out of range.")
+                        }
+                        Token(TokenType.Long, uVal.toLong(), position, makeSourcePosition())
+                    }
+                    else -> {
+                        if (uVal > Long.MAX_VALUE.toULong()) {
+                            throw ParseException(position = makeSourcePosition(), message = "Number `$digits` ($radixName) is out of range.")
+                        } else if (uVal > Int.MAX_VALUE.toULong()) {
+                            Token(TokenType.Long, uVal.toLong(), position, makeSourcePosition())
+                        } else {
+                            Token(TokenType.Integer, uVal.toInt(), position, makeSourcePosition())
+                        }
+                    }
+                }
+            }
+
             val number = readDigits()
-            val isLong = currentChar() == 'L'
-            if (isLong) advanceChar()
-            val fraction = if (!isLong && currentChar() == '.' && nextChar()?.isDigit() == true) {
+            val fraction = if (currentChar() == '.' && nextChar()?.isDigit() == true) {
                 advanceChar() // eat the '.'
                 ".${readDigits()}"
             } else {
                 ""
             }
-            val exponent = if (!isLong && isExponentAhead()) {
+            val exponent = if (isExponentAhead()) {
                 val sign = nextChar()?.takeIf { it == '+' || it == '-' }?.toString() ?: ""
                 advanceChar() // eat the 'e'
                 if (sign.isNotEmpty()) advanceChar()
@@ -219,20 +332,57 @@ open class Lexer(val filename: String, val code: String, val isParseComment: Boo
             } else {
                 ""
             }
-            if (fraction.isEmpty() && exponent.isEmpty()) { // is an integral number
-                if (number.length > 19) throw ParseException(position = makeSourcePosition(), message = "Number `$number` is too big.")
-                if (isLong || compareString(number, "2147483647") > 0) { // FIXME -2147483648 should not be casted to Long
-                    val value = number.toLongOrNull() ?: throw ParseException(position = makeSourcePosition(), message = "Long `$number` is invalid.")
-                    return Token(TokenType.Long, value, position, makeSourcePosition())
-                } else {
-                    val value = number.toIntOrNull() ?: throw ParseException(position = makeSourcePosition(), message = "Integer `$number` is invalid.")
-                    return Token(TokenType.Integer, value, position, makeSourcePosition())
+            if (fraction.isNotEmpty() || exponent.isNotEmpty()) {
+                val written = "$number$fraction$exponent"
+                when (val c = currentChar()) {
+                    'f', 'F' -> {
+                        advanceChar()
+                        if (currentChar()?.isNumberSuffixTailChar() == true) {
+                            throw ParseException(position = makeSourcePosition(), message = "Invalid float literal suffix.")
+                        }
+                        val value = written.toFloatOrNull()?.takeIf { it.isFinite() }
+                            ?: throw ParseException(position = makeSourcePosition(), message = "Float `$written` is out of range.")
+                        return Token(TokenType.Float, value, position, makeSourcePosition())
+                    }
+                    'L', 'l', 'u', 'U', 'd', 'D' ->
+                        throw ParseException(position = makeSourcePosition(), message = "Invalid suffix `$c` on floating-point literal `$written`.")
+                    else -> {
+                        val value = written.toDoubleOrNull()?.takeIf { it.isFinite() }
+                            ?: throw ParseException(position = makeSourcePosition(), message = "Double `$written` is out of range.")
+                        return Token(TokenType.Double, value, position, makeSourcePosition())
+                    }
                 }
             }
-            val written = "$number$fraction$exponent"
-            val value = written.toDoubleOrNull()?.takeIf { it.isFinite() }
-                ?: throw ParseException(position = makeSourcePosition(), message = "Double `$written` is out of range.")
-            return Token(TokenType.Double, value, position, makeSourcePosition())
+
+            val suffix = readIntegerSuffix(position, allowFloat = true)
+            if (suffix == "f") {
+                val value = number.toFloatOrNull()?.takeIf { it.isFinite() }
+                    ?: throw ParseException(position = makeSourcePosition(), message = "Float `$number` is out of range.")
+                return Token(TokenType.Float, value, position, makeSourcePosition())
+            }
+            if (suffix == "u" || suffix == "uL") {
+                val uVal = number.toULongOrNull()
+                    ?: throw ParseException(position = makeSourcePosition(), message = "Unsigned integer `$number` is out of range.")
+                return if (suffix == "uL" || uVal > UInt.MAX_VALUE.toULong()) {
+                    Token(TokenType.ULong, uVal, position, makeSourcePosition())
+                } else {
+                    Token(TokenType.UInt, uVal.toUInt(), position, makeSourcePosition())
+                }
+            }
+
+            val stripped = number.trimStart('0').ifEmpty { "0" }
+            if (stripped == "9223372036854775808") {
+                return Token(TokenType.LongMinMagnitude, suffix == "L", position, makeSourcePosition())
+            }
+            val uVal = number.toULongOrNull()
+            if (uVal == null || uVal > Long.MAX_VALUE.toULong()) {
+                throw ParseException(position = makeSourcePosition(), message = "Number `$number` is too big.")
+            }
+            return if (suffix == "L" || uVal > Int.MAX_VALUE.toULong()) {
+                Token(TokenType.Long, uVal.toLong(), position, makeSourcePosition())
+            } else {
+                Token(TokenType.Integer, uVal.toInt(), position, makeSourcePosition())
+            }
         } finally {
             backward()
         }
@@ -387,7 +537,12 @@ open class Lexer(val filename: String, val code: String, val isParseComment: Boo
                             val position = makeSourcePosition()
                             val token = if (nextChar() == '=') {
                                 advanceChar()
-                                "$c="
+                                if ((c == '=' || c == '!') && nextChar() == '=') {
+                                    advanceChar()
+                                    "$c=="
+                                } else {
+                                    "$c="
+                                }
                             } else {
                                 "$c"
                             }

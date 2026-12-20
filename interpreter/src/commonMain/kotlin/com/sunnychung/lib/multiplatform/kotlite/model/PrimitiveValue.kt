@@ -46,5 +46,5 @@ class PrimitiveType(val typeName: PrimitiveTypeName, isNullable: Boolean, val no
 }
 
 enum class PrimitiveTypeName {
-    Int, Long, Double, Boolean, String, Char, Byte
+    Int, Long, Double, Boolean, String, Char, Byte, Short, Float, UByte, UShort, UInt, ULong
 }

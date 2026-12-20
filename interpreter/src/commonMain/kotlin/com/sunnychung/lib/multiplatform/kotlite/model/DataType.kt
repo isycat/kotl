@@ -520,6 +520,12 @@ fun TypeNode.toPrimitiveDataType(symbolTable: SymbolTable) = when(this.name) {
     "String" -> if (isNullable) symbolTable.NullableStringType else symbolTable.StringType
     "Char" -> if (isNullable) symbolTable.NullableCharType else symbolTable.CharType
     "Byte" -> if (isNullable) symbolTable.NullableByteType else symbolTable.ByteType
+    "Short" -> if (isNullable) symbolTable.NullableShortType else symbolTable.ShortType
+    "Float" -> if (isNullable) symbolTable.NullableFloatType else symbolTable.FloatType
+    "UByte" -> if (isNullable) symbolTable.NullableUByteType else symbolTable.UByteType
+    "UShort" -> if (isNullable) symbolTable.NullableUShortType else symbolTable.UShortType
+    "UInt" -> if (isNullable) symbolTable.NullableUIntType else symbolTable.UIntType
+    "ULong" -> if (isNullable) symbolTable.NullableULongType else symbolTable.ULongType
     "Unit" -> UnitType(isNullable = isNullable)
     "Any" -> AnyType(isNullable = isNullable)
     "Nothing" -> NothingType(isNullable = isNullable)
@@ -527,17 +533,26 @@ fun TypeNode.toPrimitiveDataType(symbolTable: SymbolTable) = when(this.name) {
 }
 
 fun DataType.isNonNullNumberType() = when ((this as? PrimitiveType)?.typeName) {
-    PrimitiveTypeName.Double, PrimitiveTypeName.Int, PrimitiveTypeName.Long -> !isNullable
+    PrimitiveTypeName.Double, PrimitiveTypeName.Float, PrimitiveTypeName.Int, PrimitiveTypeName.Long, PrimitiveTypeName.Byte, PrimitiveTypeName.Short -> !isNullable
     else -> false
 }
 
-fun DataType.isNonNullNumberTypeOrByte() = when ((this as? PrimitiveType)?.typeName) {
-    PrimitiveTypeName.Double, PrimitiveTypeName.Int, PrimitiveTypeName.Long, PrimitiveTypeName.Byte -> !isNullable
+fun DataType.isNonNullNumberTypeOrByte() = isNonNullNumberType()
+
+fun DataType.isNonNullSignedIntegralType() = when ((this as? PrimitiveType)?.typeName) {
+    PrimitiveTypeName.Byte, PrimitiveTypeName.Short, PrimitiveTypeName.Int, PrimitiveTypeName.Long -> !isNullable
     else -> false
 }
 
-fun DataType.isNonNullIntegralType() = when ((this as? PrimitiveType)?.typeName) {
-    PrimitiveTypeName.Int, PrimitiveTypeName.Long -> !isNullable
+fun DataType.isNonNullIntegralType() = isNonNullSignedIntegralType()
+
+fun DataType.isNonNullUnsignedType() = when ((this as? PrimitiveType)?.typeName) {
+    PrimitiveTypeName.UByte, PrimitiveTypeName.UShort, PrimitiveTypeName.UInt, PrimitiveTypeName.ULong -> !isNullable
+    else -> false
+}
+
+fun DataType.isNonNullFloatingType() = when ((this as? PrimitiveType)?.typeName) {
+    PrimitiveTypeName.Float, PrimitiveTypeName.Double -> !isNullable
     else -> false
 }
 
@@ -558,7 +573,7 @@ fun DataType.toTypeNode(): TypeNode = when (this) {
 }
 
 fun TypeNode.isPrimitiveWithValue() =
-    name in setOf("Int", "Double", "Long", "Boolean", "String", "Char", "Byte")
+    name in setOf("Int", "Double", "Long", "Float", "Short", "Byte", "UByte", "UShort", "UInt", "ULong", "Boolean", "String", "Char")
 
 fun TypeNode.isPrimitive() =
-    name in setOf("Int", "Double", "Long", "Boolean", "String", "Char", "Byte", "Unit", "Nothing", "Any")
+    name in setOf("Int", "Double", "Long", "Float", "Short", "Byte", "UByte", "UShort", "UInt", "ULong", "Boolean", "String", "Char", "Unit", "Nothing", "Any")

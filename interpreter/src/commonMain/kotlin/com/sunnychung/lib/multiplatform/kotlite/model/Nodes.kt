@@ -22,9 +22,15 @@ enum class VisibilityModifier {
     PROTECTED,
 }
 
-data class IntegerNode(override val position: SourcePosition, val value: Int) : ASTNode {
+data class IntegerNode(override val position: SourcePosition, val value: Int, val radix: Int = 10) : ASTNode {
     override fun toMermaid(): String {
         return "${generateId()}[\"Integer ${value}\"]\n"
+    }
+}
+
+data class FloatNode(override val position: SourcePosition, val value: Float) : ASTNode {
+    override fun toMermaid(): String {
+        return "${generateId()}[\"Float ${value}\"]\n"
     }
 }
 
@@ -34,9 +40,21 @@ data class DoubleNode(override val position: SourcePosition, val value: Double) 
     }
 }
 
-data class LongNode(override val position: SourcePosition, val value: Long) : ASTNode {
+data class LongNode(override val position: SourcePosition, val value: Long, val radix: Int = 10, val hasExplicitLongSuffix: Boolean = false) : ASTNode {
     override fun toMermaid(): String {
         return "${generateId()}[\"Long ${value}\"]\n"
+    }
+}
+
+data class UIntNode(override val position: SourcePosition, val value: UInt, val radix: Int = 10) : ASTNode {
+    override fun toMermaid(): String {
+        return "${generateId()}[\"UInt ${value}\"]\n"
+    }
+}
+
+data class ULongNode(override val position: SourcePosition, val value: ULong, val radix: Int = 10) : ASTNode {
+    override fun toMermaid(): String {
+        return "${generateId()}[\"ULong ${value}\"]\n"
     }
 }
 
@@ -63,6 +81,7 @@ data object NullNode : ASTNode {
 data class BinaryOpNode(override val position: SourcePosition, val node1: ASTNode, val node2: ASTNode, val operator: String, @ModifyByAnalyzer var type: TypeNode? = null,) : ASTNode {
     @ModifyByAnalyzer var hasFunctionCall: Boolean? = null
     @ModifyByAnalyzer var call: FunctionCallNode? = null
+    @ModifyByAnalyzer var isIeeeEquality: Boolean = false
 
     override fun toMermaid(): String {
         val self = "${generateId()}[\"Binary Op ${operator}\"]"

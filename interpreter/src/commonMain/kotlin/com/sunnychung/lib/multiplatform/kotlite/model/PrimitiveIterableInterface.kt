@@ -3,7 +3,7 @@ package com.sunnychung.lib.multiplatform.kotlite.model
 import com.sunnychung.lib.multiplatform.kotlite.lexer.BuiltinFilename
 
 fun PrimitiveIterableValue(value: Iterable<Any>, typeArgument: DataType, symbolTable: SymbolTable)
-    = DelegatedValue(value, IterableInterface.clazz, listOf(typeArgument), symbolTable)
+    = DelegatedValue(value, PrimitiveIterableInterface.clazz, listOf(typeArgument), symbolTable)
 
 object PrimitiveIterableInterface {
     val clazz = ProvidedClassDefinition(
@@ -27,7 +27,8 @@ object PrimitiveIterableInterface {
                 TypeParameter(name = "T", typeUpperBound = null),
             ),
             executable = { interpreter, receiver, args, typeArgs ->
-                val delegatedValue = (receiver as DelegatedValue<*>).value as Iterable<RuntimeValue>
+                @Suppress("UNCHECKED_CAST")
+                val delegatedValue = (receiver as DelegatedValue<*>).value as Iterable<Any>
                 PrimitiveIteratorValue(delegatedValue.iterator(), typeArgs["T"]!!, interpreter.symbolTable())
             },
             position = SourcePosition(BuiltinFilename.BUILTIN, 1, 1),

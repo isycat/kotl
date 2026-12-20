@@ -19,6 +19,9 @@ import com.sunnychung.lib.multiplatform.kotlite.model.ClassPrimaryConstructorNod
 import com.sunnychung.lib.multiplatform.kotlite.model.ContinueNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DoWhileNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DoubleNode
+import com.sunnychung.lib.multiplatform.kotlite.model.FloatNode
+import com.sunnychung.lib.multiplatform.kotlite.model.UIntNode
+import com.sunnychung.lib.multiplatform.kotlite.model.ULongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ElvisOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.EnumEntryNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ForNode
@@ -93,6 +96,7 @@ open class CodeGenerator(protected val node: ASTNode, val isPrintDebugInfo: Bool
             is ClassPrimaryConstructorNode -> this.generate()
             is ContinueNode -> this.generate()
             is DoubleNode -> this.generate()
+            is FloatNode -> this.generate()
             is FunctionCallArgumentNode -> this.generate()
             is FunctionCallNode -> this.generate()
             is FunctionDeclarationNode -> this.generate()
@@ -100,6 +104,8 @@ open class CodeGenerator(protected val node: ASTNode, val isPrintDebugInfo: Bool
             is IfNode -> this.generate()
             is IntegerNode -> this.generate()
             is LongNode -> this.generate()
+            is UIntNode -> this.generate()
+            is ULongNode -> this.generate()
             is NavigationNode -> this.generate()
             is NullNode -> this.generate()
             is KPropertyNode -> "::$name"
@@ -198,6 +204,7 @@ open class CodeGenerator(protected val node: ASTNode, val isPrintDebugInfo: Bool
     protected fun ContinueNode.generate() = "continue"
 
     protected fun DoubleNode.generate() = "$value"
+    protected fun FloatNode.generate() = "${value}f"
 
     protected fun FunctionCallArgumentNode.generate()
         = (name?.let { "$name = " } ?: "") + value.generate()
@@ -216,6 +223,8 @@ open class CodeGenerator(protected val node: ASTNode, val isPrintDebugInfo: Bool
 
     protected fun IntegerNode.generate() = "$value"
     protected fun LongNode.generate() = "${value}L"
+    protected fun UIntNode.generate() = "${value}u"
+    protected fun ULongNode.generate() = "${value}uL"
 
     protected fun NavigationNode.generate() = "${subject.generate()}$operator${member.generate()}"
 

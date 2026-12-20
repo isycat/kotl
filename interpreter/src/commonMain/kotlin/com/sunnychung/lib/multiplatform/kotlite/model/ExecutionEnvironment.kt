@@ -568,7 +568,7 @@ class ExecutionEnvironment private constructor(
                     }
 
                     val interfaces = when (className) {
-                        in setOf("Int", "Double", "Long", "Boolean", "String", "Char") -> {
+                        in COMPARABLE_PRIMITIVE_CLASS_NAMES -> {
                             listOf(
                                 TypeNode(
                                     position = SourcePosition.BUILTIN,
@@ -869,8 +869,8 @@ class ExecutionEnvironment private constructor(
 
     companion object {
         private val IMPLICIT_UNLIMITED_LIMITS = ExecutionLimits(steps = Long.MAX_VALUE, callDepth = Int.MAX_VALUE)
-        private val BASE_PRIMITIVE_CLASS_NAMES = listOf("Int", "Double", "Long", "Boolean", "String", "Char", "Byte", "Unit", "Nothing", "Function", "Class")
-        private val COMPARABLE_PRIMITIVE_CLASS_NAMES = setOf("Int", "Double", "Long", "Boolean", "String", "Char")
+        private val BASE_PRIMITIVE_CLASS_NAMES = listOf("Int", "Double", "Long", "Float", "Short", "Byte", "UByte", "UShort", "UInt", "ULong", "Boolean", "String", "Char", "Unit", "Nothing", "Function", "Class")
+        private val COMPARABLE_PRIMITIVE_CLASS_NAMES = setOf("Int", "Double", "Long", "Float", "Short", "Byte", "UByte", "UShort", "UInt", "ULong", "Boolean", "String", "Char")
 
         /**
          * Optional host-visible diagnostic callback notified when the legacy no-limit [ExecutionEnvironment]
