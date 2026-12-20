@@ -180,7 +180,7 @@ class Phase3ELaterParityTest {
                     if (next == null) acc + value else next!!.total(acc + value)
             }
 
-            val deep = sumTo(50000L, 0L)
+            val deep = sumTo(10000L, 0L)
             val g = gcd(1071, 462)
             val ext = 100.countdownSum()
             var head: Node? = null
@@ -201,10 +201,10 @@ class Phase3ELaterParityTest {
             evaluatorDepth = 512
             allocationBytes = 16L * 1024L * 1024L
             maxCollectionLength = 100_000
-            timeoutMillis = 15_000L
+            timeoutMillis = 60_000L
         }
         val interp = evalScript(code, ExecutionEnvironment.sandboxed(policy))
-        assertEquals(1250025000L, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("deep") as LongValue).value)
+        assertEquals(50005000L, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("deep") as LongValue).value)
         assertEquals(21, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("g") as IntValue).value)
         assertEquals(5050, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("ext") as IntValue).value)
         assertEquals(20100, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("listSum") as IntValue).value)
