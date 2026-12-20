@@ -1,7 +1,7 @@
 package com.sunnychung.lib.multiplatform.kotlite.model
 
 abstract class PrimitiveValue(symbolTable: SymbolTable) : RuntimeValue {
-    internal val rootSymbolTable = symbolTable.findScope(0)
+    internal val rootSymbolTable = symbolTable.rootScope
 
     val clazz: ClassDefinition = type().clazz
 

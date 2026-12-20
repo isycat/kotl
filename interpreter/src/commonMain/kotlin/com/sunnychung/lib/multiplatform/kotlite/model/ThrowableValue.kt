@@ -76,7 +76,10 @@ open class ThrowableValue(
                 returnType = "String",
                 parameterTypes = emptyList(),
                 executable = { interpreter, receiver, args, typeArgs ->
-                    (receiver as ThrowableValue).stacktrace.joinToString("\n").let { StringValue(it, interpreter.symbolTable()) }
+                    val frames = (receiver as ThrowableValue).stacktrace
+                    val chars = frames.sumOf { it.length.toLong() + 1L }
+                    interpreter.chargeAllocation(chars, 2L, 40L)
+                    frames.joinToString("\n").let { StringValue(it, interpreter.symbolTable()) }
                 },
             ),
         )
@@ -184,6 +187,7 @@ class TypeCastExceptionValue(
             constructInstance = { interpreter, callArguments, callPosition ->
                 val valueType = (callArguments[0] as StringValue).value
                 val targetType = (callArguments[1] as StringValue).value
+                interpreter.chargeAllocation(valueType.length.toLong() + targetType.length.toLong(), 2L, 80L, callPosition)
                 TypeCastExceptionValue(interpreter.symbolTable(), valueType, targetType, interpreter.callStack.getStacktrace())
             },
             superClassInvocationString = "Exception()",

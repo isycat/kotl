@@ -1,71 +1,92 @@
-= Security
+= Security and Sandbox Controls
 
-== Standard libraries delegations
+Kotl runs untrusted user scripts inside an explicit, host-controlled sandbox policy. Authority and resource budgets are owned exclusively by the embedding host—never by the script or imported metadata.
 
-The standard libraries are implemented as delegations to the original Kotlin / third-party APIs and classes in the host environment. For example, the implementation of the library function `fun String.toRegex(): Regex` would convert the `StringValue` to a real `String` in the host environment, and then invoke `toRegex()`, and return the `Regex` instance back to the embedded environment in a wrapped form. The delegation approach can be a security concern.
+== Sandboxed vs Trusted Environments
 
-While most of the Kotlite built-in standard libraries should be safe to execute, delegations to some third-party libraries might be unwanted.
-
-== Filtering classes, functions and properties
-
-So, Kotlite provides a way to remove them from the embedded execution environment.
-
-This can be done by supplying filter functions to `ExecutionEnvironment`.
-
-Built-in stuffs, e.g. `Int`, can be filtered out as well, but that may cause troubles during code execution and importing libraries, and has no security benefits.
-
-Below is an example to remove the class `MutableList` completely without breaking the environment.
+Use `ExecutionEnvironment.sandboxed(...)` for untrusted scripts. It enforces finite default execution, memory, output, and frontend input limits, freezes authority once configured, sanitizes host exception names, and excludes uninterruptible or non-deterministic adapters (such as `Regex` and ambient `Random`).
 
 [source, kotlin]
 ----
-val env = ExecutionEnvironment(
-    classRegistrationFilter = {
-        it != "MutableList"
-    },
-    functionRegistrationFilter = {
-        !(it.receiverType ?: "").contains("MutableList") &&
-            !it.returnType.contains("MutableList")
-    },
-).apply {
+val policy = SandboxPolicy.defaults().narrow {
+    steps = 500_000L
+    callDepth = 48
+    allocationBytes = 2L * 1024 * 1024
+    outputBytes = 8_192L
+}
+
+val library = ExecutionEnvironment.sandboxed(policy) {
+    install(AllStdLibModules(outputToConsoleFunction = ::captureLog))
+}
+
+val programEnv = library.forProgram()
+val interpreter = KotliteInterpreter("script.kts", code, programEnv)
+val result = interpreter.eval()
+----
+
+For host-authored scripts that deliberately opt out of sandbox limits, use `ExecutionEnvironment.trusted(...)`:
+
+[source, kotlin]
+----
+val trustedEnv = ExecutionEnvironment.trusted {
     install(AllStdLibModules())
 }
-
-assertFailsWith<SemanticException> {
-    KotliteInterpreter(
-        filename = "<Test>",
-        code = """
-            val a = mutableListOf(1, 2, 3)
-        """.trimIndent(),
-        executionEnvironment = env
-    )
-}
 ----
 
-NOTE: Developers can still create a class with the same name, as if the class never existed. This does no harm, as it does not interact with the host.
+=== Monotonic Policy Narrowing
 
-== Selectively installing libraries
+`SandboxPolicy.narrow { ... }` and `ExecutionEnvironment.forProgram(policy = ..., functionFilter = ..., classFilter = ...)` can only **tighten** limits and **remove** capabilities. Requesting a larger limit or switching `SANDBOXED` back to `TRUSTED` is ignored/clamped (and `ExecutionEnvironment.sandboxed(SandboxPolicy.trusted())` automatically intersects with finite `SandboxPolicy.defaults()`). When `forProgram` narrows the visible symbol surface or disables capabilities, parent `PreparedBuiltins` caches are never reused, preventing privileged symbols or cached plans from leaking across programs. Calling `Interpreter.reset(...)` across environments also enforces monotonic non-widening across every policy limit and capability.
 
-It is possible to only install specific libraries to the `ExecutionEnvironment`.
+== Filtering Classes, Constructors, Members, and Signatures
+
+`ExecutionEnvironment.sandboxed(...)` supports filtering classes (`classFilter`), constructors (`constructorFilter`), functions and class member functions (`functionFilter`), extension properties (`extensionPropertyFilter`), and global properties (`globalPropertyFilter`).
+
+When a class is excluded (for example `MutableList`), module installation automatically strips library signatures referencing that type (`mutableListOf`, `buildList`, `toMutableList`, etc.), and direct registration of a visible custom signature exposing a hidden host type fails closed with `ExecutionLimitException(LimitKind.POLICY_DENIED)`.
 
 [source, kotlin]
 ----
-val env = ExecutionEnvironment().apply {
-    install(TextLibModule())
-    install(CollectionsLibModule())
-    install(ByteLibModule())
+val env = ExecutionEnvironment.sandboxed(
+    classFilter = { it != "MutableList" },
+) {
+    install(AllStdLibModules())
 }
 ----
 
-The order matters. If a library module depends on another one, the one being depended should be installed first.
+== Binding Contracts and Uninterruptible Adapters
 
-== Implicit code execution in `equals()`, `hashCode()`, `toString()`, `compareTo()`
+Host and standard-library bindings may declare a `BindingContract` specifying side effects (`BindingEffect`), interruptibility (`interruptible`), and default `SandboxDisposition`.
 
-As mentioned previously, standard libraries are just delegations to the real APIs and classes.
+* `RegexLibModule` (`Regex`, `toRegex`, `matches`, `replace`, `replaceFirst`) is tagged `UNINTERRUPTIBLE` / `DENIED` by default in `SandboxPolicy.defaults()` because platform regex engines cannot be interrupted during catastrophic backtracking.
+* Ambient randomness (`random`, `randomOrNull`, `shuffle`, `shuffled`) is tagged `NON_DETERMINISTIC` and excluded by default in `SandboxPolicy.defaults()`.
+* Custom host bindings marked `interruptible = false` or `SandboxDisposition.DENIED` are refused by `ExecutionEnvironment.sandboxed(...)`.
 
-To enable use cases like sorting a list of custom classes or using a custom class as keys of `Map`, the functions `equals()`, `hashCode()`, `toString()`, `compareTo()` can be overridden by end users in Kotlite. In the host environment, calling these functions will execute the user-overridden codes and may throw exceptions. This may be an unwanted code execution and risk.
+== Resource Budgets and Sticky Aborts
 
-Bear in mind that doing a `a == b` or `"Debug: $a"` in your application may execute user code.
+Each top-level `Interpreter.eval(cancellationToken)` creates one root `ExecutionInvocation` shared across all nested evaluations, lazy `Sequence` pipelines, host callbacks, and implicit `equals` / `hashCode` / `toString` / `compareTo` calls:
 
-== Resources Usage
+* **Frontend budgets** (`FrontendLimits`): source UTF-8 bytes, token count, syntax nesting depth, declaration count, AST node count, and semantic analysis work are checked before and during compilation.
+* **AST steps & host bulk work**: counted separately (`steps` and `hostWorkUnits`); built-in iterators, `repeat`, `Sequence` terminals, `PrimitiveIterable` views, string searches (`indexOf`, `lastIndexOf`, `contains`, `replace`, `replaceFirst`), `Map`/`Set`/`MutableCollection`/`ByteArray` linear scans, sorting, and aggregates all charge work per element or bounded chunk.
+* **Call depth & evaluator nesting**: function calls, constructors, and nested evaluations share `callDepth` (capped at a platform-validated safe ceiling per runtime: 256 JVM, 96 WasmJS, 128 Native), alongside an independent `evaluatorDepth` guard that also bounds lazy `Sequence` and `Comparator` chaining (while `asReversed`, `subList`, and `orEmpty` use flat O(1) views that never stack).
+* **Logical allocation precharging**: arrays, `List(size)`, `ByteArray` operations, string concatenation/interpolation/`repeat`/`padStart`/`replace`/`prependIndent`/`joinToString`, range materialization, `windowed`/`chunked`, `Map.keys`/`values`, and collection growth prevalidate capacity using overflow-safe arithmetic against `allocationBytes` and `maxCollectionLength` before allocating host storage. In-place collection mutators (`add`, `put`, `getOrPut`) check `maxCollectionLength` while charging linear per-added-element cost.
+* **Output bytes**: `IOLibModule` (`print`/`println`) charges UTF-8 output bytes against `outputBytes` before writing to the sink.
+* **Deadline & cancellation**: `timeoutMillis` (monotonic clock) and `CancellationToken` are checked at bounded step and host-work intervals, with nested evaluations inheriting and narrowing deadlines and cancellation tokens.
+* **Irrevocable sticky abort & exception sanitization**: once any `ExecutionLimitException` fires, the invocation enters a sticky aborted state. Scripts cannot catch it, `finally` blocks do not execute on abort (normal language exceptions still run `finally`), and nested `Interpreter.reset()` is rejected. When `sanitizeHostExceptions` is enabled (default in `SANDBOXED` mode), non-standard host exception class names are redacted to `"HostException"` (note: host bindings should avoid embedding secrets in exception messages).
 
-There is no way to limit memory usage or computing resources of user code execution at this moment. User code can exhaust all the available memory or slow down the OS using infinite computing loops. This area might be improved in the future.
+=== Limits of In-Process Accounting
+
+In-process logical allocation metering is deliberately conservative and bounds requested script allocations before host OOM, but it cannot measure exact host garbage-collector retention, JVM/V8 object headers, JIT code caches, or blocking time inside an uncooperative native/host function. For hard containment of hostile code or blocking host I/O, run Kotl inside a separately terminable OS process or worker boundary with OS/platform memory and CPU limits.
+
+== Object Reentry, Handle Revocation, and Snapshots
+
+Calls into user-overridden `equals`, `hashCode`, `toString`, `compareTo`, getters, or lambdas share the active invocation budget.
+
+* In `SANDBOXED` mode, re-entering user code outside an active invocation is rejected (`LimitKind.REENTRY`), and cross-interpreter callback reentry binds the active (narrowed) invocation so escaped callbacks from wider/trusted interpreters cannot bypass the caller's sandbox budget. Hosts that want to inspect a returned value without running user code should use `interpreter.snapshot(value)` (bounded by depth, per-collection items, total visited nodes, and output characters) or wrap deliberate callbacks in `interpreter.withInvocation { ... }`.
+* Calling `interpreter.reset(...)` or `interpreter.revokeHandles()` revokes all `ClassInstance` and `LambdaValue` handles from the previous run in O(1), preventing escaped objects from executing against a later program's state.
+
+== Host Admission and Cache Budgeting
+
+`HostProgramCache` provides a thread-safe, bounded per-host cache and concurrent-check admission limiter (`HostAdmissionLimits`: `maxConcurrentChecks`, `maxCacheBytes`, `maxCachedEntries`). Cache entries are keyed exclusively by canonical environment fingerprint, source content digest, and filename—never by untrusted caller keys.
+
+== Migration from Legacy `ExecutionEnvironment()` / `ExecutionLimits`
+
+The existing `ExecutionEnvironment(limits = ExecutionLimits(steps, callDepth))` constructor and `ExecutionLimits.NONE` remain binary- and source-compatible during the transition period. Hosts may register `ExecutionEnvironment.implicitUnlimitedPolicyHook` to observe legacy no-limit constructions without library stdout printing. New hosts should adopt `ExecutionEnvironment.sandboxed(...)` or `ExecutionEnvironment.trusted(...)` directly.

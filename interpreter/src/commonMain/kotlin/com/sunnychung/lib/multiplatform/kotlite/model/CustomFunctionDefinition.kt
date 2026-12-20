@@ -17,7 +17,14 @@ data class CustomFunctionDefinition(
     val modifiers: Set<FunctionModifier> = emptySet(),
 
     val executable: (interpreter: Interpreter, receiver: RuntimeValue?, args: List<RuntimeValue>, typeArgs: Map<String, DataType>) -> RuntimeValue,
-)
+) {
+    /** Optional versioned host/stdlib contract consulted by [SandboxPolicy] and environment fingerprinting. */
+    var contract: BindingContract? = null
+        internal set
+
+    fun withContract(contract: BindingContract): CustomFunctionDefinition =
+        copy().also { it.contract = contract }
+}
 
 class CustomFunctionParameter(val name: String, val type: String, val defaultValueExpression: String? = null, val modifiers: Set<String> = emptySet())
 

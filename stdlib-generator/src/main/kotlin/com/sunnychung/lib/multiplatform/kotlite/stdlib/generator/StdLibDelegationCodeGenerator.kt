@@ -42,6 +42,8 @@ internal class StdLibDelegationCodeGenerator(val name: String, val code: String,
 package $outputPackage
 
 import com.sunnychung.lib.multiplatform.kotlite.model.AnyType
+import com.sunnychung.lib.multiplatform.kotlite.model.BindingContract
+import com.sunnychung.lib.multiplatform.kotlite.model.BindingEffect
 import com.sunnychung.lib.multiplatform.kotlite.model.BooleanValue
 import com.sunnychung.lib.multiplatform.kotlite.model.ByteValue
 import com.sunnychung.lib.multiplatform.kotlite.model.ComparableRuntimeValue
@@ -75,6 +77,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.PrimitiveIteratorValue
 import com.sunnychung.lib.multiplatform.kotlite.model.PrimitiveType
 import com.sunnychung.lib.multiplatform.kotlite.model.PrimitiveTypeName
 import com.sunnychung.lib.multiplatform.kotlite.model.ProvidedClassDefinition
+import com.sunnychung.lib.multiplatform.kotlite.model.SandboxDisposition
 import com.sunnychung.lib.multiplatform.kotlite.model.SourcePosition
 import com.sunnychung.lib.multiplatform.kotlite.model.StringValue
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeParameter
@@ -104,6 +107,7 @@ abstract class Abstract${name}LibModule : LibraryModule("$name") {
 
     fun FunctionDeclarationNode.generate(position: SourcePosition, indent: String): String {
         with (ScopedDelegationCodeGenerator(
+            moduleName = this@StdLibDelegationCodeGenerator.name,
             typeParameterNodes = typeParameters,
             isNullAware = modifiers.contains(FunctionModifier.nullaware),
         )) {
@@ -112,13 +116,21 @@ abstract class Abstract${name}LibModule : LibraryModule("$name") {
     }
 
     fun PropertyDeclarationNode.generate(position: SourcePosition, indent: String): String {
-        with (ScopedDelegationCodeGenerator(typeParameterNodes = typeParameters, isNullAware = false)) {
+        with (ScopedDelegationCodeGenerator(
+            moduleName = this@StdLibDelegationCodeGenerator.name,
+            typeParameterNodes = typeParameters,
+            isNullAware = false,
+        )) {
             return generate(position, indent)
         }
     }
 }
 
-internal class ScopedDelegationCodeGenerator(private val typeParameterNodes: List<TypeParameterNode>, private val isNullAware: Boolean) {
+internal class ScopedDelegationCodeGenerator(
+    private val moduleName: String,
+    private val typeParameterNodes: List<TypeParameterNode>,
+    private val isNullAware: Boolean,
+) {
 
     val typeParameters = typeParameterNodes.associate {
         it.name to (it.typeUpperBound ?: TypeNode(SourcePosition.NONE, "Any", null, true))
@@ -161,29 +173,10 @@ internal class ScopedDelegationCodeGenerator(private val typeParameterNodes: Lis
             }
         }
 
-        return """CustomFunctionDefinition(
-    receiverType = ${receiver?.let { "\"${it.descriptiveName().escape()}\"" } ?: "null"},
-    functionName = "${name.escape()}",
-    returnType = "${returnType.descriptiveName()}",
-    parameterTypes = listOf(${if (valueParameters.isNotEmpty()) "\n${valueParameters.joinToString("") { "${it.generate(indent(8))},\n" }}${indent(4)}" else ""}),
-    typeParameters = ${if (typeParameters.isEmpty()) "emptyList()" else "listOf(${typeParameters.joinToString("") {
-        "\n${it.generate(indent(8))}," }
-    }\n${indent(4)})"},
-    modifiers = setOf<FunctionModifier>(${modifiers.filter { it != FunctionModifier.nullaware }.joinToString(", ") {
-        "FunctionModifier.${it.name}" }
-    }),
-    executable = { interpreter, receiver, args, typeArgs ->
-        ${
-            if (receiver != null && !receiver!!.name.endsWith(".Companion")) {
-                val isReceiverNullable = receiver!!.isNullable
-                val question = if (isReceiverNullable) "?" else ""
-                "val unwrappedReceiver = ${unwrap("receiver", receiver!!)}"
-            } else ""
-        }
-    ${valueParameters.mapIndexed { i, it ->
-            "${indent(4)}val ${it.name}_ = ${unwrap("args[$i]", it.type, it.modifiers.contains(FunctionValueParameterModifier.vararg))}\n"
-        }.joinToString("")}
-        val result = ${
+        val (prechargeCode, prechargedAllocation) = generatePrecharge(this)
+        val (customCallExpr, customHandlesAllocation) = generateMeteredCall(this)
+        val postChargeCode = generatePostCharge(this, prechargedAllocation || customHandlesAllocation)
+        val callExpr = customCallExpr ?: "${
             if (receiver != null) {
                 if (receiver!!.name.endsWith(".Companion")) {
                     "${receiver!!.name}."
@@ -203,11 +196,198 @@ internal class ScopedDelegationCodeGenerator(private val typeParameterNodes: Lis
             } else {
                 valueParameters.joinToString(", ") { it.name + "_" }
             }
-        })
+        })"
+        val contractSuffix = generateContractSuffix(this)
+
+        return """CustomFunctionDefinition(
+    receiverType = ${receiver?.let { "\"${it.descriptiveName().escape()}\"" } ?: "null"},
+    functionName = "${name.escape()}",
+    returnType = "${returnType.descriptiveName()}",
+    parameterTypes = listOf(${if (valueParameters.isNotEmpty()) "\n${valueParameters.joinToString("") { "${it.generate(indent(8))},\n" }}${indent(4)}" else ""}),
+    typeParameters = ${if (typeParameters.isEmpty()) "emptyList()" else "listOf(${typeParameters.joinToString("") {
+        "\n${it.generate(indent(8))}," }
+    }\n${indent(4)})"},
+    modifiers = setOf<FunctionModifier>(${modifiers.filter { it != FunctionModifier.nullaware }.joinToString(", ") {
+        "FunctionModifier.${it.name}" }
+    }),
+    executable = { interpreter, receiver, args, typeArgs ->
+        ${
+            if (receiver != null && !receiver!!.name.endsWith(".Companion")) {
+                "val unwrappedReceiver = ${unwrap("receiver", receiver!!)}"
+            } else ""
+        }
+    ${valueParameters.mapIndexed { i, it ->
+            "${indent(4)}val ${it.name}_ = ${unwrap("args[$i]", it.type, it.modifiers.contains(FunctionValueParameterModifier.vararg))}\n"
+        }.joinToString("")}${if (prechargeCode.isNotEmpty()) "\n${indent(8)}$prechargeCode" else ""}
+        val result = $callExpr${if (postChargeCode.isNotEmpty()) "\n${indent(8)}$postChargeCode" else ""}
         ${wrap("result", returnType)}
     },
     position = SourcePosition(filename = "${position.filename}", lineNum = ${position.lineNum}, col = ${position.col}),
-)""".prependIndent(indent)
+)$contractSuffix""".prependIndent(indent)
+    }
+
+    private fun generateContractSuffix(fn: FunctionDeclarationNode): String {
+        if (moduleName == "Regex") {
+            return ".withContract(BindingContract(id = \"stdlib.regex.${fn.name}\", effects = setOf(BindingEffect.UNINTERRUPTIBLE), interruptible = false, sandboxDisposition = SandboxDisposition.DENIED))"
+        }
+        if (fn.name in setOf("random", "randomOrNull", "shuffle", "shuffled")) {
+            return ".withContract(BindingContract(id = \"stdlib.${moduleName.lowercase()}.${fn.name}\", effects = setOf(BindingEffect.NON_DETERMINISTIC), sandboxDisposition = SandboxDisposition.ALLOWED))"
+        }
+        return ""
+    }
+
+    private fun generateMeteredCall(fn: FunctionDeclarationNode): Pair<String?, Boolean> {
+        val recv = fn.receiver?.name
+        val paramTypes = fn.valueParameters.map { it.type.name }
+        val paramNames = fn.valueParameters.map { it.name }
+        return when {
+            moduleName == "Core" && recv == null && fn.name == "repeat" && fn.valueParameters.size == 2 ->
+                "MeteredOps.meteredRepeat(interpreter, times_, action_)" to true
+            recv == "String" && fn.name == "indexOf" && paramTypes == listOf("String", "Int", "Boolean") ->
+                "MeteredOps.meteredIndexOf(interpreter, unwrappedReceiver, string_, startIndex_, ignoreCase_)" to true
+            recv == "String" && fn.name == "lastIndexOf" && paramTypes == listOf("String", "Int", "Boolean") ->
+                "MeteredOps.meteredLastIndexOf(interpreter, unwrappedReceiver, string_, startIndex_, ignoreCase_)" to true
+            recv == "String" && fn.name == "contains" && paramTypes == listOf("String", "Boolean") ->
+                "MeteredOps.meteredContains(interpreter, unwrappedReceiver, other_, ignoreCase_)" to true
+            recv == "String" && fn.name == "replace" && paramTypes == listOf("String", "String", "Boolean") ->
+                "MeteredOps.meteredReplaceString(interpreter, unwrappedReceiver, oldValue_, newValue_, ignoreCase_)" to true
+            recv == "String" && fn.name == "replaceFirst" && paramTypes == listOf("String", "String", "Boolean") ->
+                "MeteredOps.meteredReplaceFirstString(interpreter, unwrappedReceiver, oldValue_, newValue_, ignoreCase_)" to true
+            (recv == "Iterable" || recv == "PrimitiveIterable") && fn.name == "joinToString" && paramNames.size == 6 ->
+                "MeteredOps.meteredJoinToString(interpreter, unwrappedReceiver, separator_, prefix_, postfix_, limit_, truncated_, transform_)" to true
+            recv == "ByteArray" && fn.name == "joinToString" && paramNames.size == 6 ->
+                "MeteredOps.meteredByteArrayJoinToString(interpreter, unwrappedReceiver, separator_, prefix_, postfix_, limit_, truncated_, transform_)" to true
+            recv == "List" && fn.name == "asReversed" && paramNames.isEmpty() ->
+                "MeteredOps.flatReversed(unwrappedReceiver)" to true
+            recv == "List" && fn.name == "subList" && paramNames == listOf("fromIndex", "toIndex") ->
+                "MeteredOps.flatSubList(unwrappedReceiver, fromIndex_, toIndex_)" to true
+            recv == "List" && fn.receiver?.isNullable == true && fn.name == "orEmpty" && paramNames.isEmpty() ->
+                "MeteredOps.flatOrEmptyList(unwrappedReceiver)" to true
+            recv == "Set" && fn.receiver?.isNullable == true && fn.name == "orEmpty" && paramNames.isEmpty() ->
+                "MeteredOps.meteredOrEmptySet(interpreter, unwrappedReceiver)" to true
+            else -> null to false
+        }
+    }
+
+    /** Returns `(kotlinCode, prechargedAllocation)` for a generated function. */
+    private fun generatePrecharge(fn: FunctionDeclarationNode): Pair<String, Boolean> {
+        val recv = fn.receiver?.name
+        val recvNullable = fn.receiver?.isNullable == true
+        val paramNames = fn.valueParameters.map { it.name }
+        val paramTypes = fn.valueParameters.map { it.type.name }
+        return when {
+            recv == null && (fn.name == "List" || fn.name == "MutableList") && paramNames.firstOrNull() == "size" ->
+                "MeteredOps.prechargeListInit(interpreter, size_)" to true
+            recv == "ByteArray" && fn.name == "asList" ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size); MeteredOps.prechargeListInit(interpreter, unwrappedReceiver.size)" to true
+            recv == "ByteArray" && fn.name == "copyOf" && paramNames.isEmpty() ->
+                "MeteredOps.prechargeByteArray(interpreter, unwrappedReceiver.size); MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size)" to true
+            recv == "ByteArray" && fn.name == "copyOf" && paramNames == listOf("newSize") ->
+                "MeteredOps.prechargeByteArray(interpreter, newSize_); MeteredOps.prechargeLinearWork(interpreter, newSize_.coerceAtLeast(0))" to true
+            recv == "ByteArray" && fn.name == "copyOfRange" ->
+                "MeteredOps.prechargeByteArrayLong(interpreter, toIndex_.toLong() - fromIndex_.toLong()); MeteredOps.prechargeLinearWork(interpreter, (toIndex_ - fromIndex_).coerceAtLeast(0))" to true
+            recv == "ByteArray" && fn.name == "plus" && paramTypes == listOf("Byte") ->
+                "MeteredOps.prechargeByteArrayLong(interpreter, unwrappedReceiver.size.toLong() + 1L); MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size)" to true
+            recv == "ByteArray" && fn.name == "plus" && paramTypes == listOf("ByteArray") ->
+                "MeteredOps.prechargeByteArrayLong(interpreter, unwrappedReceiver.size.toLong() + elements_.size.toLong()); MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size + elements_.size)" to true
+            recv == "ByteArray" && fn.name in setOf("reversedArray", "sortedArray", "sortedArrayDescending", "toList", "toSet", "reversed", "sorted", "sortedDescending", "decodeToString") ->
+                if (fn.name.startsWith("sorted")) {
+                    "MeteredOps.prechargeSortWork(interpreter, unwrappedReceiver.size); MeteredOps.prechargeByteArray(interpreter, unwrappedReceiver.size)" to true
+                } else {
+                    "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size); MeteredOps.prechargeByteArray(interpreter, unwrappedReceiver.size)" to true
+                }
+            recv == "ByteArray" && fn.name in setOf("map", "mapIndexed", "drop", "dropLast", "take", "takeLast") ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size); MeteredOps.prechargeListInit(interpreter, unwrappedReceiver.size)" to true
+            recv == "ByteArray" && fn.name == "contentToString" ->
+                "unwrappedReceiver?.let { MeteredOps.prechargeLinearWork(interpreter, it.size); MeteredOps.prechargeStringChars(interpreter, it.size.toLong() * 6L + 2L) }" to true
+            recv == "ByteArray" && fn.name in setOf("sort", "sortDescending") ->
+                "MeteredOps.prechargeSortWork(interpreter, unwrappedReceiver.size)" to false
+            recv == "ByteArray" && fn.name in setOf("fill", "reverse", "sum", "average", "max", "min", "indexOf", "indexOfFirst", "indexOfLast", "firstOrNull", "forEach", "forEachIndexed", "onEach", "onEachIndexed", "contentEquals", "contentHashCode") ->
+                (if (recvNullable) "unwrappedReceiver?.let { MeteredOps.prechargeLinearWork(interpreter, it.size) }" else "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size)") to false
+            recv == "MutableList" && fn.name in setOf("sort", "sortDescending", "sortBy", "sortByDescending") ->
+                "MeteredOps.prechargeSortWork(interpreter, unwrappedReceiver.size)" to false
+            recv == "MutableList" && fn.name in setOf("fill", "removeAt") ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size)" to false
+            (recv == "Iterable" || recv == "PrimitiveIterable") && fn.name in setOf("sorted", "sortedDescending", "sortedBy", "sortedByDescending") ->
+                "MeteredOps.prechargeIterableSort(interpreter, unwrappedReceiver)" to true
+            (recv == "Iterable" || recv == "PrimitiveIterable") && fn.name == "windowed" ->
+                "MeteredOps.prechargeWindowed(interpreter, unwrappedReceiver, size_, step_, partialWindows_)" to true
+            (recv == "Iterable" || recv == "PrimitiveIterable") && fn.name == "chunked" ->
+                "MeteredOps.prechargeChunked(interpreter, unwrappedReceiver, size_)" to true
+            (recv == "Iterable" || recv == "PrimitiveIterable") && fn.name in setOf("toList", "toMutableList", "toSet", "toMutableSet", "reversed", "map", "mapIndexed", "mapNotNull", "filter", "filterNot", "filterIndexed", "distinct", "distinctBy", "groupBy", "associate", "associateBy", "associateWith", "partition", "zip", "zipWithNext", "take", "drop", "takeLast", "dropLast") ->
+                "MeteredOps.prechargeIterableMaterialize(interpreter, unwrappedReceiver)" to true
+            recv == "Collection" && fn.name == "toByteArray" ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size); MeteredOps.prechargeByteArray(interpreter, unwrappedReceiver.size)" to true
+            recv == "String" && fn.name == "encodeToByteArray" ->
+                "MeteredOps.prechargeLinearWork(interpreter, (endIndex_ - startIndex_).coerceAtLeast(0)); MeteredOps.prechargeUtf8Encode(interpreter, (endIndex_.toLong() - startIndex_.toLong()).coerceAtLeast(0L))" to true
+            recv == "String" && fn.name == "repeat" ->
+                "MeteredOps.prechargeRepeatString(interpreter, unwrappedReceiver.length, n_)" to true
+            recv == "String" && (fn.name == "padStart" || fn.name == "padEnd") ->
+                "MeteredOps.prechargePadString(interpreter, unwrappedReceiver.length, length_); MeteredOps.prechargeLinearWork(interpreter, length_.coerceAtLeast(unwrappedReceiver.length))" to true
+            recv == "String" && fn.name in setOf("replaceRange", "replaceAfter", "replaceAfterLast", "replaceBefore", "replaceBeforeLast") && "replacement" in paramNames ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.length); MeteredOps.prechargeStringChars(interpreter, unwrappedReceiver.length.toLong() + replacement_.length.toLong())" to true
+            recv == "String" && fn.name == "prependIndent" ->
+                "MeteredOps.prechargePrependIndent(interpreter, unwrappedReceiver, indent_)" to true
+            recv == "String" && fn.name == "replace" && paramTypes.take(2) == listOf("Char", "Char") ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.length); MeteredOps.prechargeStringChars(interpreter, unwrappedReceiver.length.toLong())" to true
+            recv == "String" && fn.name in setOf("lowercase", "uppercase", "reversed", "trim", "trimStart", "trimEnd", "drop", "dropLast", "dropWhile", "dropLastWhile", "take", "takeLast", "takeWhile", "takeLastWhile", "substring", "substringAfter", "substringAfterLast", "substringBefore", "substringBeforeLast", "removePrefix", "removeSuffix", "removeSurrounding", "removeRange", "filter", "filterIndexed", "filterNot", "commonPrefixWith", "commonSuffixWith") ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.length); MeteredOps.prechargeStringChars(interpreter, unwrappedReceiver.length.toLong())" to true
+            recv == "String" && fn.name == "contains" && paramTypes.firstOrNull() == "Char" ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.length)" to false
+            recv == "String" && fn.name in setOf("compareTo", "equals", "startsWith", "endsWith", "isBlank", "isNotBlank", "isNullOrBlank", "forEach", "forEachIndexed", "all", "any", "none", "indexOfFirst", "indexOfLast", "toInt", "toIntOrNull", "toDouble", "toDoubleOrNull") ->
+                (if (recvNullable) "unwrappedReceiver?.let { MeteredOps.prechargeLinearWork(interpreter, it.length) }" else "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.length)") to false
+            // In-place mutators: enforce maxCollectionLength while charging linear O(addedCount) bytes (not O(N^2)).
+            recv == "MutableCollection" && (fn.name == "add" || (fn.name == "plusAssign" && paramTypes == listOf("T"))) ->
+                "MeteredOps.prechargeInPlaceGrowth(interpreter, unwrappedReceiver.size, 1L, 16L)" to true
+            recv == "MutableCollection" && (fn.name == "addAll" || (fn.name == "plusAssign" && paramTypes == listOf("Iterable"))) ->
+                "MeteredOps.prechargeInPlaceGrowth(interpreter, unwrappedReceiver.size, if (elements_ is Collection<*>) elements_.size.toLong() else 1L, 16L)" to true
+            recv == "MutableCollection" && fn.name in setOf("remove", "removeAll", "retainAll", "minusAssign", "clear") ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size)" to false
+            recv == "MutableSet" && fn.name == "add" ->
+                "MeteredOps.prechargeInPlaceGrowth(interpreter, unwrappedReceiver.size, 1L, 32L)" to true
+            recv == "MutableSet" && fn.name == "addAll" ->
+                "MeteredOps.prechargeInPlaceGrowth(interpreter, unwrappedReceiver.size, elements_.size.toLong(), 32L)" to true
+            recv == "MutableSet" && fn.name in setOf("removeAll", "retainAll", "clear") ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size)" to false
+            recv == "MutableMap" && (fn.name == "put" || fn.name == "set" || fn.name == "getOrPut" || (fn.name == "plusAssign" && paramNames == listOf("pair"))) ->
+                "MeteredOps.prechargeInPlaceGrowth(interpreter, unwrappedReceiver.size, 1L, 32L)" to true
+            recv == "MutableMap" && (fn.name == "putAll" || (fn.name == "plusAssign" && paramNames == listOf("pairs"))) ->
+                "MeteredOps.prechargeInPlaceGrowth(interpreter, unwrappedReceiver.size, pairs_.size.toLong(), 32L)" to true
+            recv == "MutableMap" && fn.name in setOf("clear", "minusAssign") ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size)" to false
+            // Copying collection/map/set operations
+            recv == "Iterable" && (fn.name == "plus" || fn.name == "plusElement") && paramTypes == listOf("T") ->
+                "if (unwrappedReceiver is Collection<*>) MeteredOps.prechargeCollectionAdd(interpreter, unwrappedReceiver.size, 1L)" to true
+            recv == "Iterable" && fn.name == "plus" && paramTypes == listOf("List") ->
+                "if (unwrappedReceiver is Collection<*>) MeteredOps.prechargeCollectionAdd(interpreter, unwrappedReceiver.size, elements_.size.toLong())" to true
+            recv == "Set" && (fn.name == "plus" || fn.name == "plusElement") && paramTypes == listOf("T") ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size); MeteredOps.prechargeCollectionAdd(interpreter, unwrappedReceiver.size, 1L)" to true
+            recv == "Set" && fn.name == "plus" && paramTypes == listOf("Iterable") ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size); MeteredOps.prechargeCollectionAdd(interpreter, unwrappedReceiver.size, if (elements_ is Collection<*>) elements_.size.toLong() else 1L)" to true
+            recv == "Set" && fn.name in setOf("minus", "minusElement") ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size); MeteredOps.prechargeCollectionAdd(interpreter, unwrappedReceiver.size, 0L)" to true
+            recv == "Set" && fn.name == "containsAll" ->
+                "MeteredOps.prechargeLinearWork(interpreter, elements_.size)" to false
+            recv == "Map" && fn.name == "plus" && paramNames == listOf("pair") ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size); MeteredOps.prechargeCollectionAdd(interpreter, unwrappedReceiver.size, 1L)" to true
+            recv == "Map" && fn.name == "plus" && paramNames == listOf("pairs") ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size); MeteredOps.prechargeCollectionAdd(interpreter, unwrappedReceiver.size, pairs_.size.toLong())" to true
+            recv == "Map" && fn.name in setOf("minus", "toMap", "toMutableMap", "toList", "filter", "filterKeys", "filterNot", "filterValues", "map", "mapKeys", "mapNotNull", "mapValues", "flatMap") ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size); MeteredOps.prechargeCollectionAdd(interpreter, unwrappedReceiver.size, 0L)" to true
+            recv == "Map" && fn.name in setOf("containsValue", "all", "any", "none", "count", "forEach", "onEach", "onEachIndexed", "firstNotNullOf", "firstNotNullOfOrNull", "maxBy", "maxByOrNull", "maxOf", "maxOfOrNull", "minBy", "minByOrNull", "minOf", "minOfOrNull") ->
+                "MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size)" to false
+            else -> "" to false
+        }
+    }
+
+    private fun generatePostCharge(fn: FunctionDeclarationNode, alreadyChargedAllocation: Boolean): String {
+        if (alreadyChargedAllocation) return ""
+        if (fn.name in setOf("asReversed", "subList")) return ""
+        return when (fn.returnType.name) {
+            "List", "MutableList", "Set", "MutableSet", "Map", "MutableMap", "String", "ByteArray" ->
+                "MeteredOps.chargeResult(interpreter, result)"
+            else -> ""
+        }
     }
 
     // kotlin value -> Interpreter runtime value
@@ -391,15 +571,32 @@ internal class ScopedDelegationCodeGenerator(private val typeParameterNodes: Lis
     fun unwrap(variableName: String, type: TypeNode, isVararg: Boolean = false): String {
         return if (isVararg) {
             "($variableName as KotlinValueHolder<List<RuntimeValue>>).value.map { ${unwrapOne("it", type)} }"
-        } else if (type.name in setOf("List", "Iterable", "Collection", "PrimitiveIterable")) {
-            // do not transform MutableList, otherwise no side effect can be performed
-            val postUnwrap = if (type.name == "MutableList") ".toMutableList()" else ""
-            val preMap = if (type.name == "PrimitiveIterable") ".map { wrapPrimitiveValueAsRuntimeValue(it, typeArgs[\"T\"]!!, interpreter.symbolTable()) }" else ""
-            val translatedTypeName = when (type.name) {
-                "PrimitiveIterable" -> "Iterable"
-                else -> type.name
+        } else if (type.name == "List") {
+            val elemExpr = unwrapOne("it", type.arguments!!.first())
+            if (type.isNullable) {
+                "($variableName as? KotlinValueHolder<List<*>>)?.value?.let { raw -> meterList(raw, interpreter) { $elemExpr } }"
+            } else {
+                "meterList(($variableName as KotlinValueHolder<List<*>>).value, interpreter) { $elemExpr }"
             }
-            "($variableName as KotlinValueHolder<$translatedTypeName<*>>).value$preMap.map { ${unwrapOne("it", type.arguments!!.first())} }$postUnwrap"
+        } else if (type.name == "Collection") {
+            val elemExpr = unwrapOne("it", type.arguments!!.first())
+            if (type.isNullable) {
+                "($variableName as? KotlinValueHolder<Collection<*>>)?.value?.let { raw -> meterCollection(raw, interpreter) { $elemExpr } }"
+            } else {
+                "meterCollection(($variableName as KotlinValueHolder<Collection<*>>).value, interpreter) { $elemExpr }"
+            }
+        } else if (type.name == "Iterable") {
+            val elemExpr = unwrapOne("it", type.arguments!!.first())
+            if (type.isNullable) {
+                "($variableName as? KotlinValueHolder<Iterable<*>>)?.value?.let { raw -> meterIterable(raw, interpreter) { $elemExpr } }"
+            } else {
+                "meterIterable(($variableName as KotlinValueHolder<Iterable<*>>).value, interpreter) { $elemExpr }"
+            }
+        } else if (type.name == "PrimitiveIterable") {
+            val elemType = type.arguments!!.first()
+            val elemTypeArgKey = elemType.name
+            val elemExpr = unwrapOne("it", elemType)
+            "meterPrimitiveIterable(($variableName as KotlinValueHolder<Iterable<*>>).value, typeArgs[\"$elemTypeArgKey\"]!!, interpreter) { $elemExpr }"
         } else {
             unwrapOne(variableName, type)
         }
@@ -466,6 +663,10 @@ ${type.parameterTypes!!.mapIndexed { i, it -> "        val wa$i = ${wrap("arg$i"
         ${
             if (!receiver!!.name.endsWith(".Companion")) {
                 "val unwrappedReceiver = ${unwrap("receiver", receiver!!)}"
+            } else ""
+        }${
+            if (receiver!!.name == "Map" && (name == "keys" || name == "values")) {
+                "\n        MeteredOps.prechargeLinearWork(interpreter, unwrappedReceiver.size); MeteredOps.prechargeCollectionAdd(interpreter, unwrappedReceiver.size, 0L)"
             } else ""
         }
         val result = ${if (receiver!!.name.endsWith(".Companion")) receiver!!.name else "unwrappedReceiver"}.$name

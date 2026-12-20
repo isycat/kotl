@@ -5,8 +5,11 @@ import com.sunnychung.lib.multiplatform.kotlite.error.ExecutionLimitException
 import com.sunnychung.lib.multiplatform.kotlite.error.EvaluateRuntimeException
 import com.sunnychung.lib.multiplatform.kotlite.error.EvaluateTypeCastException
 import com.sunnychung.lib.multiplatform.kotlite.error.IdentifierClassifier
+import com.sunnychung.lib.multiplatform.kotlite.error.InterpreterInvariantError
+import com.sunnychung.lib.multiplatform.kotlite.error.LimitKind
 import com.sunnychung.lib.multiplatform.kotlite.error.controlflow.NormalBreakException
 import com.sunnychung.lib.multiplatform.kotlite.error.controlflow.NormalContinueException
+import com.sunnychung.lib.multiplatform.kotlite.error.controlflow.NormalControlFlowException
 import com.sunnychung.lib.multiplatform.kotlite.error.controlflow.NormalReturnException
 import com.sunnychung.lib.multiplatform.kotlite.extension.emptyToNull
 import com.sunnychung.lib.multiplatform.kotlite.extension.fullClassName
@@ -15,6 +18,7 @@ import com.sunnychung.lib.multiplatform.kotlite.extension.isValidIntegerLiteralA
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeArguments
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeToUpperBound
 import com.sunnychung.lib.multiplatform.kotlite.model.ASTNode
+import com.sunnychung.lib.multiplatform.kotlite.model.ActiveInvocationContext
 import com.sunnychung.lib.multiplatform.kotlite.model.AsOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.AssignmentNode
 import com.sunnychung.lib.multiplatform.kotlite.model.BinaryOpNode
@@ -26,6 +30,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.ByteValue
 import com.sunnychung.lib.multiplatform.kotlite.model.CallStack
 import com.sunnychung.lib.multiplatform.kotlite.model.CallableNode
 import com.sunnychung.lib.multiplatform.kotlite.model.CallableType
+import com.sunnychung.lib.multiplatform.kotlite.model.CancellationToken
 import com.sunnychung.lib.multiplatform.kotlite.model.CatchNode
 import com.sunnychung.lib.multiplatform.kotlite.model.CharNode
 import com.sunnychung.lib.multiplatform.kotlite.model.CharValue
@@ -51,6 +56,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.ElvisOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.EnumEntryNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ExceptionValue
 import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
+import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionInvocation
 import com.sunnychung.lib.multiplatform.kotlite.model.ExtensionProperty
 import com.sunnychung.lib.multiplatform.kotlite.model.ForNode
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionCallArgumentNode
@@ -95,6 +101,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.PrimitiveValue
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyAccessorsNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ReturnNode
+import com.sunnychung.lib.multiplatform.kotlite.model.RunHandle
 import com.sunnychung.lib.multiplatform.kotlite.model.RuntimeValue
 import com.sunnychung.lib.multiplatform.kotlite.model.ScopeType
 import com.sunnychung.lib.multiplatform.kotlite.model.ScriptNode
@@ -106,6 +113,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.StringValue
 import com.sunnychung.lib.multiplatform.kotlite.model.SymbolTable
 import com.sunnychung.lib.multiplatform.kotlite.model.ThrowNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ThrowableValue
+import com.sunnychung.lib.multiplatform.kotlite.model.TrustMode
 import com.sunnychung.lib.multiplatform.kotlite.model.TryNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeParameterNode
@@ -120,6 +128,8 @@ import com.sunnychung.lib.multiplatform.kotlite.model.WhenEntryNode
 import com.sunnychung.lib.multiplatform.kotlite.model.WhenNode
 import com.sunnychung.lib.multiplatform.kotlite.model.WhenSubjectNode
 import com.sunnychung.lib.multiplatform.kotlite.model.WhileNode
+import com.sunnychung.lib.multiplatform.kotlite.model.isHostFatalError
+import com.sunnychung.lib.multiplatform.kotlite.model.utf8ByteLength
 import com.sunnychung.lib.multiplatform.kotlite.util.ClassMemberResolver
 
 /**
@@ -148,6 +158,255 @@ open class Interpreter(
     internal var globalScope = callStack.currentSymbolTable()
         private set
 
+    internal var runHandle: RunHandle = RunHandle(this)
+        private set
+
+    internal var activeInvocation: ExecutionInvocation? = null
+        private set
+
+    /** The active invocation context while an evaluation is running, or null when idle. */
+    val currentInvocation: ExecutionInvocation? get() = activeInvocation
+
+    /** Fast check for stdlib/host adapters to skip bookkeeping on completely unlimited trusted runs. */
+    val isMetered: Boolean
+        get() {
+            val inv = activeInvocation ?: return !executionEnvironment.policy.isRuntimeUnlimited
+            return !inv.policy.isRuntimeUnlimited || inv.state.cancellationToken != null
+        }
+
+    fun chargeHostWork(units: Long = 1L, position: SourcePosition = providedCallPosition) {
+        activeInvocation?.chargeHostWork(units, position)
+    }
+
+    fun chargeAllocation(count: Long, elementBytes: Long, headerBytes: Long = 32L, position: SourcePosition = providedCallPosition) {
+        activeInvocation?.chargeAllocation(count, elementBytes, headerBytes, position)
+    }
+
+    fun chargeAllocationWithLength(
+        totalLength: Long,
+        addedCount: Long,
+        elementBytes: Long,
+        headerBytes: Long = 0L,
+        position: SourcePosition = providedCallPosition,
+    ) {
+        activeInvocation?.chargeAllocationWithLength(totalLength, addedCount, elementBytes, headerBytes, position)
+    }
+
+    fun checkCollectionLength(length: Long, position: SourcePosition = providedCallPosition) {
+        activeInvocation?.checkCollectionLength(length, position)
+    }
+
+    fun chargeOutput(text: String, position: SourcePosition = providedCallPosition) {
+        activeInvocation?.chargeOutputBytes(utf8ByteLength(text), position)
+    }
+
+    fun checkExecutionAllowed(position: SourcePosition = providedCallPosition) {
+        activeInvocation?.checkNotAborted(position)
+    }
+
+    /** Verifies that a host-retained [value] still belongs to an active (non-reset/non-revoked) interpreter run. */
+    fun checkHandleActive(value: RuntimeValue?, position: SourcePosition = providedCallPosition) {
+        val handle = (value as? ClassInstance)?.runHandle ?: return
+        verifyHandleActive(handle, position)
+    }
+
+    internal fun verifyHandleActive(handle: RunHandle, position: SourcePosition) {
+        if (!handle.isActive) {
+            val msg = "cannot invoke handle after its interpreter run was reset or revoked"
+            (activeInvocation ?: ActiveInvocationContext.current())?.abort(LimitKind.REVOKED_HANDLE, msg, position)
+                ?: throw ExecutionLimitException(msg, position, LimitKind.REVOKED_HANDLE)
+        }
+    }
+
+    /**
+     * Executes [block] on this interpreter for a handle/callback reentry, checking revocation and binding
+     * any active outer invocation (narrowed with this interpreter's policy) onto [activeInvocation] so
+     * cross-interpreter reentry can never escape metering, deadlines, or sandbox ceilings.
+     */
+    internal fun <R> runReentry(handle: RunHandle?, position: SourcePosition, block: () -> R): R {
+        if (handle != null) {
+            verifyHandleActive(handle, position)
+        }
+        val outer = ActiveInvocationContext.current() ?: activeInvocation
+        if (outer != null) {
+            outer.checkNotAborted(position)
+            outer.chargeHostWork(1L, position)
+            if (activeInvocation === outer && outer.policy.isNoWiderThan(executionEnvironment.policy)) {
+                return block()
+            }
+            val prev = activeInvocation
+            val scoped = outer.enterReentry(executionEnvironment.policy, position)
+            activeInvocation = scoped
+            return try {
+                block()
+            } catch (e: ExecutionLimitException) {
+                scoped.recordAbort(e)
+                throw e
+            } finally {
+                scoped.finishReentry()
+                activeInvocation = prev
+            }
+        }
+        if (executionEnvironment.policy.trustMode == TrustMode.SANDBOXED) {
+            throw ExecutionLimitException(
+                "reentry into sandboxed user code outside an active invocation is forbidden",
+                position,
+                LimitKind.REENTRY,
+            )
+        }
+        return block()
+    }
+
+    private var activeEvalCount: Int = 0
+
+    /** Revokes all object/lambda handles produced by the current or previous run. */
+    fun revokeHandles() {
+        runHandle.revoke()
+        runHandle = RunHandle(this)
+    }
+
+    /**
+     * Runs [block] inside a metered invocation context bound to this interpreter so a host can safely
+     * inspect or invoke callbacks/methods returned by a sandboxed run.
+     */
+    fun <R> withInvocation(cancellationToken: CancellationToken? = null, block: () -> R): R {
+        val prev = activeInvocation
+        val inv = ExecutionInvocation.enter(this, executionEnvironment.policy, cancellationToken)
+        activeInvocation = inv
+        return try {
+            block()
+        } catch (e: ExecutionLimitException) {
+            inv.recordAbort(e)
+            throw e
+        } finally {
+            inv.finish(this)
+            activeInvocation = prev
+        }
+    }
+
+    /**
+     * Produces a bounded, non-reentrant string snapshot of [value] without calling user-defined
+     * `toString()`, `equals()`, getters, or lazy initializers. Bounded by depth, per-collection items,
+     * total visited nodes, and total output characters to prevent exponential DAG blowups.
+     */
+    fun snapshot(
+        value: RuntimeValue,
+        maxDepth: Int = 8,
+        maxItems: Int = 64,
+        maxNodes: Int = 256,
+        maxChars: Int = 4096,
+    ): String {
+        val sb = StringBuilder()
+        var nodesLeft = maxNodes.coerceAtLeast(1)
+        val charLimit = maxChars.coerceAtLeast(16)
+
+        fun appendBounded(text: String): Boolean {
+            val remaining = charLimit - sb.length
+            if (remaining <= 0) return false
+            if (text.length <= remaining) {
+                sb.append(text)
+                return true
+            }
+            sb.append(text, 0, remaining)
+            return false
+        }
+
+        fun render(v: RuntimeValue, depth: Int) {
+            if (sb.length >= charLimit) return
+            if (nodesLeft <= 0) {
+                appendBounded("<truncated>")
+                return
+            }
+            nodesLeft--
+            when {
+                depth > maxDepth -> appendBounded("<max-depth>")
+                v === NullValue -> appendBounded("null")
+                v === UnitValue -> appendBounded("Unit")
+                v is PrimitiveValue -> {
+                    val s = v.convertToString()
+                    if (s.length > 256) {
+                        appendBounded(s.substring(0, 256))
+                        appendBounded("...")
+                    } else {
+                        appendBounded(s)
+                    }
+                }
+                v is LambdaValue -> appendBounded("Lambda()")
+                v is ClassInstance -> {
+                    val className = v.clazz?.fullQualifiedName ?: "Object"
+                    val holder = v as? com.sunnychung.lib.multiplatform.kotlite.model.KotlinValueHolder<*>
+                    if (holder != null) {
+                        when (val raw = holder.value) {
+                            is List<*> -> {
+                                appendBounded("[")
+                                var count = 0
+                                for (item in raw) {
+                                    if (sb.length >= charLimit || nodesLeft <= 0) {
+                                        appendBounded(", <truncated>")
+                                        break
+                                    }
+                                    if (count >= maxItems) {
+                                        appendBounded(", ...")
+                                        break
+                                    }
+                                    if (count > 0) appendBounded(", ")
+                                    if (item is RuntimeValue) render(item, depth + 1) else appendBounded(item.toString())
+                                    count++
+                                }
+                                appendBounded("]")
+                            }
+                            is Set<*> -> {
+                                appendBounded("[")
+                                var count = 0
+                                for (item in raw) {
+                                    if (sb.length >= charLimit || nodesLeft <= 0) {
+                                        appendBounded(", <truncated>")
+                                        break
+                                    }
+                                    if (count >= maxItems) {
+                                        appendBounded(", ...")
+                                        break
+                                    }
+                                    if (count > 0) appendBounded(", ")
+                                    if (item is RuntimeValue) render(item, depth + 1) else appendBounded(item.toString())
+                                    count++
+                                }
+                                appendBounded("]")
+                            }
+                            is Map<*, *> -> {
+                                appendBounded("{")
+                                var count = 0
+                                for ((k, mv) in raw.entries) {
+                                    if (sb.length >= charLimit || nodesLeft <= 0) {
+                                        appendBounded(", <truncated>")
+                                        break
+                                    }
+                                    if (count >= maxItems) {
+                                        appendBounded(", ...")
+                                        break
+                                    }
+                                    if (count > 0) appendBounded(", ")
+                                    if (k is RuntimeValue) render(k, depth + 1) else appendBounded(k.toString())
+                                    appendBounded("=")
+                                    if (mv is RuntimeValue) render(mv, depth + 1) else appendBounded(mv.toString())
+                                    count++
+                                }
+                                appendBounded("}")
+                            }
+                            is ByteArray -> appendBounded("ByteArray(size=${raw.size})")
+                            else -> appendBounded("$className(...)")
+                        }
+                    } else {
+                        appendBounded("$className()")
+                    }
+                }
+                else -> appendBounded(v.type().name)
+            }
+        }
+        render(value, 0)
+        return sb.toString()
+    }
+
     init {
         val classes = mutableListOf<ClassDefinition>()
         executionEnvironment.getBuiltinClasses(globalScope).forEach {
@@ -171,9 +430,9 @@ open class Interpreter(
     }
 
     private fun declareGlobalProperties() {
-        (executionEnvironment.getGlobalProperties(globalScope) + executionEnvironment.getProgramGlobalProperties()).forEach {
-            it.attachToInterpreter(this)
-            globalScope.putPropertyHolder(it.transformedName!!, it.isMutable, it.accessor)
+        executionEnvironment.forEachGlobalProperty {
+            val accessor = it.createInterpreterAccessor(this)
+            globalScope.putPropertyHolder(it.transformedName!!, it.isMutable, accessor)
         }
     }
 
@@ -191,12 +450,36 @@ open class Interpreter(
      * the program's own declarations, globals, step count and call stack start afresh.
      */
     fun reset(rootNode: ASTNode, executionEnvironment: ExecutionEnvironment, literals: Map<Int, Number> = emptyMap()) {
+        if (activeEvalCount > 0) {
+            val msg = "cannot reset an interpreter while it has an active evaluation"
+            (activeInvocation ?: ActiveInvocationContext.current())?.abort(LimitKind.REENTRY, msg, providedCallPosition)
+                ?: throw ExecutionLimitException(msg, providedCallPosition, LimitKind.REENTRY)
+        }
+        if (activeInvocation != null) {
+            activeInvocation!!.abort(
+                LimitKind.REENTRY,
+                "cannot reset an interpreter while it has an active evaluation",
+                providedCallPosition,
+            )
+        }
         if (executionEnvironment !== this.executionEnvironment) {
             val library = this.executionEnvironment.builtinsForAnalysis
             require(library != null && executionEnvironment.builtinsForAnalysis === library) {
                 "an interpreter runs only programs made from the library it was made for"
             }
+            require(this.executionEnvironment.surfaceFingerprint == executionEnvironment.surfaceFingerprint) {
+                "an interpreter cannot switch to an environment with a different authority surface"
+            }
+            if (!executionEnvironment.policy.isNoWiderThan(this.executionEnvironment.policy)) {
+                throw ExecutionLimitException(
+                    "an interpreter cannot reset to a wider sandbox policy",
+                    SourcePosition.NONE,
+                    LimitKind.POLICY_DENIED,
+                )
+            }
         }
+        runHandle.revoke()
+        runHandle = RunHandle(this)
         this.rootNode = rootNode
         this.executionEnvironment = executionEnvironment
         this.literals = literals
@@ -218,15 +501,53 @@ open class Interpreter(
     var providedCallPosition: SourcePosition = SourcePosition.NONE
         private set
 
+    internal fun evalBlockChecked(block: BlockNode): RuntimeValue = (block as ASTNode).eval() as RuntimeValue
+
     fun ASTNode.eval(): Any {
-        if (++steps > executionEnvironment.limits.steps) {
-            throw ExecutionLimitException("the script ran for more than ${executionEnvironment.limits.steps} steps", position)
+        val inv = activeInvocation
+        if (inv != null) {
+            inv.step(position)
+            inv.enterEvaluator(position)
+            return try {
+                evalNode()
+            } catch (failure: Throwable) {
+                if (failure is ExecutionLimitException) {
+                    inv.recordAbort(failure)
+                    throw failure
+                }
+                if (failure is NormalControlFlowException || failure is InterpreterInvariantError || isHostFatalError(failure)) {
+                    throw failure
+                }
+                throw thrownByScript(failure) ?: failure
+            } finally {
+                inv.exitEvaluator()
+            }
+        }
+        if (!executionEnvironment.policy.isRuntimeUnlimited && ++steps > executionEnvironment.limits.steps) {
+            throw ExecutionLimitException("the script ran for more than ${executionEnvironment.limits.steps} steps", position, LimitKind.STEPS)
         }
         return try {
             evalNode()
         } catch (failure: Throwable) {
+            if (failure is ExecutionLimitException || failure is NormalControlFlowException || failure is InterpreterInvariantError || isHostFatalError(failure)) {
+                throw failure
+            }
             throw thrownByScript(failure) ?: failure
         }
+    }
+
+    private fun standardScriptExceptionName(failure: Throwable): String? = when (failure) {
+        is ArithmeticException -> "ArithmeticException"
+        is IndexOutOfBoundsException -> "IndexOutOfBoundsException"
+        is NoSuchElementException -> "NoSuchElementException"
+        is IllegalArgumentException -> "IllegalArgumentException"
+        is IllegalStateException -> "IllegalStateException"
+        is ClassCastException -> "ClassCastException"
+        is NullPointerException -> "NullPointerException"
+        is UnsupportedOperationException -> "UnsupportedOperationException"
+        is ConcurrentModificationException -> "ConcurrentModificationException"
+        is NotImplementedError -> "NotImplementedError"
+        else -> null
     }
 
     /**
@@ -234,19 +555,17 @@ open class Interpreter(
      * met where this node runs: the script's own exception there, as it is in Kotlin. Any other failure is not the
      * script's, and passes as it is.
      */
-    private fun ASTNode.thrownByScript(failure: Throwable): EvaluateRuntimeException? = when (failure) {
-        is ArithmeticException, is IndexOutOfBoundsException, is NoSuchElementException, is IllegalArgumentException,
-        is IllegalStateException, is ClassCastException, is NullPointerException, is UnsupportedOperationException,
-        is ConcurrentModificationException, is NotImplementedError -> {
-            // A call fails where its name is written: `first` in `list.first()`.
-            val place = (this as? FunctionCallNode)?.function?.let { (it as? NavigationNode)?.member?.position ?: it.position } ?: position
-            val stacktrace = callStack.getStacktrace(place)
-            EvaluateRuntimeException(
-                stacktrace = stacktrace,
-                error = ThrowableValue(symbolTable(), failure.message, null, stacktrace, failure::class.simpleName),
-            )
-        }
-        else -> null
+    private fun ASTNode.thrownByScript(failure: Throwable): EvaluateRuntimeException? {
+        val standardName = standardScriptExceptionName(failure) ?: return null
+        val effectivePolicy = activeInvocation?.policy ?: executionEnvironment.policy
+        val displayName = if (effectivePolicy.sanitizeHostExceptions) standardName else failure::class.simpleName
+        // A call fails where its name is written: `first` in `list.first()`.
+        val place = (this as? FunctionCallNode)?.function?.let { (it as? NavigationNode)?.member?.position ?: it.position } ?: position
+        val stacktrace = callStack.getStacktrace(place)
+        return EvaluateRuntimeException(
+            stacktrace = stacktrace,
+            error = ThrowableValue(symbolTable(), failure.message, null, stacktrace, displayName),
+        )
     }
 
     private fun ASTNode.evalNode(): Any {
@@ -342,7 +661,10 @@ open class Interpreter(
                 val r1 = node1.eval() as RuntimeValue
                 val r2 = node2.eval() as RuntimeValue
                 if (r1 is StringValue || r1 is NullValue || r2 is StringValue || r2 is NullValue) {
-                    StringValue(r1.convertToString() + r2.convertToString())
+                    val s1 = r1.convertToString()
+                    val s2 = r2.convertToString()
+                    activeInvocation?.chargeAllocation(s1.length.toLong() + s2.length.toLong(), 2L, 40L, position)
+                    StringValue(s1 + s2)
                 } else if (r1 is CharValue && r2 is IntValue) {
                     CharValue(r1.value + r2.value)
                 } else {
@@ -550,12 +872,18 @@ open class Interpreter(
                 if (transformedRefName != null) { // extension property
                     val extensionProperty = symbolTable().findExtensionProperty(transformedRefName!!) ?: throw RuntimeException("Extension property `$transformedRefName` not found")
                     val typeArgumentsMap = extensionProperty.typeArgumentsMap(subject.type())
-                    (extensionProperty.setter ?: throw RuntimeException("Setter not found"))(
-                        this@Interpreter,
-                        subject,
-                        value,
-                        typeArgumentsMap,
-                    )
+                    val prevCallPos = providedCallPosition
+                    try {
+                        providedCallPosition = position
+                        (extensionProperty.setter ?: throw RuntimeException("Setter not found"))(
+                            this@Interpreter,
+                            subject,
+                            value,
+                            typeArgumentsMap,
+                        )
+                    } finally {
+                        providedCallPosition = prevCallPos
+                    }
                     return
                 }
 
@@ -629,7 +957,10 @@ open class Interpreter(
             val newResult = when (operator) {
                 "+=" -> {
                     if (subject.declaredType() isPrimitiveTypeOf PrimitiveTypeName.String) {
-                        StringValue(existing.convertToString() + result.convertToString())
+                        val s1 = existing.convertToString()
+                        val s2 = result.convertToString()
+                        activeInvocation?.chargeAllocation(s1.length.toLong() + s2.length.toLong(), 2L, 40L, position)
+                        StringValue(s1 + s2)
                     }  else {
                         (existing as NumberValue<*>) + result as NumberValue<*>
                     }
@@ -949,8 +1280,12 @@ open class Interpreter(
             ),
         )
 
-        if (callStack.functionCallDepth >= executionEnvironment.limits.callDepth) {
-            throw ExecutionLimitException("calls nest deeper than ${executionEnvironment.limits.callDepth}", callPosition)
+        val inv = activeInvocation
+        if (inv != null) {
+            inv.checkCallDepth(callStack.functionCallDepth, callPosition)
+            inv.enterCall(callPosition)
+        } else if (callStack.functionCallDepth >= executionEnvironment.limits.callDepth) {
+            throw ExecutionLimitException("calls nest deeper than ${executionEnvironment.limits.callDepth}", callPosition, LimitKind.CALL_DEPTH)
         }
         callStack.push(
             functionFullQualifiedName = functionNode.name,
@@ -979,6 +1314,7 @@ open class Interpreter(
             val valueParametersWithGenericsResolved = resolvedFunction?.resolvedValueParameterTypes
                 ?: functionNode.valueParameters
             val varargListValueArgument = if (isVararg) {
+                activeInvocation?.chargeAllocation(varargValues!!.size.toLong(), 16L, 40L, callPosition)
                 ListValue(varargValues!!, symbolTable().assertToDataType(functionNode.valueParameters[varargIndex].type), symbolTable())
             } else null
             functionNode.valueParameters.forEachIndexed { index, it ->
@@ -1055,6 +1391,7 @@ open class Interpreter(
             }
 
             // execute function
+            val prevCallPos = providedCallPosition
             val returnValue = try {
                 providedCallPosition = callPosition
                 val result = functionNode.execute(this, subject, arguments.toList() as List<RuntimeValue>, typeArgumentsInDataType.toMap())
@@ -1077,6 +1414,8 @@ open class Interpreter(
                 }
 
                 r.value
+            } finally {
+                providedCallPosition = prevCallPos
             }
 
             log.v { "Fun Return $returnValue; symbolTable = $symbolTable" }
@@ -1087,11 +1426,25 @@ open class Interpreter(
             return FunctionCallResult(returnValue, symbolTable)
         } finally {
             callStack.pop(scopeType)
+            inv?.exitCall()
         }
     }
 
     fun FunctionCallNode.evalCreateClassInstance(clazz: ClassDefinition, typeArguments: List<TypeNode>, replaceArguments: Map<Int, RuntimeValue> = emptyMap()): ClassInstance {
-        callStack.push(functionFullQualifiedName = "class", scopeType = ScopeType.ClassInitializer, callPosition = this.position)
+        val inv = activeInvocation
+        if (inv != null) {
+            inv.checkCallDepth(callStack.functionCallDepth, position)
+            inv.enterCall(position)
+        } else if (callStack.functionCallDepth >= executionEnvironment.limits.callDepth) {
+            throw ExecutionLimitException("calls nest deeper than ${executionEnvironment.limits.callDepth}", position, LimitKind.CALL_DEPTH)
+        }
+        callStack.push(
+            functionFullQualifiedName = "class",
+            scopeType = ScopeType.ClassInitializer,
+            callPosition = this.position,
+            isFunctionCall = false,
+            countsTowardCallDepth = true,
+        )
         try {
             // TODO generalize duplicated code
             val parameters = clazz.primaryConstructor?.parameters ?: emptyList()
@@ -1128,6 +1481,7 @@ open class Interpreter(
             return clazz.construct(this@Interpreter, callArguments as Array<RuntimeValue>, typeArguments.map { symbolTable().assertToDataType(it) }.toTypedArray(), position)
         } finally {
             callStack.pop(ScopeType.ClassInitializer)
+            inv?.exitCall()
         }
     }
 
@@ -1147,6 +1501,9 @@ open class Interpreter(
         }
 
         val symbolTable = callStack.currentSymbolTable()
+        val propSlots = clazz.orderedInitializersAndPropertyDeclarations.size.toLong() +
+            (clazz.primaryConstructor?.parameters?.size?.toLong() ?: 0L)
+        activeInvocation?.chargeAllocation(propSlots, 16L, 48L, callPosition)
         val instance = ClassInstance(symbolTable, clazz.fullQualifiedName, clazz, typeArguments.toList(), parentInstance = parentInstance)
         val properties = clazz.primaryConstructor?.parameters?.filter { it.isProperty }?.map { it.parameter.transformedRefName!! }?.toMutableSet() ?: mutableSetOf()
 
@@ -1354,7 +1711,11 @@ open class Interpreter(
         // also, function parameters can be shadowed
         callStack.push(functionFullQualifiedName = null, scopeType = type, callPosition = position)
         val result = try {
-            statements.map { it.eval() as? RuntimeValue }.lastOrNull() ?: UnitValue
+            var last: RuntimeValue = UnitValue
+            for (i in statements.indices) {
+                last = statements[i].eval() as? RuntimeValue ?: UnitValue
+            }
+            last
         } finally {
             callStack.pop(type)
         }
@@ -1557,6 +1918,7 @@ open class Interpreter(
                 receiver = "$fullQualifiedName.Companion",
                 type = "List<${classType.descriptiveName()}>",
                 getter = { interpreter, _, _ ->
+                    interpreter.chargeAllocation(clazz.enumValues.size.toLong(), 8L, 40L)
                     ListValue(clazz.enumValues.values.toList() as List<RuntimeValue>, interpreter.symbolTable().assertToDataType(classType), interpreter.symbolTable())
                 }
             ).also {
@@ -1591,8 +1953,13 @@ open class Interpreter(
             val typeArgumentsMap = extensionProperty.typeArgumentsMap(obj.type())
 
             extensionProperty.getter?.let { getter ->
-                providedCallPosition = position
-                return getter(this@Interpreter, obj, typeArgumentsMap)
+                val prevCallPos = providedCallPosition
+                return try {
+                    providedCallPosition = position
+                    getter(this@Interpreter, obj, typeArgumentsMap)
+                } finally {
+                    providedCallPosition = prevCallPos
+                }
             }
         }
         if (memberType == NavigationNode.MemberType.Enum) {
@@ -1687,8 +2054,7 @@ open class Interpreter(
 //            }
 //        }
         val lambdaType = callStack.currentSymbolTable().typeNodeToDataType(type!!) as FunctionType
-//        processTypeParameter(lambdaType)
-
+        activeInvocation?.chargeAllocation(refs.properties.size.toLong(), 16L, 48L, position)
         return LambdaValue(this, lambdaType, runtimeRefs, this@Interpreter)
     }
 
@@ -1704,6 +2070,7 @@ open class Interpreter(
         return when (functionName) {
             "to" -> {
                 val n2 = node2.eval() as RuntimeValue
+                activeInvocation?.chargeAllocation(2L, 16L, 32L, position)
                 PairValue(n1 to n2, n1.type(), n2.type(), symbolTable())
             }
             "is", "!is" -> {
@@ -1760,31 +2127,55 @@ open class Interpreter(
     }
 
     fun TryNode.eval(): RuntimeValue {
-        try {
-            return mainBlock.eval() as RuntimeValue
-        } catch (e: EvaluateRuntimeException) {
-            for (catch in catchBlocks) {
-                if (symbolTable().assertToDataType(catch.catchType).isAssignableFrom(e.error.type())) {
-                    return catch.eval(e.error)
-                }
-            }
+        val inv = activeInvocation
+        val result = try {
+            mainBlock.eval() as RuntimeValue
+        } catch (e: NormalControlFlowException) {
             throw e
         } catch (e: ExecutionLimitException) {
+            inv?.recordAbort(e)
             throw e
-        } catch (e: Throwable) {
+        } catch (e: EvaluateRuntimeException) {
+            if (inv?.isAborted == true) throw inv.abortCause!!
+            var handled: RuntimeValue? = null
             for (catch in catchBlocks) {
-                if (catch.catchType.name == "Throwable") {
-                    return catch.eval(e.toValue())
+                if (symbolTable().assertToDataType(catch.catchType).isAssignableFrom(e.error.type())) {
+                    handled = catch.eval(e.error)
+                    break
                 }
             }
-            throw e
+            handled ?: throw e
+        } catch (e: Throwable) {
+            if (inv?.isAborted == true) throw inv.abortCause!!
+            if (e is InterpreterInvariantError || isHostFatalError(e)) {
+                throw e
+            }
+            var handled: RuntimeValue? = null
+            for (catch in catchBlocks) {
+                if (catch.catchType.name == "Throwable") {
+                    handled = catch.eval(e.toValue())
+                    break
+                }
+            }
+            handled ?: throw e
         } finally {
-            finallyBlock?.eval()
+            // On irrevocable sandbox abort, stop user execution immediately (do not run user `finally`).
+            if (inv?.isAborted != true) {
+                finallyBlock?.eval()
+            }
         }
+        inv?.checkNotAborted(position)
+        return result
     }
 
     fun Throwable.toValue(): ThrowableValue {
-        return ThrowableValue(symbolTable(), message, cause?.toValue(), emptyList(), this.fullClassName)
+        val effectivePolicy = activeInvocation?.policy ?: executionEnvironment.policy
+        val displayName = if (effectivePolicy.sanitizeHostExceptions) {
+            standardScriptExceptionName(this) ?: "HostException"
+        } else {
+            this.fullClassName
+        }
+        return ThrowableValue(symbolTable(), message, cause?.toValue(), emptyList(), displayName)
     }
 
     fun CatchNode.eval(value: ThrowableValue): RuntimeValue {
@@ -1900,7 +2291,7 @@ open class Interpreter(
                 symbolTable().assign(name = it.transformedRefName!!, value = nextValue)
             }
             try {
-                body.eval()
+                evalBlockChecked(body)
             } catch (_: NormalContinueException) {
             } finally {
                 variables.forEach {
@@ -1941,6 +2332,7 @@ open class Interpreter(
                 val elementType = builtin.typeArguments.firstOrNull()
                 try {
                     while (iterator.hasNext()) {
+                        activeInvocation?.step(position)
                         val next = iterator.next()
                         iterate(if (isPrimitive) wrapPrimitiveValueAsRuntimeValue(next, elementType!!, symbolTable()) else next as RuntimeValue)
                     }
@@ -1984,7 +2376,17 @@ open class Interpreter(
     }
 
     fun StringNode.eval(): StringValue {
-        return StringValue(nodes.joinToString("") { (it.eval() as RuntimeValue).convertToString() })
+        val sb = StringBuilder()
+        val inv = activeInvocation
+        inv?.chargeAllocation(0L, 2L, 40L, position)
+        for (i in nodes.indices) {
+            val part = (nodes[i].eval() as RuntimeValue).convertToString()
+            if (inv != null && part.isNotEmpty()) {
+                inv.chargeAllocation(part.length.toLong(), 2L, 0L, position)
+            }
+            sb.append(part)
+        }
+        return StringValue(sb.toString())
     }
 
     fun StringLiteralNode.eval() = StringValue(content)
@@ -2024,9 +2426,35 @@ open class Interpreter(
         return callStack.currentSymbolTable().assertToDataType(call!!.returnType!!)
     }
 
-    fun eval(): RuntimeValue {
+    fun eval(): RuntimeValue = eval(cancellationToken = null)
+
+    fun eval(cancellationToken: CancellationToken?): RuntimeValue {
         log.d { "=== Interpreter eval() ===" }
-        return rootNode.eval() as? RuntimeValue ?: UnitValue
+        val policy = executionEnvironment.policy
+        if (policy.isRuntimeUnlimited && cancellationToken == null && activeInvocation == null && ActiveInvocationContext.current() == null) {
+            activeEvalCount++
+            return try {
+                rootNode.eval() as? RuntimeValue ?: UnitValue
+            } finally {
+                activeEvalCount--
+            }
+        }
+        val prev = activeInvocation
+        val inv = ExecutionInvocation.enter(this, policy, cancellationToken, rootNode.position)
+        activeInvocation = inv
+        activeEvalCount++
+        return try {
+            val result = rootNode.eval() as? RuntimeValue ?: UnitValue
+            inv.checkNotAborted(rootNode.position)
+            result
+        } catch (e: ExecutionLimitException) {
+            inv.recordAbort(e)
+            throw e
+        } finally {
+            activeEvalCount--
+            inv.finish(this)
+            activeInvocation = prev
+        }
     }
 
 }

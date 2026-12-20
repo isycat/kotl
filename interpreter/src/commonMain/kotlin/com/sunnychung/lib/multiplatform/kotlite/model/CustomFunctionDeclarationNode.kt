@@ -39,6 +39,8 @@ class CustomFunctionDeclarationNode(
     body = body ?: BlockNode(emptyList(), SourcePosition(def.position.filename, 1, 1), ScopeType.Function, FunctionBodyFormat.Block, def.returnType.toTypeNode(def.position.filename)),
     transformedRefName = transformedRefName,
 ) {
+    internal val definition: CustomFunctionDefinition get() = def
+
     override fun execute(interpreter: Interpreter, receiver: RuntimeValue?, arguments: List<RuntimeValue>, typeArguments: Map<String, DataType>): RuntimeValue {
         return def.executable(interpreter, receiver, arguments, typeArguments)
     }

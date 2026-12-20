@@ -22,6 +22,7 @@ open class ClassInstance(
     internal var hasInitialized: Boolean = false
     internal var typeArgumentByName: Map<String, DataType> = emptyMap()
     internal var type: DataType? = null
+    internal var runHandle: RunHandle? = null
 
     init {
         if (clazz != null) {
@@ -35,6 +36,7 @@ open class ClassInstance(
         if (clazz.fullQualifiedName != fullClassName) throw RuntimeException("The class to attach does not match with class name")
         if (this.clazz != null) throw RuntimeException("This object has already been initialized")
         this.clazz = clazz
+        this.runHandle = clazz.interpreter?.runHandle
 
         typeArgumentByName = clazz.typeParameters.mapIndexed { index, tp ->
             tp.name to typeArguments[index]
@@ -166,9 +168,21 @@ open class ClassInstance(
         else -> this
     }
 
+    private fun <R> withActiveReentry(block: (Interpreter) -> R): R {
+        val handle = runHandle
+        val interp = handle?.interpreter ?: clazz?.interpreter
+            ?: throw IllegalStateException("Class ${clazz?.fullQualifiedName ?: fullClassName} is not attached")
+        return interp.runReentry(handle, interp.providedCallPosition) { block(interp) }
+    }
+
     override fun compareTo(other: ComparableRuntimeValue<Comparable<Any>, Any>): Int {
         clazz?.compareToExec?.let { executable ->
-            return executable(this, other)
+            val interp = runHandle?.interpreter ?: clazz?.interpreter
+            return if (interp != null) {
+                interp.runReentry(runHandle, interp.providedCallPosition) { executable(this, other) }
+            } else {
+                executable(this, other)
+            }
         }
         throw RuntimeException("Class ${clazz!!.fullQualifiedName} is not comparable")
     }
@@ -176,15 +190,17 @@ open class ClassInstance(
     override fun equals(other: Any?): Boolean {
         if (other !is RuntimeValue) return false
         clazz?.getSpecialFunction(SpecialFunction.Name.Equals)
-            ?.call(clazz!!.interpreter!!, this, listOf(other))
-            ?.let { return (it as BooleanValue).value }
+            ?.let { fn ->
+                return withActiveReentry { interp -> (fn.call(interp, this, listOf(other)) as BooleanValue).value }
+            }
         return super.equals(other)
     }
 
     override fun hashCode(): Int {
         clazz?.getSpecialFunction(SpecialFunction.Name.HashCode)
-            ?.call(clazz!!.interpreter!!, this, emptyList())
-            ?.let { return (it as IntValue).value }
+            ?.let { fn ->
+                return withActiveReentry { interp -> (fn.call(interp, this, emptyList()) as IntValue).value }
+            }
         return super.hashCode()
     }
 
@@ -193,8 +209,9 @@ open class ClassInstance(
     override fun convertToString(isCallCustomFunction: Boolean): String {
         if (isCallCustomFunction) {
             clazz?.getSpecialFunction(SpecialFunction.Name.ToString)
-                ?.call(clazz!!.interpreter!!, this, emptyList())
-                ?.let { return (it as StringValue).value }
+                ?.let { fn ->
+                    return withActiveReentry { interp -> (fn.call(interp, this, emptyList()) as StringValue).value }
+                }
         }
         return "${clazz!!.fullQualifiedName}()"
     }

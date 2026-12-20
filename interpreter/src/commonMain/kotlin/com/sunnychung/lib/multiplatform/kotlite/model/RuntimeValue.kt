@@ -116,30 +116,34 @@ class CharValue(override val value: Char, symbolTable: SymbolTable) : Comparable
 }
 
 class LambdaValue(val value: LambdaLiteralNode, private val resolvedType: FunctionType, val symbolRefs: SymbolTable, private val interpreter: Interpreter) : RuntimeValue {
+    private val runHandle: RunHandle = interpreter.runHandle
+
     override fun type() = resolvedType
 
     override fun convertToString() = "Lambda()"
 
-    fun execute(arguments: Array<RuntimeValue?>): RuntimeValue {
-        return interpreter.evalFunctionCall(
-            arguments = arguments,
-            typeArguments = emptyArray(),
-            callPosition = value.position,
-            functionNode = value,
-            extraScopeParameters = emptyMap(),
-            extraTypeResolutions = emptyList(),
-        ).result
-    }
+    fun execute(arguments: Array<RuntimeValue?>): RuntimeValue =
+        interpreter.runReentry(runHandle, value.position) {
+            interpreter.evalFunctionCall(
+                arguments = arguments,
+                typeArguments = emptyArray(),
+                callPosition = value.position,
+                functionNode = value,
+                extraScopeParameters = emptyMap(),
+                extraTypeResolutions = emptyList(),
+            ).result
+        }
 
-    fun execute(arguments: Array<RuntimeValue?>, receiver: RuntimeValue): RuntimeValue {
-        return interpreter.evalClassMemberAnyFunctionCall(
-            position = value.position,
-            subject = receiver,
-            function = value,
-            arguments = arguments,
-            typeArguments = emptyArray(),
-        )
-    }
+    fun execute(arguments: Array<RuntimeValue?>, receiver: RuntimeValue): RuntimeValue =
+        interpreter.runReentry(runHandle, value.position) {
+            interpreter.evalClassMemberAnyFunctionCall(
+                position = value.position,
+                subject = receiver,
+                function = value,
+                arguments = arguments,
+                typeArguments = emptyArray(),
+            )
+        }
 }
 
 internal fun findType(typeName: String, value1: RuntimeValue, value2: RuntimeValue): ObjectType {

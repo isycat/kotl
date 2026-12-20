@@ -66,6 +66,17 @@ class ProvidedClassDefinition(
 ) {
     val typeParameters_ = typeParameters
 
+    var contract: BindingContract? = null
+        internal set
+
+    fun withContract(contract: BindingContract): ProvidedClassDefinition =
+        copyClassDefinition().also { it.contract = contract }
+
+    internal val declaredConstructorParameters: List<CustomFunctionParameter> get() = primaryConstructorParameters
+    internal val declaredMemberFunctions: List<CustomFunctionDefinition> get() = functions
+    internal val declaredSuperInterfaceTypeNames: List<String> get() = superInterfaceTypeNames
+    internal val declaredSuperClassInvocationString: String? get() = superClassInvocationString
+
     override fun construct(
         interpreter: Interpreter,
         callArguments: Array<RuntimeValue>,
@@ -79,19 +90,29 @@ class ProvidedClassDefinition(
         }
     }
 
-    fun copyClassDefinition() = ProvidedClassDefinition(
+    fun copyClassDefinition(): ProvidedClassDefinition = copyClassDefinition(
+        allowConstruction = isInstanceCreationAllowed,
+        memberFunctionFilter = { true },
+    )
+
+    internal fun copyClassDefinition(
+        allowConstruction: Boolean,
+        memberFunctionFilter: (CustomFunctionDefinition) -> Boolean,
+    ): ProvidedClassDefinition = ProvidedClassDefinition(
         fullQualifiedName = fullQualifiedName,
         typeParameters = typeParameters_,
         isInterface = isInterface,
-        isInstanceCreationAllowed = isInstanceCreationAllowed,
+        isInstanceCreationAllowed = isInstanceCreationAllowed && allowConstruction,
         primaryConstructorParameters = primaryConstructorParameters,
         constructInstance = constructInstance,
         position = position,
         modifiers = modifiers,
         superClassInvocationString = superClassInvocationString,
         superInterfaceTypeNames = superInterfaceTypeNames,
-        functions = functions,
-    )
+        functions = functions.filter(memberFunctionFilter),
+    ).also {
+        it.contract = contract
+    }
 
     fun copyNullableClassDefinition() = ProvidedClassDefinition(
         fullQualifiedName = "$fullQualifiedName?",

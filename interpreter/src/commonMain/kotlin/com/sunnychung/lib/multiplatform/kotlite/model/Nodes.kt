@@ -644,9 +644,7 @@ data class LambdaLiteralNode(
     }
 
     override fun execute(interpreter: Interpreter, receiver: RuntimeValue?, arguments: List<RuntimeValue>, typeArguments: Map<String, DataType>): RuntimeValue {
-        with (interpreter) {
-            return body.eval()
-        }
+        return interpreter.evalBlockChecked(body)
     }
 }
 

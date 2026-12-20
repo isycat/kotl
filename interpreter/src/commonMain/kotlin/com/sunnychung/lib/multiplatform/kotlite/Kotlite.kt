@@ -5,15 +5,19 @@ import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
 import com.sunnychung.lib.multiplatform.kotlite.model.RuntimeValue
 
 fun KotliteInterpreter(filename: String, code: String, executionEnvironment: ExecutionEnvironment): Interpreter {
-    val ast = Parser(Lexer(filename = filename, code = code)).script()
-    SemanticAnalyzer(rootNode = ast, executionEnvironment = executionEnvironment).analyze()
-    return Interpreter(rootNode = ast, executionEnvironment = executionEnvironment)
+    val programEnv = executionEnvironment.isolateForScript?.invoke() ?: executionEnvironment
+    val frontendLimits = programEnv.policy.frontendLimits
+    val ast = Parser(Lexer(filename = filename, code = code, frontendLimits = frontendLimits), frontendLimits).script()
+    SemanticAnalyzer(rootNode = ast, executionEnvironment = programEnv).analyze()
+    return Interpreter(rootNode = ast, executionEnvironment = programEnv)
 }
 
 fun evalKotliteExpression(filename: String, code: String, executionEnvironment: ExecutionEnvironment): RuntimeValue {
-    val ast = Parser(Lexer(filename = filename, code = code)).expression()
-    SemanticAnalyzer(rootNode = ast, executionEnvironment = executionEnvironment).analyze()
-    return Interpreter(rootNode = ast, executionEnvironment = executionEnvironment).eval()
+    val programEnv = executionEnvironment.isolateForScript?.invoke() ?: executionEnvironment
+    val frontendLimits = programEnv.policy.frontendLimits
+    val ast = Parser(Lexer(filename = filename, code = code, frontendLimits = frontendLimits), frontendLimits).expression()
+    SemanticAnalyzer(rootNode = ast, executionEnvironment = programEnv).analyze()
+    return Interpreter(rootNode = ast, executionEnvironment = programEnv).eval()
 }
 
 fun kotliteAstNodeMermaidDiagram(code: String, direction: MermaidFlowchartDirection): String {

@@ -24,6 +24,23 @@ class ExtensionProperty(
     internal @ModifyByAnalyzer var typeNode: TypeNode? = null
     internal @ModifyByAnalyzer var receiverType: TypeNode? = null
 
+    var contract: BindingContract? = null
+        internal set
+
+    fun withContract(contract: BindingContract): ExtensionProperty =
+        copyDescriptor().also { it.contract = contract }
+
+    internal fun copyDescriptor(): ExtensionProperty = ExtensionProperty(
+        declaredName = declaredName,
+        typeParameters = typeParameters,
+        receiver = receiver,
+        type = type,
+        getter = getter,
+        setter = setter,
+    ).also {
+        it.contract = contract
+    }
+
     fun typeArgumentsMap(actualReceiverType: DataType): Map<String, DataType> {
         return if (typeParameters.isNotEmpty()) {
             var type: DataType? = actualReceiverType

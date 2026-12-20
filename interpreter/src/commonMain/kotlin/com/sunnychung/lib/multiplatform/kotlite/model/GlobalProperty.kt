@@ -33,6 +33,24 @@ class GlobalProperty(
     internal lateinit var accessor: RuntimeValueAccessor
         private set
 
+    var contract: BindingContract? = null
+        internal set
+
+    fun withContract(contract: BindingContract): GlobalProperty =
+        copyDescriptor().also { it.contract = contract }
+
+    internal fun copyDescriptor(): GlobalProperty = GlobalProperty(
+        position = position,
+        declaredName = declaredName,
+        type = type,
+        isMutable = isMutable,
+        getter = getter,
+        setter = setter,
+    ).also {
+        it.contract = contract
+        it.transformedName = transformedName
+    }
+
     fun attachToSemanticAnalyzer(semanticAnalyzer: SemanticAnalyzer) {
         with (semanticAnalyzer) {
             generateTransformedName()
@@ -44,35 +62,48 @@ class GlobalProperty(
                 originalName = declaredName,
             )
         }
-        initAccessor()
+        accessor = createAccessor(boundInterpreter = null, resolvedType = dataType!!)
     }
 
     fun attachToInterpreter(interpreter: Interpreter) {
-        this.interpreter = interpreter
-        dataType = interpreter.symbolTable().assertToDataType(typeNode!!)
+        val resolvedType = interpreter.symbolTable().assertToDataType(typeNode!!)
         interpreter.symbolTable().registerTransformedSymbol(
             position = position,
             identifierClassifier = IdentifierClassifier.Property,
             transformedName = transformedName!!,
             originalName = declaredName,
         )
-        initAccessor()
+        // Return/store a per-interpreter accessor without mutating shared library state across interpreters.
+        accessor = createAccessor(boundInterpreter = interpreter, resolvedType = resolvedType)
     }
 
-    private fun initAccessor() {
-        accessor = object : RuntimeValueAccessor {
-            override val type: DataType = dataType ?: throw RuntimeException("Global property `$declaredName` is not initiailized")
+    internal fun createInterpreterAccessor(interpreter: Interpreter): RuntimeValueAccessor {
+        val resolvedType = interpreter.symbolTable().assertToDataType(typeNode!!)
+        interpreter.symbolTable().registerTransformedSymbol(
+            position = position,
+            identifierClassifier = IdentifierClassifier.Property,
+            transformedName = transformedName!!,
+            originalName = declaredName,
+        )
+        return createAccessor(boundInterpreter = interpreter, resolvedType = resolvedType)
+    }
+
+    private fun createAccessor(boundInterpreter: Interpreter?, resolvedType: DataType): RuntimeValueAccessor =
+        object : RuntimeValueAccessor {
+            override val type: DataType = resolvedType
 
             override fun assign(z: Interpreter?, value: RuntimeValue) {
-                if (interpreter == null) return // Semantic Analyzer would assign a dummy value
-                setter?.invoke(interpreter!!, value)
+                if (value is SemanticDummyRuntimeValue) return
+                val target = z ?: boundInterpreter ?: return
+                setter?.invoke(target, value)
                     ?: throw NotImplementedError("Setter is not implemented for the global property `$declaredName`")
             }
 
             override fun read(z: Interpreter?): RuntimeValue {
-                return getter?.invoke(interpreter!!)
+                val target = z ?: boundInterpreter
+                    ?: throw IllegalStateException("Global property `$declaredName` is not attached to an interpreter")
+                return getter?.invoke(target)
                     ?: throw NotImplementedError("Getter is not implemented for the global property `$declaredName`")
             }
         }
-    }
 }

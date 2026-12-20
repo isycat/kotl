@@ -7,6 +7,7 @@ class ActivationRecord(
     val isFunctionCall: Boolean,
     private val parent: ActivationRecord?,
     private val scopeLevel: Int,
+    val countsTowardCallDepth: Boolean = isFunctionCall,
 ) {
     val symbolTable: SymbolTable = SymbolTable(
         scopeLevel = scopeLevel,

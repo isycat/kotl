@@ -1,5 +1,6 @@
 package com.sunnychung.lib.multiplatform.kotlite.model
 
+import com.sunnychung.lib.multiplatform.kotlite.error.InterpreterInvariantError
 import com.sunnychung.lib.multiplatform.kotlite.lexer.BuiltinFilename
 
 class CallStack {
@@ -73,8 +74,14 @@ class CallStack {
     var functionCallDepth = 0
         private set
 
-    fun push(functionFullQualifiedName: String?, scopeType: ScopeType, callPosition: SourcePosition, isFunctionCall: Boolean = false) {
-        if (isFunctionCall) functionCallDepth++
+    fun push(
+        functionFullQualifiedName: String?,
+        scopeType: ScopeType,
+        callPosition: SourcePosition,
+        isFunctionCall: Boolean = false,
+        countsTowardCallDepth: Boolean = isFunctionCall,
+    ) {
+        if (countsTowardCallDepth) functionCallDepth++
         activationRecords += ActivationRecord(
             functionFullQualifiedName = functionFullQualifiedName,
             callPosition = callPosition,
@@ -82,14 +89,15 @@ class CallStack {
             parent = activationRecords.last(),
             scopeLevel = activationRecords.size,
             scopeType = scopeType,
+            countsTowardCallDepth = countsTowardCallDepth,
         )
     }
 
     fun pop(scopeType: ScopeType) {
         val ar = activationRecords.removeLast()
-        if (ar.isFunctionCall) functionCallDepth--
+        if (ar.countsTowardCallDepth) functionCallDepth--
         if (ar.scopeType != scopeType) {
-            throw IllegalStateException("A wrong scope is completed")
+            throw InterpreterInvariantError("A wrong scope is completed")
         }
     }
 

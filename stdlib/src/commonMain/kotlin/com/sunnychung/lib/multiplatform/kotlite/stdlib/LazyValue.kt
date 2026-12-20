@@ -14,13 +14,31 @@ import com.sunnychung.lib.multiplatform.kotlite.model.TypeParameter
 
 private val POSITION = SourcePosition("Core", 1, 1)
 
-/** What a `lazy { ... }` holds: its initializer, run once, at the first read. */
-class LazyBox(private val initializer: LambdaValue) {
+/** What a `lazy { ... }` holds: its initializer, run once, at the first read, then released to avoid pinning the interpreter. */
+class LazyBox(initializer: LambdaValue) {
+    private var initializer: LambdaValue? = initializer
     private var computed: RuntimeValue? = null
+    private var evaluating: Boolean = false
 
     val isInitialized: Boolean get() = computed != null
 
-    val value: RuntimeValue get() = computed ?: initializer.execute(arrayOf()).also { computed = it }
+    val value: RuntimeValue
+        get() {
+            computed?.let { return it }
+            if (evaluating) {
+                throw IllegalStateException("Recursive lazy initialization")
+            }
+            val init = initializer ?: throw IllegalStateException("Lazy initializer missing")
+            evaluating = true
+            return try {
+                init.execute(arrayOf()).also {
+                    computed = it
+                    initializer = null
+                }
+            } finally {
+                evaluating = false
+            }
+        }
 }
 
 /** Kotlin's `lazy { ... }` and its `Lazy<T>`: a delegate whose value is computed at the first read and kept. */

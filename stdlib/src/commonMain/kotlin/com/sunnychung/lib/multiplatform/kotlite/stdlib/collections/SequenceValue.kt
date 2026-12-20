@@ -25,6 +25,9 @@ import com.sunnychung.lib.multiplatform.kotlite.model.StringValue
 import com.sunnychung.lib.multiplatform.kotlite.model.SymbolTable
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeParameter
 import com.sunnychung.lib.multiplatform.kotlite.model.UnitValue
+import com.sunnychung.lib.multiplatform.kotlite.stdlib.MeteredOps
+import com.sunnychung.lib.multiplatform.kotlite.stdlib.MeteredSequenceWrapper
+import com.sunnychung.lib.multiplatform.kotlite.stdlib.meteredSequence
 import com.sunnychung.lib.multiplatform.kotlite.util.wrapPrimitiveValueAsRuntimeValue
 
 private val POSITION = SourcePosition("Collections", 1, 1)
@@ -50,7 +53,11 @@ object SequenceClass {
     /** What one native function sees: the interpreter, its receiver's sequence, its arguments and type arguments. */
     private class Call(val interpreter: Interpreter, val receiver: RuntimeValue?, val args: List<RuntimeValue>, val typeArgs: Map<String, DataType>) {
         @Suppress("UNCHECKED_CAST")
-        val sequence: Sequence<RuntimeValue> get() = (receiver as DelegatedValue<Sequence<RuntimeValue>>).value
+        val sequence: Sequence<RuntimeValue>
+            get() {
+                interpreter.checkHandleActive(receiver)
+                return meteredSequence((receiver as DelegatedValue<Sequence<RuntimeValue>>).value, interpreter)
+            }
 
         val symbols: SymbolTable get() = interpreter.symbolTable()
 
@@ -66,13 +73,60 @@ object SequenceClass {
 
         fun intArg(index: Int): Int = (args[index] as IntValue).value
 
-        fun sequenceOf(values: Sequence<RuntimeValue>, typeName: String = "T") = SequenceValue(values, type(typeName), symbols)
+        val receiverDepth: Int
+            get() = ((receiver as? DelegatedValue<*>)?.value as? MeteredSequenceWrapper)?.depth ?: 0
+
+        fun sequenceOf(values: Sequence<RuntimeValue>, typeName: String = "T") =
+            SequenceValue(meteredSequence(values, interpreter, depth = receiverDepth + 1), type(typeName), symbols)
 
         fun listOf(values: List<RuntimeValue>, typeName: String = "T") = ListValue(values, type(typeName), symbols)
 
         fun boolean(value: Boolean) = BooleanValue(value, symbols)
 
         fun int(value: Int) = IntValue(value, symbols)
+
+        fun collectList(): MutableList<RuntimeValue> {
+            val out = ArrayList<RuntimeValue>()
+            for (item in sequence) {
+                interpreter.chargeAllocationWithLength(out.size.toLong() + 1L, 1L, 16L, 0L)
+                out += item
+            }
+            return out
+        }
+
+        fun collectSet(): LinkedHashSet<RuntimeValue> {
+            val out = LinkedHashSet<RuntimeValue>()
+            for (item in sequence) {
+                if (out.add(item)) {
+                    interpreter.chargeAllocationWithLength(out.size.toLong(), 1L, 32L, 0L)
+                }
+            }
+            return out
+        }
+
+        fun collectJoined(separator: String, transform: (RuntimeValue) -> String): String {
+            val sb = StringBuilder()
+            interpreter.chargeAllocation(0L, 2L, 40L)
+            var first = true
+            for (item in sequence) {
+                if (!first) {
+                    if (separator.isNotEmpty()) {
+                        val len = separator.length.toLong()
+                        interpreter.chargeAllocationWithLength(sb.length.toLong() + len, len, 2L, 0L)
+                        sb.append(separator)
+                    }
+                } else {
+                    first = false
+                }
+                val part = transform(item)
+                if (part.isNotEmpty()) {
+                    val len = part.length.toLong()
+                    interpreter.chargeAllocationWithLength(sb.length.toLong() + len, len, 2L, 0L)
+                    sb.append(part)
+                }
+            }
+            return sb.toString()
+        }
     }
 
     private fun define(
@@ -153,8 +207,73 @@ object SequenceClass {
         define("drop", "Sequence<T>", listOf("n: Int")) { sequenceOf(sequence.drop(intArg(0))) },
         define("takeWhile", "Sequence<T>", listOf("predicate: (T) -> Boolean")) { sequenceOf(sequence.takeWhile(test(0))) },
         define("dropWhile", "Sequence<T>", listOf("predicate: (T) -> Boolean")) { sequenceOf(sequence.dropWhile(test(0))) },
-        define("distinct", "Sequence<T>") { sequenceOf(sequence.distinct()) },
-        define("distinctBy", "Sequence<T>", listOf("selector: (T) -> K"), typeParameters = "T, K") { sequenceOf(sequence.distinctBy(of(0))) },
+        define("distinct", "Sequence<T>") {
+            val interp = interpreter
+            val src = sequence
+            sequenceOf(Sequence {
+                val seen = HashSet<RuntimeValue>()
+                val it = src.iterator()
+                var hasNextCached: Boolean? = null
+                var nextItem: RuntimeValue? = null
+                object : Iterator<RuntimeValue> {
+                    private fun advance() {
+                        while (it.hasNext()) {
+                            val candidate = it.next()
+                            if (seen.add(candidate)) {
+                                interp.chargeAllocationWithLength(seen.size.toLong(), 1L, 32L, 0L)
+                                nextItem = candidate
+                                hasNextCached = true
+                                return
+                            }
+                        }
+                        hasNextCached = false
+                    }
+                    override fun hasNext(): Boolean {
+                        if (hasNextCached == null) advance()
+                        return hasNextCached!!
+                    }
+                    override fun next(): RuntimeValue {
+                        if (!hasNext()) throw NoSuchElementException()
+                        hasNextCached = null
+                        return nextItem!!
+                    }
+                }
+            })
+        },
+        define("distinctBy", "Sequence<T>", listOf("selector: (T) -> K"), typeParameters = "T, K") {
+            val f = of(0)
+            val interp = interpreter
+            val src = sequence
+            sequenceOf(Sequence {
+                val seen = HashSet<RuntimeValue>()
+                val it = src.iterator()
+                var hasNextCached: Boolean? = null
+                var nextItem: RuntimeValue? = null
+                object : Iterator<RuntimeValue> {
+                    private fun advance() {
+                        while (it.hasNext()) {
+                            val candidate = it.next()
+                            if (seen.add(f(candidate))) {
+                                interp.chargeAllocationWithLength(seen.size.toLong(), 1L, 32L, 0L)
+                                nextItem = candidate
+                                hasNextCached = true
+                                return
+                            }
+                        }
+                        hasNextCached = false
+                    }
+                    override fun hasNext(): Boolean {
+                        if (hasNextCached == null) advance()
+                        return hasNextCached!!
+                    }
+                    override fun next(): RuntimeValue {
+                        if (!hasNext()) throw NoSuchElementException()
+                        hasNextCached = null
+                        return nextItem!!
+                    }
+                }
+            })
+        },
         define("onEach", "Sequence<T>", listOf("action: (T) -> Unit")) { sequenceOf(sequence.onEach { of(0)(it) }) },
         define("flatMap", "Sequence<R>", listOf("transform: (T) -> Sequence<R>"), typeParameters = "T, R") {
             val f = of(0)
@@ -166,9 +285,12 @@ object SequenceClass {
             sequenceOf(sequence.flatMap { x -> elementsOf(f(x), "R") }, "R")
         },
         define("zip", "Sequence<Pair<T, R>>", listOf("other: Sequence<R>"), typeParameters = "T, R") {
+            interpreter.checkHandleActive(args[0])
             @Suppress("UNCHECKED_CAST")
             val other = (args[0] as DelegatedValue<Sequence<RuntimeValue>>).value
-            SequenceValue(sequence.zip(other) { a, b -> PairValue(a to b, type("T"), type("R"), symbols) }, PairValue(UnitValue to UnitValue, type("T"), type("R"), symbols).type(), symbols)
+            val otherDepth = (other as? MeteredSequenceWrapper)?.depth ?: 0
+            val zipped = sequence.zip(other) { a, b -> PairValue(a to b, type("T"), type("R"), symbols) }
+            SequenceValue(meteredSequence(zipped, interpreter, depth = maxOf(receiverDepth, otherDepth) + 1), PairValue(UnitValue to UnitValue, type("T"), type("R"), symbols).type(), symbols)
         },
         define("zipWithNext", "Sequence<R>", listOf("transform: (a: T, b: T) -> R"), typeParameters = "T, R") {
             val f = of2(0)
@@ -180,25 +302,80 @@ object SequenceClass {
         },
         define("chunked", "Sequence<List<T>>", listOf("size: Int")) {
             val t = type("T")
-            SequenceValue(sequence.chunked(intArg(0)).map { ListValue(it, t, symbols) }, ListValue(emptyList(), t, symbols).type(), symbols)
+            val chunkSize = intArg(0)
+            MeteredOps.prechargeListInit(interpreter, chunkSize)
+            SequenceValue(
+                meteredSequence(
+                    sequence.chunked(chunkSize).map { chunk ->
+                        interpreter.chargeAllocation(chunk.size.toLong(), 16L, 40L)
+                        ListValue(chunk, t, symbols)
+                    },
+                    interpreter,
+                    depth = receiverDepth + 1,
+                ),
+                ListValue(emptyList(), t, symbols).type(),
+                symbols,
+            )
         },
         define("windowed", "Sequence<List<T>>", listOf("size: Int", "step: Int")) {
             val t = type("T")
-            SequenceValue(sequence.windowed(intArg(0), intArg(1)).map { ListValue(it, t, symbols) }, ListValue(emptyList(), t, symbols).type(), symbols)
+            val windowSize = intArg(0)
+            val stepSize = intArg(1)
+            MeteredOps.prechargeListInit(interpreter, windowSize)
+            SequenceValue(
+                meteredSequence(
+                    sequence.windowed(windowSize, stepSize).map { window ->
+                        interpreter.chargeAllocation(window.size.toLong(), 16L, 40L)
+                        ListValue(window, t, symbols)
+                    },
+                    interpreter,
+                    depth = receiverDepth + 1,
+                ),
+                ListValue(emptyList(), t, symbols).type(),
+                symbols,
+            )
         },
         define("plus", "Sequence<T>", listOf("element: T"), modifiers = setOf(FunctionModifier.operator)) { sequenceOf(sequence + args[0]) },
         define("sortedBy", "Sequence<T>", listOf("selector: (T) -> R?"), typeParameters = "T, R : Comparable<R>") {
             val f = of(0)
-            sequenceOf(sequence.sortedWith { a, b -> compare(f(a), f(b)) })
+            val interp = interpreter
+            val src = sequence
+            sequenceOf(Sequence {
+                val items = ArrayList<RuntimeValue>()
+                for (item in src) {
+                    interp.chargeAllocationWithLength(items.size.toLong() + 1L, 1L, 16L, 0L)
+                    items += item
+                }
+                items.sortWith { a, b ->
+                    interp.chargeHostWork(1L)
+                    compare(f(a), f(b))
+                }
+                items.iterator()
+            })
         },
-        define("sorted", "Sequence<T>", typeParameters = "T : Comparable<T>") { sequenceOf(sequence.sortedWith(ORDER)) },
+        define("sorted", "Sequence<T>", typeParameters = "T : Comparable<T>") {
+            val interp = interpreter
+            val src = sequence
+            sequenceOf(Sequence {
+                val items = ArrayList<RuntimeValue>()
+                for (item in src) {
+                    interp.chargeAllocationWithLength(items.size.toLong() + 1L, 1L, 16L, 0L)
+                    items += item
+                }
+                items.sortWith { a, b ->
+                    interp.chargeHostWork(1L)
+                    compare(a, b)
+                }
+                items.iterator()
+            })
+        },
     )
 
     /** The terminal operations: each reads the sequence as far as it needs. */
     private val ends = listOf(
-        define("toList", "List<T>") { listOf(sequence.toList()) },
-        define("toMutableList", "MutableList<T>") { MutableListValue(sequence.toMutableList(), type("T"), symbols) },
-        define("toSet", "Set<T>") { SetValue(sequence.toSet(), type("T"), symbols) },
+        define("toList", "List<T>") { listOf(collectList()) },
+        define("toMutableList", "MutableList<T>") { MutableListValue(collectList(), type("T"), symbols) },
+        define("toSet", "Set<T>") { SetValue(collectSet(), type("T"), symbols) },
         define("first", "T") { sequence.first() },
         define("first", "T", listOf("predicate: (T) -> Boolean")) { sequence.first(test(0)) },
         define("firstOrNull", "T?") { sequence.firstOrNull() ?: NullValue },
@@ -246,13 +423,13 @@ object SequenceClass {
             sequence.minWith { a, b -> compare(f(a), f(b)) }
         },
         define("joinToString", "String", listOf("separator: String")) {
-            StringValue(sequence.joinToString((args[0] as StringValue).value) { it.convertToString() }, symbols)
+            StringValue(collectJoined((args[0] as StringValue).value) { it.convertToString() }, symbols)
         },
         define("joinToString", "String", listOf("separator: String", "transform: (T) -> String")) {
             val f = of(1)
-            StringValue(sequence.joinToString((args[0] as StringValue).value) { (f(it) as StringValue).value }, symbols)
+            StringValue(collectJoined((args[0] as StringValue).value) { (f(it) as StringValue).value }, symbols)
         },
-        define("joinToString", "String") { StringValue(sequence.joinToString(", ") { it.convertToString() }, symbols) },
+        define("joinToString", "String") { StringValue(collectJoined(", ") { it.convertToString() }, symbols) },
     ) + listOf("Int", "Long", "Double").flatMap { type ->
         listOf(
             define("sum", type, receiver = "Sequence<$type>", typeParameters = "") {

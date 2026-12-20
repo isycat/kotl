@@ -20,8 +20,12 @@ private val POSITION = SourcePosition("Collections", 1, 1)
  * sum is an `Int` (and wraps as Kotlin's does), an average is a `Double`, `NaN` when there is nothing to average.
  */
 object NumberAggregates {
-    private fun numbers(receiver: RuntimeValue?): List<Number> =
-        (receiver as KotlinValueHolder<*>).value.let { it as Iterable<*> }.map { (it as? NumberValue<*>)?.value ?: it as Number }
+    @Suppress("UNCHECKED_CAST")
+    private fun iterableOf(receiver: RuntimeValue?): Iterable<*> =
+        (receiver as KotlinValueHolder<*>).value as Iterable<*>
+
+    private fun numberOf(item: Any?): Number =
+        (item as? NumberValue<*>)?.value ?: item as Number
 
     val functions: List<CustomFunctionDefinition> = listOf("Iterable", "PrimitiveIterable").flatMap { iterable ->
         listOf("Int", "Long", "Double").flatMap { type ->
@@ -33,11 +37,32 @@ object NumberAggregates {
                     returnType = type,
                     parameterTypes = emptyList(),
                     executable = { interpreter, receiver, _, _ ->
-                        val numbers = numbers(receiver)
+                        val items = iterableOf(receiver)
                         when (type) {
-                            "Int" -> IntValue(numbers.sumOf { it.toInt() }, interpreter.symbolTable())
-                            "Long" -> LongValue(numbers.sumOf { it.toLong() }, interpreter.symbolTable())
-                            else -> DoubleValue(numbers.sumOf { it.toDouble() }, interpreter.symbolTable())
+                            "Int" -> {
+                                var acc = 0
+                                for (item in items) {
+                                    interpreter.chargeHostWork(1L)
+                                    acc += numberOf(item).toInt()
+                                }
+                                IntValue(acc, interpreter.symbolTable())
+                            }
+                            "Long" -> {
+                                var acc = 0L
+                                for (item in items) {
+                                    interpreter.chargeHostWork(1L)
+                                    acc += numberOf(item).toLong()
+                                }
+                                LongValue(acc, interpreter.symbolTable())
+                            }
+                            else -> {
+                                var acc = 0.0
+                                for (item in items) {
+                                    interpreter.chargeHostWork(1L)
+                                    acc += numberOf(item).toDouble()
+                                }
+                                DoubleValue(acc, interpreter.symbolTable())
+                            }
                         }
                     },
                 ),
@@ -48,7 +73,14 @@ object NumberAggregates {
                     returnType = "Double",
                     parameterTypes = emptyList(),
                     executable = { interpreter, receiver, _, _ ->
-                        DoubleValue(numbers(receiver).map { it.toDouble() }.average(), interpreter.symbolTable())
+                        var sum = 0.0
+                        var count = 0
+                        for (item in iterableOf(receiver)) {
+                            interpreter.chargeHostWork(1L)
+                            sum += numberOf(item).toDouble()
+                            count++
+                        }
+                        DoubleValue(if (count == 0) Double.NaN else sum / count, interpreter.symbolTable())
                     },
                 ),
             )
@@ -72,6 +104,7 @@ object Builders {
             executable = { interpreter, _, args, typeArgs ->
                 val list = ArrayList<RuntimeValue>()
                 (args[0] as LambdaValue).execute(arrayOf(), MutableListValue(list, typeArgs["E"]!!, interpreter.symbolTable()))
+                interpreter.chargeAllocation(list.size.toLong(), 16L, 48L)
                 ListValue(list.toList(), typeArgs["E"]!!, interpreter.symbolTable())
             },
         ),
@@ -85,6 +118,7 @@ object Builders {
             executable = { interpreter, _, args, typeArgs ->
                 val set = LinkedHashSet<RuntimeValue>()
                 (args[0] as LambdaValue).execute(arrayOf(), MutableSetValue(set, typeArgs["E"]!!, interpreter.symbolTable()))
+                interpreter.chargeAllocation(set.size.toLong(), 16L, 48L)
                 SetValue(set.toSet(), typeArgs["E"]!!, interpreter.symbolTable())
             },
         ),
@@ -98,6 +132,7 @@ object Builders {
             executable = { interpreter, _, args, typeArgs ->
                 val map = LinkedHashMap<RuntimeValue, RuntimeValue>()
                 (args[0] as LambdaValue).execute(arrayOf(), MutableMapValue(map, typeArgs["K"]!!, typeArgs["V"]!!, interpreter.symbolTable()))
+                interpreter.chargeAllocation(map.size.toLong(), 32L, 64L)
                 MapValue(map.toMap(), typeArgs["K"]!!, typeArgs["V"]!!, interpreter.symbolTable())
             },
         ),

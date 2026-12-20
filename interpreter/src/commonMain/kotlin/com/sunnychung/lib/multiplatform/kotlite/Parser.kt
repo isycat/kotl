@@ -27,6 +27,8 @@ import com.sunnychung.lib.multiplatform.kotlite.model.DoubleNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ElvisOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.EnumEntryNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ForNode
+import com.sunnychung.lib.multiplatform.kotlite.model.FrontendBudgetTracker
+import com.sunnychung.lib.multiplatform.kotlite.model.FrontendLimits
 import com.sunnychung.lib.multiplatform.kotlite.model.DeclarationsNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DestructuringDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.SearchFunctionModifier
@@ -95,6 +97,17 @@ private val DECLARATION_STARTS = setOf("class", "interface", "object", "fun", "v
  * Reference grammar: https://kotlinlang.org/spec/syntax-and-grammar.html#grammar-rule-expression
  */
 open class Parser(protected val lexer: Lexer) {
+    private var frontendBudget: FrontendBudgetTracker? = lexer.frontendBudget
+
+    constructor(lexer: Lexer, frontendLimits: FrontendLimits) : this(lexer) {
+        if (!frontendLimits.isUnlimited) {
+            val tracker = lexer.frontendBudget ?: FrontendBudgetTracker(frontendLimits).also {
+                lexer.attachFrontendBudget(it)
+            }
+            frontendBudget = tracker
+        }
+    }
+
     internal val allTokens = mutableListOf<Token>()
     internal val tokenCharIndexes = mutableListOf<Int>()
 
@@ -1409,7 +1422,15 @@ open class Parser(protected val lexer: Lexer) {
      *     disjunction
      */
     fun expression(): ASTNode {
-        return disjunction()
+        val budget = frontendBudget ?: return disjunction()
+        val pos = currentToken.position
+        budget.chargeAstNode(pos)
+        budget.enterNesting(pos)
+        return try {
+            disjunction()
+        } finally {
+            budget.exitNesting()
+        }
     }
 
     /**
@@ -1458,12 +1479,19 @@ open class Parser(protected val lexer: Lexer) {
      */
     fun block(type: ScopeType): BlockNode {
         val position = currentToken.position
-        eat(TokenType.Symbol, "{")
-        repeatedNL()
-        val statements = statements()
-        repeatedNL()
-        eat(TokenType.Symbol, "}")
-        return BlockNode(statements, position, type, FunctionBodyFormat.Block)
+        val budget = frontendBudget
+        budget?.chargeAstNode(position)
+        budget?.enterNesting(position)
+        return try {
+            eat(TokenType.Symbol, "{")
+            repeatedNL()
+            val statements = statements()
+            repeatedNL()
+            eat(TokenType.Symbol, "}")
+            BlockNode(statements, position, type, FunctionBodyFormat.Block)
+        } finally {
+            budget?.exitNesting()
+        }
     }
 
     /**
@@ -1643,6 +1671,7 @@ open class Parser(protected val lexer: Lexer) {
      *
      */
     fun functionType(): FunctionTypeNode {
+        frontendBudget?.chargeAstNode(currentToken.position)
         val typeParameters = mutableListOf<TypeNode>()
         val receiverType = if (!currentToken.`is`(TokenType.Operator, "(")) {
             receiverTypeOrIdentifier().first
@@ -1722,23 +1751,31 @@ open class Parser(protected val lexer: Lexer) {
      *
      */
     fun type(isTryParenthesizedType: Boolean = true, isParseDottedIdentifiers: Boolean = false, isIncludeLastIdentifierAsTypeName: Boolean = false): TypeNode {
-        val originalTokenIndex = tokenIndex
-        val lastException: Throwable?
+        val budget = frontendBudget
+        val startPos = currentToken.position
+        budget?.chargeAstNode(startPos)
+        budget?.enterNesting(startPos)
         try {
-            return functionType()
-        } catch (e: ParseException) {
-            swallow(e)
-            resetTokenToIndex(originalTokenIndex)
-            lastException = e
-        }
-        return when {
-            isCurrentToken(TokenType.Operator, "(") ->
-                if (isTryParenthesizedType) {
-                    nullableParenthesizedType()
-                } else {
-                    throw lastException!!
-                }
-            else -> typeReference(isParseDottedIdentifiers = isParseDottedIdentifiers, isIncludeLastIdentifierAsTypeName = isIncludeLastIdentifierAsTypeName)
+            val originalTokenIndex = tokenIndex
+            val lastException: Throwable?
+            try {
+                return functionType()
+            } catch (e: ParseException) {
+                swallow(e)
+                resetTokenToIndex(originalTokenIndex)
+                lastException = e
+            }
+            return when {
+                isCurrentToken(TokenType.Operator, "(") ->
+                    if (isTryParenthesizedType) {
+                        nullableParenthesizedType()
+                    } else {
+                        throw lastException!!
+                    }
+                else -> typeReference(isParseDottedIdentifiers = isParseDottedIdentifiers, isIncludeLastIdentifierAsTypeName = isIncludeLastIdentifierAsTypeName)
+            }
+        } finally {
+            budget?.exitNesting()
         }
     }
 
@@ -2381,12 +2418,18 @@ open class Parser(protected val lexer: Lexer) {
      *     '}'
      */
     fun classBody(isInterface: Boolean): List<ASTNode> {
-        eat(TokenType.Symbol, "{")
-        repeatedNL()
-        val declarations = classMemberDeclarations(isInterface = isInterface)
-        repeatedNL()
-        eat(TokenType.Symbol, "}")
-        return declarations
+        val budget = frontendBudget
+        budget?.enterNesting(currentToken.position)
+        return try {
+            eat(TokenType.Symbol, "{")
+            repeatedNL()
+            val declarations = classMemberDeclarations(isInterface = isInterface)
+            repeatedNL()
+            eat(TokenType.Symbol, "}")
+            declarations
+        } finally {
+            budget?.exitNesting()
+        }
     }
 
     /**
@@ -2619,7 +2662,8 @@ open class Parser(protected val lexer: Lexer) {
             if ("hashCode" !in written) append("override fun hashCode(): Int = toString().hashCode()\n")
             append("}")
         }
-        return Parser(Lexer(lexer.filename, source)).classBody(isInterface = false)
+        val syntheticLexer = Lexer(lexer.filename, source).also { l -> frontendBudget?.let { l.attachFrontendBudget(it) } }
+        return Parser(syntheticLexer).classBody(isInterface = false)
     }
 
     /**
@@ -2698,7 +2742,8 @@ open class Parser(protected val lexer: Lexer) {
             primaryConstructor = null,
             superInvocations = superInvocations,
             declarations = declarations + if ("data" in modifiers) {
-                Parser(Lexer(lexer.filename, "{\noverride fun toString(): String = \"$name\"\n}")).classBody(isInterface = false)
+                val syntheticLexer = Lexer(lexer.filename, "{\noverride fun toString(): String = \"$name\"\n}").also { l -> frontendBudget?.let { l.attachFrontendBudget(it) } }
+                Parser(syntheticLexer).classBody(isInterface = false)
             } else emptyList(),
             enumEntries = emptyList(),
         )
@@ -2729,6 +2774,7 @@ open class Parser(protected val lexer: Lexer) {
      *     | typeAlias
      */
     fun declaration(isInterface: Boolean): ASTNode {
+        frontendBudget?.chargeDeclaration(currentToken.position)
         if (currentToken.type != TokenType.Identifier) {
 //            throw ParseException("Expected an identifier but missing")
             throw UnexpectedTokenException(currentToken)
@@ -2878,11 +2924,17 @@ open class Parser(protected val lexer: Lexer) {
      */
     fun loopStatement(): ASTNode {
         if (currentToken.type != TokenType.Identifier) throw UnexpectedTokenException(currentToken)
-        return when (currentToken.value) {
-            "for" -> forStatement()
-            "while" -> whileStatement()
-            "do" -> doWhileStatement()
-            else -> TODO()
+        val budget = frontendBudget
+        budget?.enterNesting(currentToken.position)
+        return try {
+            when (currentToken.value) {
+                "for" -> forStatement()
+                "while" -> whileStatement()
+                "do" -> doWhileStatement()
+                else -> TODO()
+            }
+        } finally {
+            budget?.exitNesting()
         }
     }
 
@@ -2891,6 +2943,7 @@ open class Parser(protected val lexer: Lexer) {
      *     {label | annotation} (declaration | assignment | loopStatement | expression)
      */
     fun statement(): ASTNode { // TODO complete
+        frontendBudget?.chargeAstNode(currentToken.position)
         if (currentToken.type == TokenType.Identifier) {
             when (currentToken.value) {
                 "interface" -> return declaration(isInterface = true)

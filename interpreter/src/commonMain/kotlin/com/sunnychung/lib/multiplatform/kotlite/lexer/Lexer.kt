@@ -4,6 +4,8 @@ import com.sunnychung.lib.multiplatform.kotlite.error.ParseException
 import com.sunnychung.lib.multiplatform.kotlite.extension.compareString
 import com.sunnychung.lib.multiplatform.kotlite.extension.removeAfterIndex
 import com.sunnychung.lib.multiplatform.kotlite.log
+import com.sunnychung.lib.multiplatform.kotlite.model.FrontendBudgetTracker
+import com.sunnychung.lib.multiplatform.kotlite.model.FrontendLimits
 import com.sunnychung.lib.multiplatform.kotlite.model.SourcePosition
 import com.sunnychung.lib.multiplatform.kotlite.model.Token
 import com.sunnychung.lib.multiplatform.kotlite.model.TokenType
@@ -16,6 +18,29 @@ object BuiltinFilename {
 }
 
 open class Lexer(val filename: String, val code: String, val isParseComment: Boolean = false) {
+    internal var frontendBudget: FrontendBudgetTracker? = null
+        private set
+
+    constructor(
+        filename: String,
+        code: String,
+        isParseComment: Boolean = false,
+        frontendLimits: FrontendLimits,
+    ) : this(filename, code, isParseComment) {
+        attachFrontendLimits(frontendLimits)
+    }
+
+    internal fun attachFrontendLimits(limits: FrontendLimits) {
+        if (!limits.isUnlimited) {
+            attachFrontendBudget(FrontendBudgetTracker(limits))
+        }
+    }
+
+    internal fun attachFrontendBudget(tracker: FrontendBudgetTracker) {
+        frontendBudget = tracker
+        tracker.checkSourceBytes(code, filename)
+    }
+
     private var pos: Int = 0
     private var lineNum = 1
     private var col = 1
@@ -147,14 +172,31 @@ open class Lexer(val filename: String, val code: String, val isParseComment: Boo
     }
 
     internal fun readBlockComment(): String {
+        val startPos = makeSourcePosition()
         val sb = StringBuilder()
-        while (!(currentChar() == '*' && nextChar() == '/')) {
-            sb.append(currentChar()!!)
-            advanceChar()
+        var depth = 0
+        while (currentChar() != null) {
+            val c = currentChar()!!
+            val next = nextChar()
+            if (c == '/' && next == '*') {
+                depth++
+                sb.append("/*")
+                advanceChar()
+                advanceChar()
+            } else if (c == '*' && next == '/') {
+                depth--
+                sb.append("*/")
+                advanceChar()
+                if (depth == 0) {
+                    return sb.toString()
+                }
+                advanceChar()
+            } else {
+                sb.append(c)
+                advanceChar()
+            }
         }
-        advanceChar()
-        sb.append("*/")
-        return sb.toString()
+        throw ParseException(message = "Unterminated block comment", position = startPos)
     }
 
     internal fun readNumber(): Token {
@@ -258,6 +300,7 @@ open class Lexer(val filename: String, val code: String, val isParseComment: Boo
     }
 
     fun readToken(): Token {
+        frontendBudget?.chargeToken(makeSourcePosition())
         while (currentChar() != null) {
             val c = currentChar()!!
             try {

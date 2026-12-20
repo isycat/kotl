@@ -49,6 +49,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.TypeParameter
 import com.sunnychung.lib.multiplatform.kotlite.model.ScriptExtensionProperty
 import com.sunnychung.lib.multiplatform.kotlite.model.FindCallableResult
 import com.sunnychung.lib.multiplatform.kotlite.model.ForNode
+import com.sunnychung.lib.multiplatform.kotlite.model.FrontendBudgetTracker
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionBodyFormat
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionCallArgumentInfo
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionCallArgumentNode
@@ -128,6 +129,10 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     var functionDefIndex = 0
     var variableDefIndex = 0
     val symbolRecorders = mutableListOf<SymbolReferenceSet>()
+
+    private val frontendBudget: FrontendBudgetTracker? =
+        executionEnvironment.policy.frontendLimits.takeIf { !it.isUnlimited }?.let { FrontendBudgetTracker(it) }
+    private var enforceFrontendBudget: Boolean = false
 
     /** The types stable variables are known to have where the analysis is, by transformed name: Kotlin's smart casts. */
     private var smartCasts: Map<String, TypeNode> = emptyMap()
@@ -416,6 +421,19 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     )
 
     fun ASTNode.visit(modifier: Modifier = Modifier()) {
+        val budget = if (enforceFrontendBudget) frontendBudget else null
+        if (budget != null) {
+            budget.chargeAnalysisWork(1L, position)
+            budget.enterNesting(position)
+        }
+        try {
+            visitDispatch(modifier = modifier)
+        } finally {
+            budget?.exitNesting()
+        }
+    }
+
+    private fun ASTNode.visitDispatch(modifier: Modifier = Modifier()) {
         when (this) {
             is AssignmentNode -> this.visit(modifier = modifier)
             is BinaryOpNode -> this.visit(modifier = modifier)
@@ -1641,7 +1659,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     receiverType = null,
                     arguments = arguments.map { FunctionCallArgumentInfo(it.name, it.type(ResolveTypeModifier(isSkipGenerics = true)).toDataType()) },
                     modifierFilter = if (function is TypeNode) SearchFunctionModifier.ConstructorOnly else modifierFilter!!,
-                ).let { byLambdaReturnType(it, modifier) { mutableMapOf() } }
+                ).also {
+                    if (enforceFrontendBudget) frontendBudget?.chargeAnalysisWork(it.size.toLong() + 1L, position)
+                }.let { byLambdaReturnType(it, modifier) { mutableMapOf() } }
                 if (resolutions.isEmpty() && function is VariableReferenceNode && currentScope.hasProperty("this")) {
                     // An extension function of the implicit receiver, as `add(1)` in `buildList<Int> { add(1) }`: analysed
                     // as `this.add(1)`, and called so, as a member called without `this` is.
@@ -3393,7 +3413,14 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         )
     }
 
-    fun analyze() = rootNode.visit()
+    fun analyze() {
+        enforceFrontendBudget = true
+        try {
+            rootNode.visit()
+        } finally {
+            enforceFrontendBudget = false
+        }
+    }
 
     ////////////////////////////////////
 
