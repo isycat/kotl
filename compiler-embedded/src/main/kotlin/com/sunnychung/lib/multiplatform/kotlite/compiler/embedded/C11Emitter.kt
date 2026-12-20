@@ -616,6 +616,11 @@ object C11Emitter {
             emitLine("#include <stdint.h>")
             emitLine("#include <stdbool.h>")
             emitLine("#include <stddef.h>")
+            emitLine("#if defined(__GNUC__) || defined(__clang__)")
+            emitLine("#define KOTL_MAYBE_UNUSED __attribute__((unused))")
+            emitLine("#else")
+            emitLine("#define KOTL_MAYBE_UNUSED")
+            emitLine("#endif")
             if (options.emitHeader) {
                 emitLine("#include \"$headerFileName\"")
             } else {
@@ -660,7 +665,7 @@ object C11Emitter {
                     } else {
                         g.constantInit?.let { formatStaticConstInit(it) } ?: defaultZeroLiteral(g.type)
                     }
-                    emitMappedLine("static ${cType(g.type)} $cName = $initStr;", g.span)
+                    emitMappedLine("static KOTL_MAYBE_UNUSED ${cType(g.type)} $cName = $initStr;", g.span)
                 }
                 emitLine()
             }
@@ -671,7 +676,7 @@ object C11Emitter {
                 emitLine("/* Bounded finite callback slots */")
                 for (slot in module.callbackSlots) {
                     val sId = sanitizeIdent(slot.slotId)
-                    emitLine("static int32_t kotl_cb_${sId}_tag = INT32_C(0);")
+                    emitLine("static KOTL_MAYBE_UNUSED int32_t kotl_cb_${sId}_tag = INT32_C(0);")
                     val capHandlers = slot.handlers.filter { it.capturedParamTypes.isNotEmpty() }
                     if (capHandlers.isNotEmpty()) {
                         emitLine("static union {")
