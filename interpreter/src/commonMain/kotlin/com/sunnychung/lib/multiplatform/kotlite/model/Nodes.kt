@@ -15,6 +15,13 @@ sealed interface ASTNode {
     fun toMermaid(): String
 }
 
+enum class VisibilityModifier {
+    PUBLIC,
+    INTERNAL,
+    PRIVATE,
+    PROTECTED,
+}
+
 data class IntegerNode(override val position: SourcePosition, val value: Int) : ASTNode {
     override fun toMermaid(): String {
         return "${generateId()}[\"Integer ${value}\"]\n"
@@ -109,14 +116,16 @@ open class TypeNode(override val position: SourcePosition, val name: String, val
         name = name,
         arguments = arguments,
         isNullable = isNullable,
+        transformedRefName = transformedRefName,
     )
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is TypeNode) return false
 
-//        if (position != other.position) return false
-        if (name != other.name) return false
+        val myName = transformedRefName ?: name
+        val otherName = other.transformedRefName ?: other.name
+        if (myName != otherName) return false
         if (arguments != other.arguments) return false
         if (isNullable != other.isNullable) return false
 
@@ -124,8 +133,7 @@ open class TypeNode(override val position: SourcePosition, val name: String, val
     }
 
     override fun hashCode(): Int {
-        var result = 0 // position.hashCode()
-        result = 31 * result + name.hashCode()
+        var result = (transformedRefName ?: name).hashCode()
         result = 31 * result + (arguments?.hashCode() ?: 0)
         result = 31 * result + isNullable.hashCode()
         return result
@@ -170,6 +178,7 @@ data class PropertyDeclarationNode(
     @ModifyByAnalyzer var delegation: PropertyDelegation? = null,
     /** A script's extension property, `val Int.twice: Int get() = this * 2`: its accessors as extension functions. */
     @ModifyByAnalyzer var extension: ScriptExtensionProperty? = null,
+    val visibility: VisibilityModifier = VisibilityModifier.PUBLIC,
 ) : ASTNode {
     val type: TypeNode
         get() = declaredType ?: inferredType ?: throw SemanticException(position, "Could not infer type for property `$name`")
@@ -258,6 +267,7 @@ data class AssignmentNode(val subject: ASTNode, val operator: String, val value:
 }
 
 open class VariableReferenceNode(override val position: SourcePosition, val variableName: String, @ModifyByAnalyzer var transformedRefName: String? = null, @ModifyByAnalyzer var ownerRef: PropertyOwnerInfo? = null, @ModifyByAnalyzer var type: TypeNode? = null) : ASTNode {
+    @ModifyByAnalyzer var isSmartCast: Boolean = false
     override fun toMermaid(): String = "${generateId()}[\"Variable Reference Node `$variableName`\"]"
 }
 
@@ -333,6 +343,7 @@ open class FunctionDeclarationNode(
     @ModifyByAnalyzer var inferredReturnType: TypeNode? = null,
     @ModifyByAnalyzer var isVararg: Boolean = false,
     @ModifyByAnalyzer val inferredModifiers: MutableSet<FunctionModifier> = mutableSetOf(),
+    val visibility: VisibilityModifier = VisibilityModifier.PUBLIC,
 ) : ASTNode, CallableNode {
     override val returnType: TypeNode
         get() = declaredReturnType ?: inferredReturnType ?: throw CannotInferTypeException(position, "return type of function $name")
@@ -387,6 +398,7 @@ open class FunctionDeclarationNode(
             body = body,
             transformedRefName = transformedRefName,
             inferredReturnType = inferredReturnType,
+            visibility = visibility,
         )
     }
 
@@ -419,6 +431,10 @@ data class FunctionCallNode(
     /** Whether the call is itself an argument of another call, which can give it an expected type. */
     @ModifyByAnalyzer var isArgument: Boolean = false,
 ) : ASTNode {
+    /** Declaring class FQN for resolved class member function calls (used on demand by tooling). */
+    @ModifyByAnalyzer var resolvedOwnerTypeName: String? = null
+    /** Type parameter names for resolved generic call targets (used on demand by tooling). */
+    @ModifyByAnalyzer var resolvedTypeParameterNames: List<String>? = null
     val typeArguments: List<TypeNode>
         get() = declaredTypeArguments.emptyToNull() ?: inferredTypeArguments?.let { args ->
             val nonNullArgs = args.filterNotNull()
@@ -496,6 +512,7 @@ data class ClassParameterNode(
      * 2. While resolving initializers and default values of property declarations inside class body (this field is used)
      */
     @ModifyByAnalyzer var transformedRefNameInBody: String? = null,
+    val visibility: VisibilityModifier = VisibilityModifier.PUBLIC,
 ) : ASTNode {
     override fun toMermaid(): String {
         val self = "${generateId()}[\"Class Primary Constructor Parameter Node isProperty=$isProperty isMutable=$isMutable\"]"
@@ -528,6 +545,9 @@ data class ClassDeclarationNode(
     val declarations: List<ASTNode>,
     val enumEntries: List<EnumEntryNode> = emptyList(),
     @ModifyByAnalyzer var fullQualifiedName: String = name,
+    val visibility: VisibilityModifier = VisibilityModifier.PUBLIC,
+    val isData: Boolean = false,
+    val isSealed: Boolean = false,
 ) : ASTNode {
     @ModifyByAnalyzer val inferredModifiers: MutableSet<ClassModifier> = mutableSetOf()
     val modifiers: Set<ClassModifier>
@@ -554,6 +574,7 @@ data class NavigationNode(
     @ModifyByAnalyzer var type: TypeNode? = null, // data type
     @ModifyByAnalyzer var memberType: MemberType? = null,
     @ModifyByAnalyzer var transformedRefName: String? = null, // for extension property use
+    @ModifyByAnalyzer var resolvedPackageTarget: ASTNode? = null, // for package-qualified module references
 ) : ASTNode {
     override fun toMermaid(): String {
         val self = "${generateId()}[\"Navigation Node\"]"
@@ -901,4 +922,45 @@ data class ForNode(
             body.let { "\n$self--body-->${it.toMermaid()}" } +
             variables.withIndex().joinToString("") { "\n$self-- \"var[${it.index}]\" -->${it.value.toMermaid()}" }
     }
+}
+
+data class PackageHeaderNode(
+    override val position: SourcePosition,
+    val segments: List<String>,
+) : ASTNode {
+    val fqName: String get() = segments.joinToString(".")
+    override fun toMermaid(): String = "${generateId()}[\"Package $fqName\"]"
+}
+
+data class ImportDirectiveNode(
+    override val position: SourcePosition,
+    val fqPath: List<String>,
+    val isStar: Boolean,
+    val alias: String?,
+) : ASTNode {
+    val fqName: String get() = fqPath.joinToString(".")
+    val importedSimpleName: String get() = alias ?: fqPath.last()
+    override fun toMermaid(): String = "${generateId()}[\"Import $fqName${if (isStar) ".*" else ""}${alias?.let { " as $it" }.orEmpty()}\"]"
+}
+
+data class KotlinFileNode(
+    override val position: SourcePosition,
+    val moduleId: String,
+    val path: String,
+    val packageHeader: PackageHeaderNode?,
+    val imports: List<ImportDirectiveNode>,
+    val declarations: List<ASTNode>,
+) : ASTNode {
+    val packageName: String get() = packageHeader?.fqName.orEmpty()
+    override fun toMermaid(): String = "${generateId()}[\"KotlinFile $moduleId:$path\"]"
+}
+
+data class ModuleProgramNode(
+    override val position: SourcePosition,
+    val files: List<KotlinFileNode>,
+    val declarationNodes: List<ASTNode>,
+    val orderedTopLevelInitializers: List<ASTNode>,
+    val entryExpression: ASTNode? = null,
+) : ASTNode {
+    override fun toMermaid(): String = "${generateId()}[\"ModuleProgram (${files.size} files)\"]"
 }

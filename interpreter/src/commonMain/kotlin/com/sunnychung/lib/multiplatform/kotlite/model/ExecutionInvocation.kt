@@ -352,6 +352,7 @@ class ExecutionInvocation internal constructor(
 
 /** Tracks lexer, parser, and semantic-analyzer input budgets before and during compilation. */
 internal class FrontendBudgetTracker(val limits: FrontendLimits) {
+    private var sourceBytes = 0L
     private var tokens = 0
     private var nesting = 0
     private var declarations = 0
@@ -364,8 +365,11 @@ internal class FrontendBudgetTracker(val limits: FrontendLimits) {
         }
     }
 
-    fun checkSourceBytes(code: String, filename: String) =
-        checkCap(utf8ByteLength(code), limits.maxSourceBytes.toLong(), SourcePosition(filename, 1, 1, 0))
+    fun checkSourceBytes(code: String, filename: String) {
+        val next = sourceBytes + utf8ByteLength(code)
+        checkCap(next, limits.maxSourceBytes.toLong(), SourcePosition(filename, 1, 1, 0))
+        sourceBytes = next
+    }
 
     fun chargeToken(position: SourcePosition) = checkCap((++tokens).toLong(), limits.maxTokens.toLong(), position)
 

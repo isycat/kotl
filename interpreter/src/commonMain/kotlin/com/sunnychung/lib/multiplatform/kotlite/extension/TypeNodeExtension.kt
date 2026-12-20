@@ -44,18 +44,30 @@ fun TypeNode.resolveGenericParameterTypeToUpperBound(typeParameters: List<TypePa
                     } else {
                         TypeNode(SourcePosition.NONE, "Any", null, isNullable = true)
                     }
-                TypeNode(
-                    genericResolvedType.position,
-                    genericResolvedType.name,
-                    genericResolvedType.arguments/*?.map { resolve(it) }*/, // resolving generic type's argument may cause infinite loop, but it is not needed as there is no case 3
-                    genericResolvedType.isNullable || type.isNullable
-                )
+                if (genericResolvedType is FunctionTypeNode) {
+                    FunctionTypeNode(
+                        position = genericResolvedType.position,
+                        receiverType = genericResolvedType.receiverType,
+                        parameterTypes = genericResolvedType.parameterTypes,
+                        returnType = genericResolvedType.returnType,
+                        isNullable = genericResolvedType.isNullable || type.isNullable,
+                    )
+                } else {
+                    TypeNode(
+                        genericResolvedType.position,
+                        genericResolvedType.name,
+                        genericResolvedType.arguments/*?.map { resolve(it) }*/, // resolving generic type's argument may cause infinite loop, but it is not needed as there is no case 3
+                        genericResolvedType.isNullable || type.isNullable,
+                        transformedRefName = genericResolvedType.transformedRefName,
+                    )
+                }
             } else { // case 2
                 TypeNode(
                     type.position,
                     type.name,
                     type.arguments?.map { resolve(it) },
-                    type.isNullable
+                    type.isNullable,
+                    transformedRefName = type.transformedRefName,
                 )
             }
         }

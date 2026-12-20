@@ -41,14 +41,17 @@ import com.sunnychung.lib.multiplatform.kotlite.model.FunctionTypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionValueParameterModifier
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionValueParameterNode
 import com.sunnychung.lib.multiplatform.kotlite.model.IfNode
+import com.sunnychung.lib.multiplatform.kotlite.model.ImportDirectiveNode
 import com.sunnychung.lib.multiplatform.kotlite.model.IndexOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.InfixFunctionCallNode
+import com.sunnychung.lib.multiplatform.kotlite.model.KotlinFileNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LabelNode
 import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LambdaLiteralNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
+import com.sunnychung.lib.multiplatform.kotlite.model.PackageHeaderNode
 import com.sunnychung.lib.multiplatform.kotlite.model.CallableReferenceNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyAccessorsNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyDeclarationNode
@@ -70,18 +73,21 @@ import com.sunnychung.lib.multiplatform.kotlite.model.TypeParameterNode
 import com.sunnychung.lib.multiplatform.kotlite.model.UnaryOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ValueParameterDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.VariableReferenceNode
+import com.sunnychung.lib.multiplatform.kotlite.model.VisibilityModifier
 import com.sunnychung.lib.multiplatform.kotlite.model.WhenConditionNode
 import com.sunnychung.lib.multiplatform.kotlite.model.WhenEntryNode
 import com.sunnychung.lib.multiplatform.kotlite.model.WhenNode
 import com.sunnychung.lib.multiplatform.kotlite.model.WhenSubjectNode
 import com.sunnychung.lib.multiplatform.kotlite.model.WhileNode
 
-val ACCEPTED_MODIFIERS = setOf(
-    "open", "override", "operator", "vararg", "enum", "abstract", "infix", "nullaware", "data", "sealed"
-)
+val VISIBILITY_MODIFIERS = setOf("public", "internal", "private", "protected")
 
-/** Modifiers that are also names a script may give a variable: `data`. */
-private val SOFT_MODIFIERS = setOf("data", "sealed")
+val ACCEPTED_MODIFIERS = setOf(
+    "open", "override", "operator", "vararg", "enum", "abstract", "infix", "nullaware", "data", "sealed",
+) + VISIBILITY_MODIFIERS
+
+/** Soft modifier keywords that may also appear as variable/parameter names when not preceding a declaration. */
+private val SOFT_MODIFIERS = ACCEPTED_MODIFIERS
 
 /** Kotlin's hard keywords, which name nothing a script declares. */
 private val HARD_KEYWORDS = setOf(
@@ -114,9 +120,16 @@ open class Parser(protected val lexer: Lexer) {
     internal var currentToken: Token
 
     private val literalPositionSet = mutableSetOf<Int>()
+    private val literalOffsetStack = mutableListOf<Int>()
 
     /** The source offsets of the number literals parsed as code, outside strings and comments. */
     val literalPositions: Set<Int> get() = literalPositionSet
+
+    private fun recordLiteralPosition(offset: Int) {
+        if (literalPositionSet.add(offset)) {
+            literalOffsetStack += offset
+        }
+    }
 
     /**
      * Current token index
@@ -155,9 +168,28 @@ open class Parser(protected val lexer: Lexer) {
         return t
     }
 
+    private fun peekNextNonNLToken(): Token {
+        val originalTokenIndex = tokenIndex
+        val t = try {
+            var next = readToken()
+            while (next.type == TokenType.NewLine) {
+                next = readToken()
+            }
+            next
+        } catch (e: Throwable) {
+            Token(TokenType.Unknown, "", lexer.makeSourcePosition())
+        }
+        resetTokenToIndex(originalTokenIndex)
+        return t
+    }
+
     private fun lastToken() = allTokens[tokenIndex - 1]
 
     internal fun resetTokenToIndex(index: Int) {
+        val charCutoff = tokenCharIndexes[index]
+        while (literalOffsetStack.isNotEmpty() && literalOffsetStack.last() >= charCutoff) {
+            literalPositionSet.remove(literalOffsetStack.removeLast())
+        }
         tokenIndex = index
         currentToken = allTokens[index]
         lexer.resetCursorTo(tokenCharIndexes[index + 1]) // cursor pointing to start of next token
@@ -1149,17 +1181,17 @@ open class Parser(protected val lexer: Lexer) {
             }
             TokenType.Integer -> {
                 eat(TokenType.Integer)
-                literalPositionSet += currentToken.position.index
+                recordLiteralPosition(currentToken.position.index)
                 return IntegerNode(currentToken.position, currentToken.value as Int)
             }
             TokenType.Long -> {
                 eat(TokenType.Long)
-                literalPositionSet += currentToken.position.index
+                recordLiteralPosition(currentToken.position.index)
                 return LongNode(currentToken.position, currentToken.value as Long)
             }
             TokenType.Double -> {
                 eat(TokenType.Double)
-                literalPositionSet += currentToken.position.index
+                recordLiteralPosition(currentToken.position.index)
                 return DoubleNode(currentToken.position, currentToken.value as Double)
             }
             TokenType.Char -> {
@@ -1750,7 +1782,7 @@ open class Parser(protected val lexer: Lexer) {
      *     [typeModifiers] (functionType | parenthesizedType | nullableType | typeReference | definitelyNonNullableType)
      *
      */
-    fun type(isTryParenthesizedType: Boolean = true, isParseDottedIdentifiers: Boolean = false, isIncludeLastIdentifierAsTypeName: Boolean = false): TypeNode {
+    fun type(isTryParenthesizedType: Boolean = true, isParseDottedIdentifiers: Boolean = true, isIncludeLastIdentifierAsTypeName: Boolean = true): TypeNode {
         val budget = frontendBudget
         val startPos = currentToken.position
         budget?.chargeAstNode(startPos)
@@ -1879,11 +1911,26 @@ open class Parser(protected val lexer: Lexer) {
         return name to type
     }
 
-    fun Set<String>.toPropertyModifiers() = this.map {
+    private fun extractVisibility(modifiers: Set<String>, position: SourcePosition): Pair<VisibilityModifier, Set<String>> {
+        val visTokens = modifiers.filter { it in VISIBILITY_MODIFIERS }
+        if (visTokens.size > 1) {
+            throw ParseException(position = position, message = "Conflicting visibility modifiers: ${visTokens.joinToString(", ")}")
+        }
+        val visibility = when (visTokens.firstOrNull()) {
+            null, "public" -> VisibilityModifier.PUBLIC
+            "internal" -> VisibilityModifier.INTERNAL
+            "private" -> VisibilityModifier.PRIVATE
+            "protected" -> VisibilityModifier.PROTECTED
+            else -> VisibilityModifier.PUBLIC
+        }
+        return visibility to (modifiers - VISIBILITY_MODIFIERS)
+    }
+
+    fun Set<String>.toPropertyModifiers(position: SourcePosition = currentToken.position) = this.map {
         when (it) {
             "open" -> PropertyModifier.open
             "override" -> PropertyModifier.override
-            else -> throw ParseException("Modifier `$it` cannot be applied to properties")
+            else -> throw ParseException(position = position, message = "Modifier `$it` cannot be applied to properties")
         }
     }.toSet()
 
@@ -1903,7 +1950,8 @@ open class Parser(protected val lexer: Lexer) {
      *
      */
     fun propertyDeclaration(modifiers: Set<String>, isProcessBody: Boolean = true): PropertyDeclarationNode {
-        val modifiers = modifiers.toPropertyModifiers()
+        val (visibility, nonVisModifiers) = extractVisibility(modifiers, currentToken.position)
+        val modifiers = nonVisModifiers.toPropertyModifiers(currentToken.position)
         val t = currentToken
         val isMutable = eat(TokenType.Identifier).let {
             when (it.value) {
@@ -1984,7 +2032,7 @@ open class Parser(protected val lexer: Lexer) {
             }
             else -> null
         }
-        return PropertyDeclarationNode(position = t.position, name = name, declaredModifiers = modifiers, typeParameters = typeParameters, receiver = receiver, declaredType = type, isMutable = isMutable, initialValue = initialValue, accessors = accessors, delegate = delegate)
+        return PropertyDeclarationNode(position = t.position, name = name, declaredModifiers = modifiers, typeParameters = typeParameters, receiver = receiver, declaredType = type, isMutable = isMutable, initialValue = initialValue, accessors = accessors, delegate = delegate, visibility = visibility)
     }
 
     /**
@@ -2095,10 +2143,10 @@ open class Parser(protected val lexer: Lexer) {
         return name to type
     }
 
-    fun Set<String>.toFunctionValueParameterModifiers() = this.map {
+    fun Set<String>.toFunctionValueParameterModifiers(position: SourcePosition = currentToken.position) = this.map {
         when (it) {
             "vararg" -> FunctionValueParameterModifier.vararg
-            else -> throw ParseException("Modifier `$it` cannot be applied to function value parameters")
+            else -> throw ParseException(position = position, message = "Modifier `$it` cannot be applied to function value parameters")
         }
     }.toSet()
 
@@ -2117,7 +2165,7 @@ open class Parser(protected val lexer: Lexer) {
      */
     fun functionValueParameter(): FunctionValueParameterNode {
         val t = currentToken
-        val modifiers = modifiers().toFunctionValueParameterModifiers()
+        val modifiers = modifiers(stopBeforeColon = true).toFunctionValueParameterModifiers(t.position)
         val (name, type) = parameter()
         repeatedNL()
         val defaultValue = if (currentToken.type == TokenType.Symbol && currentToken.value == "=") {
@@ -2218,7 +2266,7 @@ open class Parser(protected val lexer: Lexer) {
         return receiverType to name
     }
 
-    fun Set<String>.toFunctionModifiers() = this.map {
+    fun Set<String>.toFunctionModifiers(position: SourcePosition = currentToken.position) = this.map {
         when (it) {
             "operator" -> FunctionModifier.operator
             "open" -> FunctionModifier.open
@@ -2226,7 +2274,7 @@ open class Parser(protected val lexer: Lexer) {
             "abstract" -> FunctionModifier.abstract
             "infix" -> FunctionModifier.infix
             "nullaware" -> FunctionModifier.nullaware
-            else -> throw ParseException("Modifier `$it` cannot be applied to function")
+            else -> throw ParseException(position = position, message = "Modifier `$it` cannot be applied to function")
         }
     }.toSet()
 
@@ -2247,7 +2295,8 @@ open class Parser(protected val lexer: Lexer) {
      *
      */
     fun functionDeclaration(modifiers: Set<String>, isProcessBody: Boolean = true): FunctionDeclarationNode {
-        val modifiers = modifiers.toFunctionModifiers()
+        val (visibility, nonVisModifiers) = extractVisibility(modifiers, currentToken.position)
+        val modifiers = nonVisModifiers.toFunctionModifiers(currentToken.position)
         val t = eat(TokenType.Identifier, "fun")
         repeatedNL()
         val typeParameters = if (currentToken.type == TokenType.Operator && currentToken.value == "<") {
@@ -2279,17 +2328,18 @@ open class Parser(protected val lexer: Lexer) {
             body = body,
             typeParameters = typeParameters,
             declaredModifiers = modifiers,
+            visibility = visibility,
         )
     }
 
     fun dummyBlockNode() = BlockNode(emptyList(), SourcePosition("", 1, 1), ScopeType.Function, FunctionBodyFormat.Block)
 
-    fun Set<String>.toClassParameterModifiers(): List<Any> = this.map {
+    fun Set<String>.toClassParameterModifiers(position: SourcePosition = currentToken.position): List<Any> = this.map {
         when (it) {
             "vararg" -> /*FunctionValueParameterModifier.vararg*/ throw UnsupportedOperationException("vararg in class primary constructor is not supported")
             "open" -> PropertyModifier.open
             "override" -> PropertyModifier.override
-            else -> throw ParseException("Modifier `$it` cannot be applied to class parameter")
+            else -> throw ParseException(position = position, message = "Modifier `$it` cannot be applied to class parameter")
         }
     }
 
@@ -2306,7 +2356,9 @@ open class Parser(protected val lexer: Lexer) {
      */
     fun classParameter(): ClassParameterNode {
         val t = currentToken
-        val modifiers = modifiers().toClassParameterModifiers()
+        val rawModifiers = modifiers(stopBeforeColon = true)
+        val (visibility, nonVisModifiers) = extractVisibility(rawModifiers, t.position)
+        val modifiers = nonVisModifiers.toClassParameterModifiers(t.position)
         val isMutable = if (currentToken.type == TokenType.Identifier && currentToken.value in setOf("val", "var")) {
             (currentToken.value == "var").also { eat(TokenType.Identifier) }
         } else null
@@ -2332,7 +2384,8 @@ open class Parser(protected val lexer: Lexer) {
                 declaredType = type,
                 defaultValue = defaultValue,
                 modifiers = modifiers.filterIsInstance<FunctionValueParameterModifier>().toSet(),
-            )
+            ),
+            visibility = visibility,
         )
     }
 
@@ -2464,7 +2517,7 @@ open class Parser(protected val lexer: Lexer) {
      *
      */
     fun constructorInvocationOrUserType(): ASTNode {
-        val type = typeReference()
+        val type = typeReference(isParseDottedIdentifiers = true, isIncludeLastIdentifierAsTypeName = true)
         if (!isCurrentTokenExcludingNL(TokenType.Operator, "(")) {
             return type
         }
@@ -2487,9 +2540,12 @@ open class Parser(protected val lexer: Lexer) {
      *     (classModifier | memberModifier | visibilityModifier | functionModifier | propertyModifier | inheritanceModifier | parameterModifier | platformModifier) {NL}
      *
      */
-    fun modifiers(): Set<String> {
+    fun modifiers(stopBeforeColon: Boolean = false): Set<String> {
         val modifiers = mutableSetOf<String>()
         while (currentToken.type == TokenType.Identifier && currentToken.value in ACCEPTED_MODIFIERS) {
+            if (stopBeforeColon && peekNextNonNLToken().`is`(TokenType.Symbol, ":")) {
+                break
+            }
             modifiers += currentToken.value as String
             eat(TokenType.Identifier)
             repeatedNL()
@@ -2497,12 +2553,12 @@ open class Parser(protected val lexer: Lexer) {
         return modifiers
     }
 
-    fun Set<String>.toClassModifiers() = this.map {
+    fun Set<String>.toClassModifiers(position: SourcePosition = currentToken.position) = this.map {
         when (it) {
             "open" -> ClassModifier.open
             "enum" -> ClassModifier.enum
             "abstract" -> ClassModifier.abstract
-            else -> throw ParseException("Modifier `$it` cannot be applied to class")
+            else -> throw ParseException(position = position, message = "Modifier `$it` cannot be applied to class")
         }
     }.toSet()
 
@@ -2577,9 +2633,11 @@ open class Parser(protected val lexer: Lexer) {
         val t = eat(TokenType.Identifier)
         val isInterface = t.value == "interface"
         val isData = "data" in modifiers
+        val isSealed = "sealed" in modifiers
+        val (visibility, nonVisModifiers) = extractVisibility(modifiers, t.position)
         // A sealed class is an abstract one; its subclasses are the script's own, and `when` asks for `else` all the same.
-        val modifiers = (modifiers - "data" - "sealed").toClassModifiers() +
-            if ("sealed" in modifiers && !isInterface) setOf(ClassModifier.abstract) else emptySet()
+        val modifiers = (nonVisModifiers - "data" - "sealed").toClassModifiers(t.position) +
+            if ("sealed" in nonVisModifiers && !isInterface) setOf(ClassModifier.abstract) else emptySet()
         repeatedNL()
         val name = userDefinedIdentifier()
         var token = currentTokenExcludingNL()
@@ -2626,6 +2684,9 @@ open class Parser(protected val lexer: Lexer) {
             superInvocations = superInvocations,
             declarations = declarations,
             enumEntries = enumEntries,
+            visibility = visibility,
+            isData = isData,
+            isSealed = isSealed,
         )
     }
 
@@ -2733,19 +2794,21 @@ open class Parser(protected val lexer: Lexer) {
             repeatedNL()
             classBody(isInterface = false)
         } else emptyList()
+        val (visibility, nonVisModifiers) = extractVisibility(modifiers, t.position)
         val clazz = ClassDeclarationNode(
             position = t.position,
             name = name,
             isInterface = false,
-            declaredModifiers = (modifiers - "data").toClassModifiers(),
+            declaredModifiers = (nonVisModifiers - "data").toClassModifiers(t.position),
             typeParameters = emptyList(),
             primaryConstructor = null,
             superInvocations = superInvocations,
-            declarations = declarations + if ("data" in modifiers) {
+            declarations = declarations + if ("data" in nonVisModifiers) {
                 val syntheticLexer = Lexer(lexer.filename, "{\noverride fun toString(): String = \"$name\"\n}").also { l -> frontendBudget?.let { l.attachFrontendBudget(it) } }
                 Parser(syntheticLexer).classBody(isInterface = false)
             } else emptyList(),
             enumEntries = emptyList(),
+            visibility = visibility,
         )
         val instance = PropertyDeclarationNode(
             position = t.position,
@@ -2761,6 +2824,7 @@ open class Parser(protected val lexer: Lexer) {
                 declaredTypeArguments = emptyList(),
                 position = t.position,
             ),
+            visibility = visibility,
         )
         return DeclarationsNode(t.position, listOf(clazz, instance))
     }
@@ -2938,6 +3002,44 @@ open class Parser(protected val lexer: Lexer) {
         }
     }
 
+    private fun isSoftModifierDeclarationStart(): Boolean {
+        val lead = currentToken.value as? String ?: return false
+        val sameLineNext = peekNextToken()
+        if (sameLineNext.type == TokenType.Identifier && sameLineNext.value in DECLARATION_STARTS) {
+            return true
+        }
+        if (sameLineNext.type != TokenType.NewLine) {
+            return false
+        }
+        // Across a newline, only treat soft modifiers as starting a declaration when the
+        // eventual declaration keyword is legally compatible with the leading modifier.
+        val saved = tokenIndex
+        return try {
+            val seenMods = mutableListOf(lead)
+            var t = readToken()
+            while (t.type == TokenType.NewLine || (t.type == TokenType.Identifier && t.value in ACCEPTED_MODIFIERS)) {
+                if (t.type == TokenType.Identifier) {
+                    seenMods += t.value as String
+                }
+                t = readToken()
+            }
+            if (t.type != TokenType.Identifier) return false
+            val declKw = t.value as String
+            when (declKw) {
+                "class" -> seenMods.all { it in setOf("open", "enum", "abstract", "data", "sealed") || it in VISIBILITY_MODIFIERS }
+                "interface" -> seenMods.all { it in setOf("open", "abstract", "sealed") || it in VISIBILITY_MODIFIERS }
+                "object" -> seenMods.all { it == "data" || it in VISIBILITY_MODIFIERS }
+                "fun" -> seenMods.all { it in setOf("open", "override", "operator", "abstract", "infix", "nullaware") || it in VISIBILITY_MODIFIERS }
+                "val", "var" -> seenMods.all { it in setOf("open", "override") || it in VISIBILITY_MODIFIERS }
+                else -> false
+            }
+        } catch (_: Throwable) {
+            false
+        } finally {
+            resetTokenToIndex(saved)
+        }
+    }
+
     /**
      * statement:
      *     {label | annotation} (declaration | assignment | loopStatement | expression)
@@ -2947,11 +3049,10 @@ open class Parser(protected val lexer: Lexer) {
         if (currentToken.type == TokenType.Identifier) {
             when (currentToken.value) {
                 "interface" -> return declaration(isInterface = true)
-                // `data` and `sealed` are modifiers only before a declaration; `data.size` reads a variable.
-                in SOFT_MODIFIERS -> if (peekNextToken().let { it.type == TokenType.Identifier && it.value in DECLARATION_STARTS }) {
+                in SOFT_MODIFIERS -> if (isSoftModifierDeclarationStart()) {
                     return declaration(isInterface = false)
                 }
-                "val", "var", "fun", "class", "object", in ACCEPTED_MODIFIERS -> return declaration(isInterface = false)
+                "val", "var", "fun", "class", "object" -> return declaration(isInterface = false)
                 "for", "while", "do" -> return loopStatement()
             }
         }
@@ -3031,6 +3132,103 @@ open class Parser(protected val lexer: Lexer) {
         }
         eat(TokenType.EOF)
         return ScriptNode(position = t.position, nodes = nodes)
+    }
+
+    /** Parses a Kotlin module file (`package`, `import`, and top-level declarations only; bare expressions are rejected). */
+    fun kotlinFile(moduleId: String, path: String): KotlinFileNode = try {
+        readKotlinFile(moduleId, path)
+    } catch (failure: ParseException) {
+        val furthest = furthestFailure
+        throw if (furthest != null && (furthest.position?.index ?: -1) > (failure.position?.index ?: -1)) furthest else failure
+    }
+
+    private fun readDottedIdentifiers(): List<String> {
+        val parts = mutableListOf<String>()
+        parts += userDefinedIdentifier()
+        while (isCurrentToken(TokenType.Operator, ".")) {
+            val saved = tokenIndex
+            eat(TokenType.Operator, ".")
+            if (currentToken.`is`(TokenType.Operator, "*")) {
+                resetTokenToIndex(saved)
+                break
+            }
+            parts += userDefinedIdentifier()
+        }
+        return parts
+    }
+
+    private fun readKotlinFile(moduleId: String, path: String): KotlinFileNode {
+        val filePos = currentToken.position
+        while (isSemi()) semis()
+
+        val packageHeader = if (isCurrentToken(TokenType.Identifier, "package")) {
+            val pos = currentToken.position
+            eat(TokenType.Identifier, "package")
+            repeatedNL()
+            val segments = readDottedIdentifiers()
+            if (currentToken.type != TokenType.EOF) {
+                if (!isSemi()) {
+                    throw ExpectTokenMismatchException("newline or `;` after package header", currentToken.position)
+                }
+                semi()
+            }
+            while (isSemi()) semis()
+            PackageHeaderNode(pos, segments)
+        } else null
+
+        val imports = mutableListOf<ImportDirectiveNode>()
+        while (isCurrentToken(TokenType.Identifier, "import")) {
+            val pos = currentToken.position
+            eat(TokenType.Identifier, "import")
+            repeatedNL()
+            val fqPath = readDottedIdentifiers()
+            var isStar = false
+            var alias: String? = null
+            if (isCurrentToken(TokenType.Operator, ".")) {
+                eat(TokenType.Operator, ".")
+                eat(TokenType.Operator, "*")
+                isStar = true
+            } else if (isCurrentToken(TokenType.Identifier, "as")) {
+                eat(TokenType.Identifier, "as")
+                repeatedNL()
+                alias = userDefinedIdentifier()
+            }
+            imports += ImportDirectiveNode(pos, fqPath, isStar, alias)
+            if (currentToken.type != TokenType.EOF) {
+                if (!isSemi()) {
+                    throw ExpectTokenMismatchException("newline or `;` after import directive", currentToken.position)
+                }
+                semi()
+            }
+            while (isSemi()) semis()
+        }
+
+        val declarations = mutableListOf<ASTNode>()
+        while (currentToken.type != TokenType.EOF) {
+            if (currentToken.type != TokenType.Identifier) {
+                throw ParseException(position = currentToken.position, message = "Top-level statements are not allowed in Kotlin module files; expected a declaration")
+            }
+            val tokenVal = currentToken.value as String
+            if (tokenVal !in setOf("class", "interface", "object", "fun", "val", "var") && tokenVal !in ACCEPTED_MODIFIERS) {
+                throw ParseException(position = currentToken.position, message = "Top-level statements are not allowed in Kotlin module files; unexpected `$tokenVal`")
+            }
+            declarations += declaration(isInterface = (tokenVal == "interface"))
+            if (currentToken.type in setOf(TokenType.Semicolon, TokenType.NewLine)) {
+                semi()
+            } else if (currentToken.type != TokenType.EOF) {
+                throw UnexpectedTokenException(currentToken)
+            }
+            while (isSemi()) semis()
+        }
+        eat(TokenType.EOF)
+        return KotlinFileNode(
+            position = filePos,
+            moduleId = moduleId,
+            path = path,
+            packageHeader = packageHeader,
+            imports = imports,
+            declarations = declarations,
+        )
     }
 
     /**

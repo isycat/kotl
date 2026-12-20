@@ -660,6 +660,97 @@ class ExecutionEnvironment private constructor(
             ?: throw RuntimeException("$type ${receiverType?.let { "$it." }}${parentName?.let { "$it." }}$name is not analyzed")
     }
 
+    internal fun snapshotBindingContracts(): Map<String, BindingContract> {
+        val out = LinkedHashMap<String, BindingContract>()
+        for (fn in builtinFunctions) {
+            val contract = fn.definition.contract ?: continue
+            fn.transformedRefName?.let { out[it] = contract }
+            val sigKey = buildString {
+                fn.receiver?.let { append(it.descriptiveName()).append('.') }
+                append(fn.name)
+            }
+            if (sigKey !in out) out[sigKey] = contract
+        }
+        for (ext in extensionProperties) {
+            val contract = ext.contract ?: continue
+            ext.transformedName?.let { out[it] = contract }
+        }
+        for (gp in globalProperties) {
+            val contract = gp.contract ?: continue
+            gp.transformedName?.let { out[it] = contract }
+        }
+        for (gp in programGlobalProperties) {
+            val contract = gp.contract ?: continue
+            gp.transformedName?.let { out[it] = contract }
+        }
+        for (cls in providedClasses) {
+            cls.contract?.let { out[cls.fullQualifiedName] = it }
+            for (m in cls.declaredMemberFunctions) {
+                val c = m.contract ?: continue
+                out["${cls.fullQualifiedName}.${m.functionName}"] = c
+            }
+        }
+        return out
+    }
+
+    internal fun findBuiltinApiId(transformedRefName: String): String? {
+        for (fn in builtinFunctions) {
+            if (fn.transformedRefName == transformedRefName) {
+                val d = fn.definition
+                return d.contract?.id ?: buildString {
+                    d.receiverType?.let { append(it).append('.') }
+                    append(d.functionName)
+                    append('(')
+                    append(d.parameterTypes.joinToString(",") { it.type })
+                    append(')')
+                }
+            }
+        }
+        for (ext in extensionProperties) {
+            if (ext.transformedName == transformedRefName) {
+                return ext.contract?.id ?: "${ext.receiver}.${ext.declaredName}"
+            }
+        }
+        for (gp in globalProperties) {
+            if (gp.transformedName == transformedRefName) {
+                return gp.contract?.id ?: gp.declaredName
+            }
+        }
+        for (gp in programGlobalProperties) {
+            if (gp.transformedName == transformedRefName) {
+                return gp.contract?.id ?: gp.declaredName
+            }
+        }
+        return null
+    }
+
+    internal fun findBuiltinClassMemberApiId(className: String, memberName: String): String? {
+        for (cls in providedClasses) {
+            if (cls.fullQualifiedName == className || cls.name == className) {
+                val m = cls.declaredMemberFunctions.firstOrNull { it.functionName == memberName }
+                if (m != null) {
+                    return m.contract?.id ?: buildString {
+                        append(cls.fullQualifiedName).append('.').append(m.functionName).append('(')
+                        append(m.parameterTypes.joinToString(",") { it.type })
+                        append(')')
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    internal fun findBuiltinClassMemberContract(className: String, memberName: String): BindingContract? {
+        for (cls in providedClasses) {
+            if (cls.fullQualifiedName == className || cls.name == className) {
+                val m = cls.declaredMemberFunctions.firstOrNull { it.functionName == memberName }
+                if (m?.contract != null) return m.contract
+                if (cls.contract != null) return cls.contract
+            }
+        }
+        return null
+    }
+
     internal fun registerSpecialFunction(type: SymbolType, receiverType: String?, parentName: String? = null, name: String, function: FunctionDeclarationNode) {
         val key = MappingKey(type = type, receiverType = receiverType, parentName = parentName, name = name)
         specialFunctionLookupCache[key] = function

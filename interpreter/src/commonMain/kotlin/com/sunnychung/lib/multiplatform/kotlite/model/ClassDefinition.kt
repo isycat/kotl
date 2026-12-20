@@ -44,6 +44,9 @@ open class ClassDefinition(
     superClassInvocation: FunctionCallNode? = null,
     var superClass: ClassDefinition? = null,
     var superInterfaces: List<ClassDefinition> = emptyList(),
+    val visibility: VisibilityModifier = VisibilityModifier.PUBLIC,
+    val declaringModuleId: String? = null,
+    val declaringFile: String? = null,
 ) {
     private val declaredSuperClassInvocation = superClassInvocation
     var superClassInvocation: FunctionCallNode? = null
@@ -122,18 +125,21 @@ open class ClassDefinition(
         } else if (superClass == null && superClassInvocation != null) {
             throw SemanticException(SourcePosition.NONE, "superClass must be provided if there is a super class invocation")
         } else if (superClass != null && superClassInvocation != null) {
-            if (superClass!!.fullQualifiedName != (superClassInvocation!!.function as TypeNode).name) {
-                throw SemanticException(SourcePosition.NONE, "superClass and superClassInvocation do not match -- ${superClass!!.fullQualifiedName} VS ${(superClassInvocation!!.function as TypeNode).name}")
+            val superTypeNode = superClassInvocation!!.function as TypeNode
+            val superLookupName = superTypeNode.transformedRefName ?: superTypeNode.name
+            if (superClass!!.fullQualifiedName != superLookupName && superClass!!.name != superTypeNode.name) {
+                throw SemanticException(SourcePosition.NONE, "superClass and superClassInvocation do not match -- ${superClass!!.fullQualifiedName} VS $superLookupName")
             }
         }
 
         superInterfaces.forEach { def ->
-            superInterfaceTypes.singleOrNull { it.name in setOf(def.name, def.fullQualifiedName) }
+            superInterfaceTypes.singleOrNull { it.name in setOf(def.name, def.fullQualifiedName) || it.transformedRefName == def.fullQualifiedName }
                 ?: throw SemanticException(SourcePosition.NONE, "Missing or repeated superInterfaceTypes on the super interface type ${def.fullQualifiedName}")
         }
 
         superInterfaceTypes.forEach { type ->
-            superInterfaces.singleOrNull { it.fullQualifiedName == type.name }
+            val lookupName = type.transformedRefName ?: type.name
+            superInterfaces.singleOrNull { it.fullQualifiedName == lookupName || it.name == type.name }
                 ?: throw SemanticException(SourcePosition.NONE, "Missing or repeated superInterfaces on the super interface type ${type.name}")
         }
 
@@ -157,6 +163,7 @@ open class ClassDefinition(
     private val memberPropertyCustomAccessors: Map<String, PropertyAccessorsNode> = mutableMapOf()
     private val memberTransformedNameToPropertyName: Map<String, String> = mutableMapOf()
     private val memberPropertyNameToTransformedName: Map<String, String> = mutableMapOf()
+    private val memberPropertyVisibilities: MutableMap<String, VisibilityModifier> = mutableMapOf()
 
     private fun findIndex(): Int {
         if (superClass == null) return 0
@@ -193,6 +200,9 @@ open class ClassDefinition(
         superClass = superClass,
         superInterfaceTypes = superInterfaceTypes,
         superInterfaces = superInterfaces,
+        visibility = visibility,
+        declaringModuleId = declaringModuleId,
+        declaringFile = declaringFile,
     ).also {
         it.memberFunctionsForSA = emptyMap()
         it.superClassInvocation = it.declaredSuperClassInvocation
@@ -204,13 +214,13 @@ open class ClassDefinition(
     fun attachToSemanticAnalyzer(sa: SemanticAnalyzer, isReady: Boolean = true) {
         initSuperClass(sa.currentScope, sa)
 
-        superClassInvocation?.function?.let { it as? TypeNode }?.name
+        superClassInvocation?.function?.let { it as? TypeNode }?.let { it.transformedRefName ?: it.name }
             ?.also {
                 superClass = sa.currentScope.findClass(it)?.first
                     ?: throw SemanticException(SourcePosition.NONE, "Cannot find class $it")
             }
 
-        superInterfaces = superInterfaceTypes.map { sa.currentScope.findClass(it.name)?.first ?: throw SemanticException(SourcePosition.NONE, "Cannot find interface $it") }
+        superInterfaces = superInterfaceTypes.map { sa.currentScope.findClass(it.transformedRefName ?: it.name)?.first ?: throw SemanticException(SourcePosition.NONE, "Cannot find interface $it") }
 
         validateSuperClassesAndInterfaces()
 
@@ -374,10 +384,10 @@ open class ClassDefinition(
 
         initSuperClass(interpreter.symbolTable(), null)
 
-        superClassInvocation?.function?.let { it as? TypeNode }?.name
+        superClassInvocation?.function?.let { it as? TypeNode }?.let { it.transformedRefName ?: it.name }
             ?.also { superClass = interpreter.symbolTable().findClass(it)?.first ?: throw SemanticException(SourcePosition.NONE, "Cannot find class $it") }
 
-        superInterfaces = superInterfaceTypes.map { interpreter.symbolTable().findClass(it.name)?.first ?: throw SemanticException(SourcePosition.NONE, "Cannot find interface $it") }
+        superInterfaces = superInterfaceTypes.map { interpreter.symbolTable().findClass(it.transformedRefName ?: it.name)?.first ?: throw SemanticException(SourcePosition.NONE, "Cannot find interface $it") }
 
         memberFunctionsForInterpreter = memberFunctions.onEach {
             with(interpreter) {
@@ -463,6 +473,7 @@ open class ClassDefinition(
 //            PropertyType(ObjectType(this, it.type.arguments?.map { currentScope!!.typeNodeToDataType(it)!! } ?: emptyList(), it.type.isNullable), it.isMutable)
         } else throw RuntimeException("Unknown type ${it.type.name}"))
         (memberPropertyTypes as MutableMap)[it.name] = type
+        memberPropertyVisibilities[it.name] = it.visibility
         if (it.accessors == null) {
             (memberProperties as MutableMap)[it.name] = type
         } else {
@@ -521,6 +532,23 @@ open class ClassDefinition(
     fun findMemberPropertyDeclaredName(transformedName: String, inThisClassOnly: Boolean = false): String? =
         memberTransformedNameToPropertyName[transformedName] ?:
             Unit.takeIf { !inThisClassOnly }?.let { superClass?.findMemberPropertyDeclaredName(transformedName, inThisClassOnly) }
+
+    fun findMemberPropertyVisibility(declaredName: String, inThisClassOnly: Boolean = false): Pair<VisibilityModifier, ClassDefinition>? =
+        memberPropertyVisibilities[declaredName]?.let { it to this } ?:
+            Unit.takeIf { !inThisClassOnly }?.let { superClass?.findMemberPropertyVisibility(declaredName, inThisClassOnly) }
+
+    fun findMemberFunctionDeclaringClass(transformedName: String, inThisClassOnly: Boolean = false): Pair<FunctionDeclarationNode, ClassDefinition>? =
+        memberFunctionsMap.values.firstOrNull { it.transformedRefName == transformedName }?.let { it to this } ?:
+            Unit.takeIf { !inThisClassOnly }?.let {
+                superClass?.findMemberFunctionDeclaringClass(transformedName, inThisClassOnly)
+                    ?: superInterfaces.firstNotNullOfOrNull { iface -> iface.findMemberFunctionDeclaringClass(transformedName, inThisClassOnly) }
+            }
+
+    fun isSubclassOf(ancestor: ClassDefinition): Boolean {
+        if (this === ancestor || this.fullQualifiedName == ancestor.fullQualifiedName) return true
+        if (superClass?.isSubclassOf(ancestor) == true) return true
+        return superInterfaces.any { it.isSubclassOf(ancestor) }
+    }
 
     /**
      * Key: Function signature

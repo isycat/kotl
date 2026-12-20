@@ -89,7 +89,7 @@ class ClassMemberResolver private constructor(symbolTable: SymbolTable, private 
         }
 
         fun visitInterface(parent: ClassDefinition) {
-            val types = parent.superInterfaceTypes.groupBy { it.name }
+            val types = parent.superInterfaceTypes.groupBy { it.transformedRefName ?: it.name }
             types.forEach {
                 if (it.value.size > 1) {
                     throw SemanticException(it.value[1].position, "Duplicated definition of interface inheritance")
@@ -97,6 +97,7 @@ class ClassMemberResolver private constructor(symbolTable: SymbolTable, private 
             }
             parent.superInterfaces.forEach { def ->
                 val type = types[def.fullQualifiedName]?.firstOrNull()
+                    ?: types[def.name]?.firstOrNull()
                     ?: throw RuntimeException("Super type ${def.fullQualifiedName} is not defined but appears in superInterfaces")
                 val typeArguments = def.typeParameters.mapIndexed { index, tp ->
                     if (type.arguments == null || type.arguments.lastIndex < index) {

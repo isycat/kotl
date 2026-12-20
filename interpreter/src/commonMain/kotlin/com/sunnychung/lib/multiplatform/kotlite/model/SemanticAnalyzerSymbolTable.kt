@@ -5,7 +5,7 @@ import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParamete
 import com.sunnychung.lib.multiplatform.kotlite.log
 import com.sunnychung.lib.multiplatform.kotlite.util.ClassMemberResolver
 
-class SemanticAnalyzerSymbolTable(
+open class SemanticAnalyzerSymbolTable(
     scopeLevel: Int,
     scopeName: String,
     scopeType: ScopeType,
@@ -55,7 +55,7 @@ class SemanticAnalyzerSymbolTable(
 
     override fun functionNameTransform(name: String, function: FunctionDeclarationNode) = function.toSignature(this)
 
-    fun findFunctionsByOriginalName(originalName: String, isThisScopeOnly: Boolean = false): List<Pair<FunctionDeclarationNode, SymbolTable>> {
+    open fun findFunctionsByOriginalName(originalName: String, isThisScopeOnly: Boolean = false): List<Pair<FunctionDeclarationNode, SymbolTable>> {
         return functionDeclarations.filter { it.value.name == originalName }
             .map { it.value to this } +
                 (Unit.takeIf { !isThisScopeOnly }?.let {
@@ -337,7 +337,28 @@ class SemanticAnalyzerSymbolTable(
                 }
                 biasedResult + otherCandidates
             }
-            .distinctBy { FunctionDistinctId(it.receiverType, it.originalName, it.arguments.map { toTypeNode(it) }) }
+            .let { candidates ->
+                // Preserve inner-scope shadowing (higher scopeLevel beats lower scopeLevel for the same signature),
+                // while keeping all distinct definitions at the winning scopeLevel so ambiguous star/explicit imports
+                // are properly detected instead of silently dropped.
+                val grouped = LinkedHashMap<FunctionDistinctId, MutableList<FindCallableResult>>()
+                for (c in candidates) {
+                    val key = FunctionDistinctId(c.receiverType, c.originalName, c.arguments.map { toTypeNode(it) })
+                    grouped.getOrPut(key) { mutableListOf() }.add(c)
+                }
+                buildList {
+                    for (group in grouped.values) {
+                        val special = group.filter { it.isSpecialFunction }
+                        val pool = if (special.isNotEmpty()) special else group
+                        val maxLevel = pool.maxOf { it.scope.scopeLevel }
+                        val atMax = pool.filter { it.scope.scopeLevel == maxLevel }
+                        // Functions / constructors take precedence over lambda-typed properties in the same scope
+                        val nonProperty = atMax.filter { it.type != CallableType.Property }
+                        val winners = if (nonProperty.isNotEmpty()) nonProperty else atMax
+                        winners.distinctBy { it.transformedName }.forEach { add(it) }
+                    }
+                }
+            }
             .let { callables ->
                 modifierFilter.returnType?.let { requiredReturnType ->
                     callables.filter {
@@ -387,7 +408,7 @@ class SemanticAnalyzerSymbolTable(
                 }
             }
             .distinctBy {
-                if (it.type == CallableType.ExtensionFunction) {
+                if (it.type == CallableType.ExtensionFunction || it.type == CallableType.Function) {
                     it.transformedName
                 } else {
                     it.signature
@@ -396,7 +417,7 @@ class SemanticAnalyzerSymbolTable(
             .also { log.v { "Matching functions:\n${it.joinToString("\n")}" } }
     }
 
-    fun findExtensionFunctionsIncludingSuperClasses(receiverType: DataType, functionName: String, isThisScopeOnly: Boolean = false): List<ExtensionFunctionLookupResult> {
+    open fun findExtensionFunctionsIncludingSuperClasses(receiverType: DataType, functionName: String, isThisScopeOnly: Boolean = false): List<ExtensionFunctionLookupResult> {
         val result = mutableListOf<ExtensionFunctionLookupResult>()
 
 //        var type: DataType = receiverType
@@ -492,6 +513,7 @@ class SemanticAnalyzerSymbolTable(
         } else if (this is FunctionType) {
             FunctionTypeNode(
                 position = SourcePosition.NONE,
+                receiverType = receiverType?.toTypeNode(),
                 parameterTypes = arguments.map { it.toTypeNode() },
                 returnType = returnType.toTypeNode(),
                 isNullable = isNullable,
@@ -509,7 +531,7 @@ fun FunctionDeclarationNode.toSignature(symbolTable: SemanticAnalyzerSymbolTable
             typeParameters.containsKey(type.name) -> typeParameters[type.name]!!.typeUpperBound?.toClass()?.fullQualifiedName ?: "Any?"
             // Overloads may differ only in what a function-type parameter returns, as `sumOf` does.
             type is FunctionTypeNode -> "Function->" + (type.returnType?.let(::nameOf) ?: "?")
-            else -> findClass(type.name)?.first?.fullQualifiedName
+            else -> findClass(type.transformedRefName ?: type.name)?.first?.fullQualifiedName
                 ?: type.descriptiveName() // TODO this is dirty. any way to get upper bound type name?
         }
         return (receiver?.let { "${it.descriptiveName()}/" } ?: "") + name + "//" + valueParameters.joinToString("/") { nameOf(it.type) }

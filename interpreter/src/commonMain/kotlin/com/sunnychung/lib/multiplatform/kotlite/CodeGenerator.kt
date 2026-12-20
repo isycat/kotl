@@ -28,14 +28,18 @@ import com.sunnychung.lib.multiplatform.kotlite.model.FunctionDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionTypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionValueParameterNode
 import com.sunnychung.lib.multiplatform.kotlite.model.IfNode
+import com.sunnychung.lib.multiplatform.kotlite.model.ImportDirectiveNode
 import com.sunnychung.lib.multiplatform.kotlite.model.IndexOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.InfixFunctionCallNode
 import com.sunnychung.lib.multiplatform.kotlite.model.IntegerNode
+import com.sunnychung.lib.multiplatform.kotlite.model.KotlinFileNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LabelNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LambdaLiteralNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LongNode
+import com.sunnychung.lib.multiplatform.kotlite.model.ModuleProgramNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
+import com.sunnychung.lib.multiplatform.kotlite.model.PackageHeaderNode
 import com.sunnychung.lib.multiplatform.kotlite.model.CallableReferenceNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DestructuringDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.KPropertyNode
@@ -132,6 +136,14 @@ open class CodeGenerator(protected val node: ASTNode, val isPrintDebugInfo: Bool
             is EnumEntryNode -> this.generate()
             is ForNode -> this.generate()
             is ValueParameterDeclarationNode -> this.generate()
+            is PackageHeaderNode -> "package $fqName"
+            is ImportDirectiveNode -> "import $fqName${if (isStar) ".*" else ""}${alias?.let { " as $it" }.orEmpty()}"
+            is KotlinFileNode -> buildString {
+                packageHeader?.let { append(it.generate()).append("\n") }
+                imports.forEach { append(it.generate()).append("\n") }
+                declarations.forEach { append(it.generate()).append("\n") }
+            }
+            is ModuleProgramNode -> files.joinToString("\n") { it.generate() }
     }
 
     protected fun AssignmentNode.generate()

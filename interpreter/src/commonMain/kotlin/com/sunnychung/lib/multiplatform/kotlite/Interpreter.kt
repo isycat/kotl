@@ -68,18 +68,22 @@ import com.sunnychung.lib.multiplatform.kotlite.model.FunctionTypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionValueParameterModifier
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionValueParameterNode
 import com.sunnychung.lib.multiplatform.kotlite.model.IfNode
+import com.sunnychung.lib.multiplatform.kotlite.model.ImportDirectiveNode
 import com.sunnychung.lib.multiplatform.kotlite.model.IndexOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.InfixFunctionCallNode
 import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
 import com.sunnychung.lib.multiplatform.kotlite.model.IntegerNode
+import com.sunnychung.lib.multiplatform.kotlite.model.KotlinFileNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LabelNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LambdaLiteralNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LambdaValue
 import com.sunnychung.lib.multiplatform.kotlite.model.ListValue
 import com.sunnychung.lib.multiplatform.kotlite.model.LongNode
 import com.sunnychung.lib.multiplatform.kotlite.model.LongValue
+import com.sunnychung.lib.multiplatform.kotlite.model.ModuleProgramNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NavigationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
+import com.sunnychung.lib.multiplatform.kotlite.model.PackageHeaderNode
 import com.sunnychung.lib.multiplatform.kotlite.model.CallableReferenceNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DeclarationsNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DestructuringDeclarationNode
@@ -590,6 +594,7 @@ open class Interpreter(
             is CallableReferenceNode -> lambda!!.eval()
             is PropertyDeclarationNode -> this.eval()
             is ScriptNode -> this.eval()
+            is ModuleProgramNode -> this.eval()
             is TypeNode -> throw UnsupportedOperationException()
             is UnaryOpNode -> this.eval()
             is VariableReferenceNode -> this.eval()
@@ -632,10 +637,43 @@ open class Interpreter(
             is EnumEntryNode -> TODO()
             is ForNode -> this.eval()
             is ValueParameterDeclarationNode -> TODO()
+            is PackageHeaderNode, is ImportDirectiveNode, is KotlinFileNode -> UnitValue
         }
     }
 
     /** Runs every statement in order; the script's value is its last statement's, as a lambda's is. */
+    fun ModuleProgramNode.eval(): RuntimeValue {
+        // Two-pass class registration supports mutually referencing top-level classes and enums with properties.
+        val deferredClassProperties = mutableListOf<Triple<ClassDeclarationNode, ClassDefinition, List<PropertyDeclarationNode>>>()
+        for (i in declarationNodes.indices) {
+            val decl = declarationNodes[i]
+            if (decl is ClassDeclarationNode) {
+                val (clazz, props) = decl.eval(deferMemberProperties = true)
+                deferredClassProperties += Triple(decl, clazz, props)
+            } else {
+                decl.eval()
+            }
+        }
+        for ((_, clazz, props) in deferredClassProperties) {
+            val scope = clazz.currentScope ?: callStack.currentSymbolTable()
+            for (prop in props) {
+                clazz.addProperty(scope, prop)
+            }
+        }
+        for ((decl, clazz, _) in deferredClassProperties) {
+            if (ClassModifier.enum in decl.modifiers) {
+                clazz.enumValues = decl.enumEntries.associate {
+                    val instance = it.call!!.eval() as ClassInstance
+                    it.name to instance
+                }
+            }
+        }
+        for (i in orderedTopLevelInitializers.indices) {
+            orderedTopLevelInitializers[i].eval()
+        }
+        return entryExpression?.eval() as? RuntimeValue ?: UnitValue
+    }
+
     fun ScriptNode.eval(): Any = nodes.fold<ASTNode, Any>(UnitValue) { _, node -> node.eval() }
 
     fun <T : RuntimeValue, R: RuntimeValue> castType(a: Any, calculation: (T) -> R): R
@@ -802,6 +840,38 @@ open class Interpreter(
         }
     }
 
+    /** Evaluates an integer literal directly into [LongValue] when coerced to `Long`, preserving 64-bit literal overrides. */
+    private fun evalCoercedLongLiteral(node: ASTNode): LongValue? = when (node) {
+        is IntegerNode -> {
+            val overridden = literals[node.position.index]?.toLong() ?: node.value.toLong()
+            LongValue(overridden, symbolTable(), node.position)
+        }
+        is UnaryOpNode -> (node.node as? IntegerNode)?.let { lit ->
+            val raw = literals[lit.position.index]?.toLong() ?: lit.value.toLong()
+            when (node.operator) {
+                "+" -> LongValue(raw, symbolTable(), lit.position)
+                "-" -> LongValue(-raw, symbolTable(), lit.position)
+                else -> null
+            }
+        }
+        else -> null
+    }
+
+    private fun coerceByteLiteralAtRuntime(node: ASTNode, evaluated: Any, declared: DataType): ByteValue {
+        val raw = when (node) {
+            is IntegerNode -> literals[node.position.index]?.toLong() ?: node.value.toLong()
+            is UnaryOpNode -> (node.node as? IntegerNode)?.let { lit ->
+                val v = literals[lit.position.index]?.toLong() ?: lit.value.toLong()
+                if (node.operator == "-") -v else v
+            } ?: (evaluated as IntValue).value.toLong()
+            else -> (evaluated as IntValue).value.toLong()
+        }
+        if (raw !in Byte.MIN_VALUE.toLong()..Byte.MAX_VALUE.toLong()) {
+            throw RuntimeException("The integer value $raw cannot be assigned to a Byte due to out of range")
+        }
+        return ByteValue(raw.toByte(), symbolTable())
+    }
+
     fun PropertyDeclarationNode.eval() {
         val symbolTable = callStack.currentSymbolTable()
         extension?.let { extension ->
@@ -829,14 +899,15 @@ open class Interpreter(
             return
         }
         if (initialValue != null) {
-            var value = initialValue.eval()
-            symbolTable.declareProperty(position, name, type, isMutable)
             val declared = symbolTable().assertToDataType(type)
+            var value: Any = if (isValidIntegerLiteralAssignToLong(initialValue, declared)) {
+                evalCoercedLongLiteral(initialValue) ?: initialValue.eval()
+            } else {
+                initialValue.eval()
+            }
+            symbolTable.declareProperty(position, name, type, isMutable)
             if (isValidIntegerLiteralAssignToByte(initialValue, declared)) {
-                value = ByteValue((value as IntValue).value.toByte(), symbolTable())
-            } else if (isValidIntegerLiteralAssignToLong(initialValue, declared)) {
-                // The literal stays where it is written, as a Long one would.
-                value = (value as IntValue).let { LongValue(it.value.toLong(), symbolTable(), it.literal) }
+                value = coerceByteLiteralAtRuntime(initialValue, value, declared)
             }
             symbolTable.assign(name, value as RuntimeValue)
         } else {
@@ -866,6 +937,10 @@ open class Interpreter(
             }
 
             is NavigationNode -> {
+                resolvedPackageTarget?.let { target ->
+                    target.write(value)
+                    return
+                }
                 val subject = (this.subject.eval() as RuntimeValue)
                     .let { resolveSuperKeyword(it) }
 
@@ -939,14 +1014,17 @@ open class Interpreter(
         }
 
         val finalResult = if (operator == "=") {
-            if (subject.declaredType() isPrimitiveTypeOf PrimitiveTypeName.Byte && result !is ByteValue) {
-                if (isValidIntegerLiteralAssignToByte(value, subject.declaredType())) {
-                    ByteValue((result as IntValue).value.toByte(), symbolTable())
+            val targetType = subject.declaredType()
+            if (targetType isPrimitiveTypeOf PrimitiveTypeName.Byte && result !is ByteValue) {
+                if (isValidIntegerLiteralAssignToByte(value, targetType)) {
+                    coerceByteLiteralAtRuntime(value, result, targetType)
                 } else {
                     throw RuntimeException("The integer value cannot be assigned to a Byte due to out of range")
                 }
+            } else if (targetType isPrimitiveTypeOf PrimitiveTypeName.Long && result !is LongValue && isValidIntegerLiteralAssignToLong(value, targetType)) {
+                evalCoercedLongLiteral(value) ?: result
             } else {
-                result as RuntimeValue
+                result
             }
         } else {
             val existing = read()
@@ -999,7 +1077,8 @@ open class Interpreter(
             return ClassInstance(
                 symbolTable(),
                 companionClassName,
-                symbolTable().findClass(companionClassName)!!.first,
+                (symbolTable().findClass(companionClassName)
+                    ?: symbolTable().findClass("${(type as ClassTypeNode).clazz.transformedRefName}.Companion"))!!.first,
                 emptyList(),
             )
         }
@@ -1069,6 +1148,30 @@ open class Interpreter(
             }
 
             is NavigationNode -> {
+                if (function.resolvedPackageTarget != null) {
+                    when (callableType) {
+                        CallableType.Function -> {
+                            val functionNode = callStack.currentSymbolTable().findFunction(functionRefName!!)?.first
+                            if (functionNode != null) {
+                                return evalFunctionCall(functionNode, replaceArguments = replaceArguments)
+                            }
+                        }
+                        CallableType.Constructor -> {
+                            val classDefinition = callStack.currentSymbolTable().findClass(functionRefName!!)?.first
+                            if (classDefinition != null) {
+                                return evalCreateClassInstance(classDefinition, typeArguments, replaceArguments = replaceArguments)
+                            }
+                        }
+                        CallableType.Property -> {
+                            val variable = callStack.currentSymbolTable().read(functionRefName!!)
+                            if (variable is LambdaValue) {
+                                return evalFunctionCall(variable.value, extraSymbols = variable.symbolRefs, replaceArguments = replaceArguments)
+                            }
+                        }
+                        else -> {}
+                    }
+                    throw RuntimeException("Function `${function.member.name}` not found")
+                }
                 val subject = function.subject.eval()
                 if (subject === NullValue) {
                     if (function.operator == "?.") {
@@ -1770,7 +1873,7 @@ open class Interpreter(
         } catch (_: NormalBreakException) {}
     }
 
-    fun ClassDeclarationNode.eval() {
+    fun ClassDeclarationNode.eval(deferMemberProperties: Boolean = false): Pair<ClassDefinition, List<PropertyDeclarationNode>> {
         val declarationScope = callStack.currentSymbolTable()
         val classType = TypeNode(
             position = position,
@@ -1798,8 +1901,26 @@ open class Interpreter(
         }
 
         val superClass = (superClassInvocation?.function as? TypeNode)
-            ?.let { declarationScope.findClass(it.name) ?: throw RuntimeException("Super class `${it.name}` not found") }
+            ?.let { declarationScope.findClass(it.transformedRefName ?: it.name) ?: throw RuntimeException("Super class `${it.name}` not found") }
             ?.first
+
+        val allRawMemberProperties = (primaryConstructor?.parameters
+            ?.filter { it.isProperty }
+            ?.map {
+                val p = it.parameter
+                PropertyDeclarationNode(
+                    position = p.position,
+                    name = p.name,
+                    declaredModifiers = it.modifiers,
+                    typeParameters = emptyList(),
+                    receiver = classType,
+                    declaredType = p.type,
+                    isMutable = it.isMutable,
+                    initialValue = p.defaultValue,
+                    transformedRefName = p.transformedRefName,
+                    visibility = it.visibility,
+                )
+            } ?: emptyList()) + declarations.filterIsInstance<PropertyDeclarationNode>()
 
         val clazz: ClassDefinition
         callStack.push(fullQualifiedName, ScopeType.Class, position)
@@ -1817,23 +1938,7 @@ open class Interpreter(
                 typeParameters = typeParameters,
                 isInstanceCreationAllowed = true,
                 primaryConstructor = primaryConstructor,
-                rawMemberProperties = ((primaryConstructor?.parameters
-                    ?.filter { it.isProperty }
-                    ?.map {
-                        val p = it.parameter
-                        PropertyDeclarationNode(
-                            position = p.position,
-                            name = p.name,
-                            declaredModifiers = it.modifiers,
-                            typeParameters = emptyList(),
-                            receiver = classType,
-                            declaredType = p.type,
-                            isMutable = it.isMutable,
-                            initialValue = p.defaultValue,
-                            transformedRefName = p.transformedRefName,
-                        )
-                    } ?: emptyList()) +
-                        declarations.filterIsInstance<PropertyDeclarationNode>()),
+                rawMemberProperties = if (deferMemberProperties) emptyList() else allRawMemberProperties,
                 memberFunctions = declarations
                     .filterIsInstance<FunctionDeclarationNode>()
                     .filter { it.receiver == null },
@@ -1845,13 +1950,14 @@ open class Interpreter(
                 superClass = superClass,
                 superInterfaceTypes = interfaceInvocations,
                 superInterfaces = interfaceInvocations.map {
-                    val clazz = symbolTable().findClass(it.name)?.first
+                    val clazz = symbolTable().findClass(it.transformedRefName ?: it.name)?.first
                         ?: throw RuntimeException("Interface ${it.name} cannot be found")
                     if (!clazz.isInterface) {
                         throw RuntimeException("${it.name} is not an interface")
                     }
                     clazz
                 },
+                visibility = visibility,
             ).also {
                 clazz = it
                 it.attachToInterpreter(this@Interpreter)
@@ -1906,11 +2012,13 @@ open class Interpreter(
             primaryConstructor = null
         ).also { it.attachToInterpreter(this@Interpreter) })
 
-        // creating enum values
+        // creating enum values (deferred in module mode until all class properties & functions are registered)
         if (ClassModifier.enum in modifiers) {
-            clazz.enumValues = enumEntries.associate {
-                val instance = it.call!!.eval() as ClassInstance
-                it.name to instance
+            if (!deferMemberProperties) {
+                clazz.enumValues = enumEntries.associate {
+                    val instance = it.call!!.eval() as ClassInstance
+                    it.name to instance
+                }
             }
 
             ExtensionProperty(
@@ -1931,9 +2039,11 @@ open class Interpreter(
                 symbolTable().declareExtensionProperty(position, transformedName, it)
             }
         }
+        return clazz to if (deferMemberProperties) allRawMemberProperties else emptyList()
     }
 
     fun NavigationNode.eval(): RuntimeValue {
+        resolvedPackageTarget?.let { return it.eval() as RuntimeValue }
         val obj = (subject.eval() as RuntimeValue)
             .let { resolveSuperKeyword(it) }
 //        return obj.memberPropertyValues[member.transformedRefName!!]!!

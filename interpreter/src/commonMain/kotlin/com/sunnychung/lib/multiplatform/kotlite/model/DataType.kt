@@ -496,6 +496,7 @@ data class FunctionType(val arguments: List<DataType>, val returnType: DataType,
     override fun toTypeNode(isResolveTypeArguments: Boolean): TypeNode {
         return FunctionTypeNode(
             position = SourcePosition.NONE,
+            receiverType = receiverType?.toTypeNode(isResolveTypeArguments),
             parameterTypes = arguments.map {
                 if (isResolveTypeArguments) {
                     it.toTypeNode()

@@ -14,7 +14,17 @@ import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParamete
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeToUpperBound
 import com.sunnychung.lib.multiplatform.kotlite.extension.unboxRepeatedType
 import com.sunnychung.lib.multiplatform.kotlite.extension.unboxTypeParameterType
+import com.sunnychung.lib.multiplatform.kotlite.frontend.PackageMemberResolver
 import com.sunnychung.lib.multiplatform.kotlite.model.ASTNode
+import com.sunnychung.lib.multiplatform.kotlite.model.ImportDirectiveNode
+import com.sunnychung.lib.multiplatform.kotlite.model.KotlinFileNode
+import com.sunnychung.lib.multiplatform.kotlite.model.ModuleProgramNode
+import com.sunnychung.lib.multiplatform.kotlite.model.PackageHeaderNode
+import com.sunnychung.lib.multiplatform.kotlite.model.VisibilityModifier
+import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.LiteralDependencyKind
+import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.LiteralDependencyRecord
+import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.LookupKind
+import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.NegativeLookupRecord
 import com.sunnychung.lib.multiplatform.kotlite.model.AnyType
 import com.sunnychung.lib.multiplatform.kotlite.model.AsOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.AssignmentNode
@@ -130,9 +140,150 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     var variableDefIndex = 0
     val symbolRecorders = mutableListOf<SymbolReferenceSet>()
 
-    private val frontendBudget: FrontendBudgetTracker? =
+    private var frontendBudget: FrontendBudgetTracker? =
         executionEnvironment.policy.frontendLimits.takeIf { !it.isUnlimited }?.let { FrontendBudgetTracker(it) }
-    private var enforceFrontendBudget: Boolean = false
+    internal var enforceFrontendBudget: Boolean = false
+
+    internal fun attachSharedFrontendBudget(tracker: FrontendBudgetTracker?) {
+        if (tracker != null) {
+            frontendBudget = tracker
+        }
+    }
+
+    // Optional frontend / module-mode hooks. Always null/empty on the live script path.
+    internal var activeModuleId: String? = null
+    internal var activeFilePath: String? = null
+    internal var packageResolver: PackageMemberResolver? = null
+    internal var negativeLookupRecorder: ((NegativeLookupRecord) -> Unit)? = null
+    internal var literalDependencyRecorder: ((LiteralDependencyRecord) -> Unit)? = null
+    internal var onClassFinalized: ((ClassDeclarationNode, ClassDefinition) -> Unit)? = null
+    internal var allowReplacePredeclaredClass: Boolean = false
+    internal val enclosingClassStack = ArrayDeque<ClassDefinition>()
+    internal val literalsReadByFile = mutableMapOf<String, MutableSet<Int>>()
+
+    private fun buildLexicalScopePath(): String {
+        val parts = ArrayList<String>(4)
+        var s: SymbolTable? = currentScope
+        while (s != null && s.scopeLevel > 0) {
+            if (s.scopeName != "func") {
+                parts.add("${s.scopeName}@${s.scopeLevel}")
+            }
+            s = s.parentScope
+        }
+        parts.reverse()
+        return if (parts.isEmpty()) ":global" else parts.joinToString("/")
+    }
+
+    internal fun recordNegativeLookup(
+        kind: LookupKind,
+        receiverType: String?,
+        name: String,
+        winningTargetId: String?,
+    ) {
+        val recorder = negativeLookupRecorder ?: return
+        recorder(
+            NegativeLookupRecord(
+                file = activeFilePath ?: rootNode.position.filename,
+                scopeId = buildLexicalScopePath(),
+                kind = kind,
+                receiverType = receiverType,
+                name = name,
+                winningTargetId = winningTargetId,
+            )
+        )
+    }
+
+    private fun extractDottedNavigationChain(node: NavigationNode): List<String>? {
+        val segments = ArrayList<String>(4)
+        var cur: ASTNode = node
+        while (cur is NavigationNode) {
+            if (cur.operator != ".") return null
+            segments.add(cur.member.name)
+            cur = cur.subject
+        }
+        if (cur !is VariableReferenceNode) return null
+        segments.add(cur.variableName)
+        segments.reverse()
+        return segments
+    }
+
+    private fun isShadowedLocalOrSymbol(rootName: String): Boolean =
+        currentScope.hasProperty(rootName) || currentScope.findClass(rootName) != null
+
+    internal fun checkClassVisibility(position: SourcePosition, clazz: ClassDefinition) {
+        when (clazz.visibility) {
+            VisibilityModifier.PUBLIC -> return
+            VisibilityModifier.INTERNAL -> {
+                if (activeModuleId != null && clazz.declaringModuleId != null && activeModuleId != clazz.declaringModuleId) {
+                    throw SemanticException(position, "Cannot access '${clazz.fullQualifiedName}': it is internal in module '${clazz.declaringModuleId}'")
+                }
+            }
+            VisibilityModifier.PRIVATE -> {
+                if (activeFilePath != null && clazz.declaringFile != null && activeFilePath != clazz.declaringFile) {
+                    throw SemanticException(position, "Cannot access '${clazz.fullQualifiedName}': it is private in '${clazz.declaringFile}'")
+                }
+            }
+            VisibilityModifier.PROTECTED -> {
+                if (enclosingClassStack.none { it.isSubclassOf(clazz) }) {
+                    throw SemanticException(position, "Cannot access '${clazz.fullQualifiedName}': it is protected")
+                }
+            }
+        }
+    }
+
+    internal fun checkDataTypeVisibility(position: SourcePosition, dataType: DataType) {
+        when (dataType) {
+            is ObjectType -> {
+                checkClassVisibility(position, dataType.clazz)
+                for (arg in dataType.arguments) {
+                    checkDataTypeVisibility(position, arg)
+                }
+            }
+            is FunctionType -> {
+                dataType.receiverType?.let { checkDataTypeVisibility(position, it) }
+                for (arg in dataType.arguments) {
+                    checkDataTypeVisibility(position, arg)
+                }
+                checkDataTypeVisibility(position, dataType.returnType)
+            }
+            else -> {}
+        }
+    }
+
+    internal fun isMemberVisibleFromCurrentContext(
+        visibility: VisibilityModifier,
+        declaringClass: ClassDefinition,
+        receiverClass: ClassDefinition? = null,
+    ): Boolean = when (visibility) {
+        VisibilityModifier.PUBLIC -> true
+        VisibilityModifier.INTERNAL ->
+            activeModuleId == null || declaringClass.declaringModuleId == null || activeModuleId == declaringClass.declaringModuleId
+        VisibilityModifier.PRIVATE ->
+            enclosingClassStack.any { it.fullQualifiedName == declaringClass.fullQualifiedName }
+        VisibilityModifier.PROTECTED ->
+            enclosingClassStack.any { enc ->
+                enc.isSubclassOf(declaringClass) && (receiverClass == null || receiverClass.isSubclassOf(enc))
+            }
+    }
+
+    internal fun checkMemberVisibility(
+        position: SourcePosition,
+        memberName: String,
+        visibility: VisibilityModifier,
+        declaringClass: ClassDefinition,
+        receiverClass: ClassDefinition? = null,
+    ) {
+        if (isMemberVisibleFromCurrentContext(visibility, declaringClass, receiverClass)) return
+        when (visibility) {
+            VisibilityModifier.PUBLIC -> return
+            VisibilityModifier.INTERNAL ->
+                throw SemanticException(position, "Cannot access '$memberName' on '${declaringClass.fullQualifiedName}': it is internal in module '${declaringClass.declaringModuleId}'")
+            VisibilityModifier.PRIVATE ->
+                throw SemanticException(position, "Cannot access '$memberName': it is private in '${declaringClass.fullQualifiedName}'")
+            VisibilityModifier.PROTECTED ->
+                throw SemanticException(position, "Cannot access '$memberName': it is protected in '${declaringClass.fullQualifiedName}'")
+        }
+    }
 
     /** The types stable variables are known to have where the analysis is, by transformed name: Kotlin's smart casts. */
     private var smartCasts: Map<String, TypeNode> = emptyMap()
@@ -209,11 +360,27 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
      */
     val literalsRead: Set<Int> get() = literalsReadSet
 
-    /** Notes that whether [value] fits [subjectType] depends on the value of the literal it is, if it is one. */
+    /** Notes that whether [value] fits [subjectType] depends on the value or target width of the literal it is, if it is one. */
     private fun readLiteralAssignedTo(value: ASTNode?, subjectType: DataType) {
-        if (!(subjectType isPrimitiveTypeOf PrimitiveTypeName.Byte)) return
-        val literal = (value as? UnaryOpNode)?.node ?: value
-        if (literal is IntegerNode) literalsReadSet += literal.position.index
+        val isByte = subjectType isPrimitiveTypeOf PrimitiveTypeName.Byte
+        val isLong = subjectType isPrimitiveTypeOf PrimitiveTypeName.Long
+        if (!isByte && !isLong) return
+        val literal = (value as? UnaryOpNode)?.takeIf { it.operator == "+" || it.operator == "-" }?.node ?: value
+        if (literal is IntegerNode) {
+            literalsReadSet += literal.position.index
+            val file = activeFilePath ?: literal.position.filename
+            if (file.isNotEmpty()) {
+                literalsReadByFile.getOrPut(file) { mutableSetOf() } += literal.position.index
+            }
+            literalDependencyRecorder?.invoke(
+                LiteralDependencyRecord(
+                    file = file,
+                    offset = literal.position.index,
+                    kind = if (isByte) LiteralDependencyKind.RANGE_CHECK else LiteralDependencyKind.TYPE_COERCION,
+                    targetType = if (isByte) "Byte" else "Long",
+                )
+            )
+        }
     }
 
     // a cache of common types for optimization. not a must to use them
@@ -493,6 +660,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             is EnumEntryNode -> this.visit(modifier = modifier)
             is ForNode -> this.visit(modifier = modifier)
             is ValueParameterDeclarationNode -> this.visit(modifier = modifier)
+            is PackageHeaderNode, is ImportDirectiveNode, is KotlinFileNode, is ModuleProgramNode -> {}
         }
     }
 
@@ -560,7 +728,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     }
 
     fun TypeNode.visit(modifier: Modifier = Modifier()) {
-        try {
+        val resolved = try {
             currentScope.typeNodeToDataType(this)
         } catch (e: UnknownTypeException) {
             throw SemanticException(position, e.message.orEmpty() + didYouMean(e.typeName, currentScope.typeNames()))
@@ -568,6 +736,12 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             throw SemanticException(position, e.message ?: e.toString() ?: "")
         }
             ?: throw SemanticException(position, "Unknown type `${this.descriptiveName()}`")
+        checkDataTypeVisibility(position, resolved)
+        if (resolved is ObjectType) {
+            recordNegativeLookup(LookupKind.CLASS, null, name, resolved.clazz.fullQualifiedName)
+        } else {
+            recordNegativeLookup(LookupKind.CLASS, null, name, resolved.name)
+        }
     }
 
     fun UnaryOpNode.visit(modifier: Modifier = Modifier()) {
@@ -808,10 +982,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         }
 
         readLiteralAssignedTo(value, subjectType)
-        if (subjectType isPrimitiveTypeOf PrimitiveTypeName.Byte && value is IntegerNode) {
-            if (value.value in Byte.MIN_VALUE .. Byte.MAX_VALUE) {
-                return // ok to assign Int to Byte if it is within acceptable range of bytes
-            }
+        if (isValidIntegerLiteralAssignToByte(value, subjectType) || isValidIntegerLiteralAssignToLong(value, subjectType)) {
+            return
         }
 
         if (!subjectType.isAssignableFrom(valueType)) {
@@ -842,9 +1014,15 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         }
     }
 
-    fun PropertyDeclarationNode.visit(modifier: Modifier = Modifier(), isVisitInitialValue: Boolean = true, isClassProperty: Boolean = false, scopeLevel: Int = currentScope.scopeLevel) {
+    fun PropertyDeclarationNode.visit(
+        modifier: Modifier = Modifier(),
+        isVisitInitialValue: Boolean = true,
+        isClassProperty: Boolean = false,
+        scopeLevel: Int = currentScope.scopeLevel,
+        isPredeclaredTopLevel: Boolean = false,
+    ) {
         if (delegate != null) {
-            visitDelegated(modifier, isClassProperty)
+            visitDelegated(modifier, isClassProperty, isPredeclaredTopLevel)
             return
         }
         if (receiver != null && accessors != null && !isClassProperty) {
@@ -864,18 +1042,12 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             initialValue?.visit(modifier = modifier)
             requireValue(initialValue)
         }
-        if (currentScope.hasProperty(name = name, isThisScopeOnly = true)) {
+        if (!isPredeclaredTopLevel && currentScope.hasProperty(name = name, isThisScopeOnly = true)) {
             throw SemanticException(position, "`$name` is already declared")
         }
         if (!isClassProperty && accessors != null) {
             throw SemanticException(position, "Only class member properties can define custom accessors")
         }
-//        if (isMutable && accessors != null) {
-//            throw SemanticException("`var` with custom accessors is not supported")
-//        }
-//        if (accessors?.setter != null) {
-//            throw SemanticException("Custom setter is currently not supported")
-//        }
         if (isVisitInitialValue && accessors != null) {
             accessors.getter?.visit(modifier = modifier)
             accessors.setter?.visit(modifier = modifier)
@@ -897,17 +1069,25 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             inferredType = accessors?.getter?.inferredReturnType
                 ?: throw SemanticException(position, "Type cannot be inferred for property `$name`")
         }
-        currentScope.declareProperty(position = position, name = name, type = type, isMutable = isMutable)
-        if (initialValue != null) {
-            if (accessors != null) {
+        if (!isPredeclaredTopLevel) {
+            currentScope.declareProperty(position = position, name = name, type = type, isMutable = isMutable)
+            if (initialValue != null) {
+                if (accessors != null) {
+                    throw SemanticException(position, "Property `$name` with an initial value cannot have custom accessors")
+                }
+
+                currentScope.assign(name, SemanticDummyRuntimeValue(currentScope.getPropertyType(name).first.type))
+            }
+            transformedRefName = "$name/${++variableDefIndex}"
+            currentScope.registerTransformedSymbol(position, IdentifierClassifier.Property, transformedRefName!!, name)
+        } else {
+            if (initialValue != null && accessors != null) {
                 throw SemanticException(position, "Property `$name` with an initial value cannot have custom accessors")
             }
-
-            currentScope.assign(name, SemanticDummyRuntimeValue(currentScope.getPropertyType(name).first.type))
+            if (transformedRefName == null) {
+                transformedRefName = "$name/${++variableDefIndex}"
+            }
         }
-//        transformedRefName = "$name/${scopeLevel}"
-        transformedRefName = "$name/${++variableDefIndex}"
-        currentScope.registerTransformedSymbol(position, IdentifierClassifier.Property, transformedRefName!!, name)
 
         evaluateAndRegisterReturnType(this)
     }
@@ -970,11 +1150,11 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
      * object's `getValue(thisRef, property)` operator, and writing a `var` calls `setValue(thisRef, property, value)`.
      * The property's type is what `getValue` returns, unless one is declared.
      */
-    private fun PropertyDeclarationNode.visitDelegated(modifier: Modifier, isClassProperty: Boolean) {
+    private fun PropertyDeclarationNode.visitDelegated(modifier: Modifier, isClassProperty: Boolean, isPredeclaredTopLevel: Boolean = false) {
         if (isClassProperty || receiver != null) {
             throw SemanticException(position, "Only top-level and local properties can be delegated")
         }
-        if (currentScope.hasProperty(name = name, isThisScopeOnly = true)) {
+        if (!isPredeclaredTopLevel && currentScope.hasProperty(name = name, isThisScopeOnly = true)) {
             throw SemanticException(position, "`$name` is already declared")
         }
         val delegate = delegate!!
@@ -1040,10 +1220,14 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         }
         delegation = PropertyDelegation(holder = holder, getValue = getValue, assigned = assigned, setValue = setValue)
 
-        currentScope.declareProperty(position = position, name = name, type = type, isMutable = isMutable)
-        currentScope.assign(name, SemanticDummyRuntimeValue(currentScope.getPropertyType(name).first.type))
-        transformedRefName = "$name/${++variableDefIndex}"
-        currentScope.registerTransformedSymbol(position, IdentifierClassifier.Property, transformedRefName!!, name)
+        if (!isPredeclaredTopLevel) {
+            currentScope.declareProperty(position = position, name = name, type = type, isMutable = isMutable)
+            currentScope.assign(name, SemanticDummyRuntimeValue(currentScope.getPropertyType(name).first.type))
+            transformedRefName = "$name/${++variableDefIndex}"
+            currentScope.registerTransformedSymbol(position, IdentifierClassifier.Property, transformedRefName!!, name)
+        } else if (transformedRefName == null) {
+            transformedRefName = "$name/${++variableDefIndex}"
+        }
         evaluateAndRegisterReturnType(this)
     }
 
@@ -1102,11 +1286,14 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
     fun VariableReferenceNode.visit(modifier: Modifier = Modifier()) {
         if (!currentScope.hasProperty(variableName)) {
-            if (currentScope.findClass(variableName) != null) {
+            currentScope.findClass(variableName)?.let { (clazz, _) ->
+                checkClassVisibility(position, clazz)
+                recordNegativeLookup(LookupKind.CLASS, null, variableName, clazz.fullQualifiedName)
                 return
             }
         }
         val (l, transformedName) = checkPropertyReadAccessAndGetScopeLevelAndTransformedName(this, variableName)
+        recordNegativeLookup(LookupKind.PROPERTY, null, variableName, transformedName)
         if (variableName != "this" && variableName != "super" && transformedRefName == null) {
             transformedRefName = transformedName
             currentScope.findPropertyOwner(transformedRefName!!)?.let {
@@ -1123,7 +1310,11 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
         }
         // A smart cast: where a condition says what a stable variable is, it is read as that.
-        type = smartCasts[transformedName]
+        val smartCastType = smartCasts[transformedName]
+        type = smartCastType
+        if (smartCastType != null) {
+            isSmartCast = true
+        }
 
         evaluateAndRegisterReturnType(this)
     }
@@ -1147,7 +1338,11 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         currentScope = currentScope.parentScope!! as SemanticAnalyzerSymbolTable
     }
 
-    fun FunctionDeclarationNode.visit(modifier: Modifier = Modifier(), isClassMemberFunction: Boolean = false) {
+    fun FunctionDeclarationNode.visit(
+        modifier: Modifier = Modifier(),
+        isClassMemberFunction: Boolean = false,
+        isPredeclaredTopLevel: Boolean = false,
+    ) {
         val previousScope = currentScope
         var additionalScopeCount = 0
         var variantsOfThis = mutableListOf<FunctionDeclarationNode>()
@@ -1279,11 +1474,15 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         if (receiver == null) {
             visitValueParameters()
 
-            previousScope.declareFunction(position, name, this)
-            if (transformedRefName == null) { // class declaration can assign transformedRefName
+            if (!isPredeclaredTopLevel) {
+                previousScope.declareFunction(position, name, this)
+                if (transformedRefName == null) { // class declaration can assign transformedRefName
+                    transformedRefName = "$name/${++functionDefIndex}"
+                }
+                previousScope.registerTransformedSymbol(position, IdentifierClassifier.Function, transformedRefName!!, name)
+            } else if (transformedRefName == null) {
                 transformedRefName = "$name/${++functionDefIndex}"
             }
-            previousScope.registerTransformedSymbol(position, IdentifierClassifier.Function, transformedRefName!!, name)
         } else {
             copyReceiverIntoCurrentScope(
                 position = position,
@@ -1311,18 +1510,18 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
             visitValueParameters()
 
-            // 1. setting `transformedRefName` must be before `this.copy()`.
-            // 2. `transformedRefName` should be identical among these extension functions, because
-            //    only one implementation would be registered in Interpreter.
-            transformedRefName = "${receiver.descriptiveName()}/$name/${++functionDefIndex}"
-            previousScope.declareExtensionFunction(position, "${receiver.name}/$name", this.copy(receiver = receiver.copy(isNullable = false)).also { variantsOfThis += it })
+            if (!isPredeclaredTopLevel) {
+                // 1. setting `transformedRefName` must be before `this.copy()`.
+                // 2. `transformedRefName` should be identical among these extension functions, because
+                //    only one implementation would be registered in Interpreter.
+                transformedRefName = "${receiver.descriptiveName()}/$name/${++functionDefIndex}"
+                previousScope.declareExtensionFunction(position, "${receiver.name}/$name", this.copy(receiver = receiver.copy(isNullable = false)).also { variantsOfThis += it })
 
-            if (receiver.isNullable) {
-                previousScope.declareExtensionFunction(position, "${receiver.name}?/$name", this)
-//                transformedRefName = "${typeNode.name}?/$name/${++functionDefIndex}"
-
-//                previousScope.declareExtensionFunction("Nothing/$name", this.copy(receiver = typeRegistry["Null"]).also { variantsOfThis += it })
-//                transformedRefName = "Nothing/$name/${++functionDefIndex}"
+                if (receiver.isNullable) {
+                    previousScope.declareExtensionFunction(position, "${receiver.name}?/$name", this)
+                }
+            } else if (transformedRefName == null) {
+                transformedRefName = "${receiver.descriptiveName()}/$name/${++functionDefIndex}"
             }
         }
 
@@ -1391,6 +1590,10 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 }
             }
             clazz.getAllMemberPropertiesExcludingCustomAccessors().forEach {
+                val visAndOwner = clazz.findMemberPropertyVisibility(it.key)
+                if (visAndOwner != null && !isMemberVisibleFromCurrentContext(visAndOwner.first, visAndOwner.second, clazz)) {
+                    return@forEach
+                }
                 currentScope.declareProperty(
                     position = position,
                     name = it.key,
@@ -1411,6 +1614,12 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 )
             }
             clazz.getAllMemberFunctions().forEach {
+                if (it.value.visibility != VisibilityModifier.PUBLIC) {
+                    val declaringClass = clazz.findMemberFunctionDeclaringClass(it.value.transformedRefName ?: "")?.second ?: clazz
+                    if (!isMemberVisibleFromCurrentContext(it.value.visibility, declaringClass, clazz)) {
+                        return@forEach
+                    }
+                }
                 currentScope.declareFunction(position = position, name = it.key, node = it.value)
                 currentScope.declareFunctionOwner(
                     name = it.key,
@@ -1663,6 +1872,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     if (enforceFrontendBudget) frontendBudget?.chargeAnalysisWork(it.size.toLong() + 1L, position)
                 }.let { byLambdaReturnType(it, modifier) { mutableMapOf() } }
                 if (resolutions.isEmpty() && function is VariableReferenceNode && currentScope.hasProperty("this")) {
+                    recordNegativeLookup(LookupKind.FUNCTION, null, functionName, null)
                     // An extension function of the implicit receiver, as `add(1)` in `buildList<Int> { add(1) }`: analysed
                     // as `this.add(1)`, and called so, as a member called without `this` is.
                     val member = ClassMemberReferenceNode(function.position, function.variableName)
@@ -1691,6 +1901,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
                 if (callableType == CallableType.Constructor) {
                     val clazz = resolution.definition as ClassDefinition
+                    checkClassVisibility(position, clazz)
                     if (!isSkipConstructionSecurityCheck) {
                         if ((isSuperClassInvocation && !clazz.isInstanceCreationAllowed) || (!isSuperClassInvocation && !clazz.isInstanceCreationByUserAllowed())) {
                             throw SemanticException(
@@ -1699,7 +1910,23 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                             )
                         }
                     }
+                } else if (callableType == CallableType.ClassMemberFunction && resolution.definition is FunctionDeclarationNode) {
+                    val ownerClass = resolution.owner?.removePrefix("this/")?.let { currentScope.findClass(it)?.first }
+                        ?: enclosingClassStack.lastOrNull()
+                    if (ownerClass != null) {
+                        val declaringClass = ownerClass.findMemberFunctionDeclaringClass(resolution.transformedName)?.second ?: ownerClass
+                        resolvedOwnerTypeName = declaringClass.fullQualifiedName
+                        if (resolution.definition.visibility != VisibilityModifier.PUBLIC) {
+                            checkMemberVisibility(position, resolution.definition.name, resolution.definition.visibility, declaringClass, ownerClass)
+                        }
+                    }
                 }
+                recordNegativeLookup(
+                    kind = if (callableType == CallableType.Constructor) LookupKind.CLASS else LookupKind.FUNCTION,
+                    receiverType = null,
+                    name = functionName,
+                    winningTargetId = resolution.transformedName,
+                )
 
                 if (symbolRecorders.isNotEmpty() && isLocalAndNotCurrentScope(resolution.scope.scopeLevel)) {
                     val symbols = symbolRecorders.last()
@@ -1738,6 +1965,60 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
 
             is NavigationNode -> {
+                val pkgResolver = packageResolver
+                val pkgChain = if (pkgResolver != null) extractDottedNavigationChain(function) else null
+                val pkgPrefix = if (pkgChain != null && pkgChain.size >= 2 && !isShadowedLocalOrSymbol(pkgChain.first())) {
+                    val prefix = pkgChain.dropLast(1)
+                    if (pkgResolver!!.isPackagePrefix(prefix)) prefix.joinToString(".") else null
+                } else null
+                if (pkgPrefix != null) {
+                    recordNegativeLookup(LookupKind.PROPERTY, null, pkgChain!!.first(), null)
+                    val targetName = pkgChain.last()
+                    val argInfos = arguments.map { FunctionCallArgumentInfo(it.name, it.type(ResolveTypeModifier(isSkipGenerics = true)).toDataType()) }
+                    val resolutions = pkgResolver!!.resolveQualifiedCallables(
+                        packageName = pkgPrefix,
+                        name = targetName,
+                        currentSymbolTable = currentScope,
+                        arguments = argInfos,
+                        modifierFilter = modifierFilter!!,
+                        position = function.member.position,
+                    ).let { byLambdaReturnType(it, modifier) { mutableMapOf() } }
+                    if (resolutions.size > 1) {
+                        throw SemanticException(position, "Ambiguous function call for `$pkgPrefix.$targetName`. ${resolutions.size} candidates match:\n${resolutions.joinToString("") { "- ${it.toDisplayableSignature()}\n" }}")
+                    }
+                    val resolution = resolutions.firstOrNull()
+                        ?: throw SemanticException(function.member.position, "Unresolved qualified call `$pkgPrefix.$targetName`")
+                    function.resolvedPackageTarget = VariableReferenceNode(function.member.position, targetName)
+                    functionRefName = resolution.transformedName
+                    callableType = resolution.type
+                    if (callableType == CallableType.Constructor) {
+                        val clazz = resolution.definition as ClassDefinition
+                        checkClassVisibility(position, clazz)
+                        if (!isSkipConstructionSecurityCheck && !clazz.isInstanceCreationByUserAllowed()) {
+                            throw SemanticException(position, "Instances of class ${clazz.fullQualifiedName} cannot be created directly via constructor")
+                        }
+                    }
+                    recordNegativeLookup(
+                        kind = if (callableType == CallableType.Constructor) LookupKind.CLASS else LookupKind.FUNCTION,
+                        receiverType = null,
+                        name = "$pkgPrefix.$targetName",
+                        winningTargetId = resolution.transformedName,
+                    )
+                    FunctionInfo(
+                        valueParameters = resolution.arguments,
+                        typeParameters = resolution.typeParameters,
+                        receiverType = null,
+                        returnType = resolution.returnType.let {
+                            if (callableType == CallableType.Constructor) {
+                                TypeNode(SourcePosition.NONE, it.name, resolution.typeParameters.map {
+                                    TypeNode(SourcePosition.NONE, it.name, null, false)
+                                }.emptyToNull(), false)
+                            } else {
+                                it
+                            }
+                        }
+                    )
+                } else {
                 // `box.f(x)`, `f` a property holding a lambda and no function of the name: the property read, and what it holds called.
                 val held = try {
                     /*val receiverType =*/ function.visit(modifier = modifier, IdentifierClassifier.Function)
@@ -1823,6 +2104,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     throw SemanticException(position, "Ambiguous function call for `${function.member.name}`. ${resolutions.size} candidates match:\n${resolutions.joinToString("") { "- ${it.toDisplayableSignature()}\n" }}")
                 }
                 if (held != null) {
+                    recordNegativeLookup(LookupKind.FUNCTION, receiverType.descriptiveName, function.member.name, null)
                     callableType = CallableType.Property
                     FunctionInfo(valueParameters = held.parameterTypes.orEmpty(), typeParameters = emptyList(), receiverType = null, returnType = held.returnType!!)
                 } else {
@@ -1839,6 +2121,21 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 functionRefName = resolution.transformedName
                 callableType = resolution.type
                 isSpecialFunction = resolution.isSpecialFunction
+                if (callableType == CallableType.ClassMemberFunction) {
+                    val nonNullRecv = receiverType.copyOf(isNullable = false).resolveTypeParameterAsUpperBound()
+                    val recvClass = currentScope.findClass(nonNullRecv.nameWithNullable)?.first
+                    val declaringClass = recvClass?.findMemberFunctionDeclaringClass(resolution.transformedName)?.second ?: recvClass
+                    resolvedOwnerTypeName = declaringClass?.fullQualifiedName ?: recvClass?.fullQualifiedName
+                    if (resolution.definition is FunctionDeclarationNode && resolution.definition.visibility != VisibilityModifier.PUBLIC && declaringClass != null) {
+                        checkMemberVisibility(function.member.position, resolution.definition.name, resolution.definition.visibility, declaringClass, recvClass)
+                    }
+                }
+                recordNegativeLookup(
+                    kind = if (callableType == CallableType.ExtensionFunction) LookupKind.EXTENSION_FUNCTION else LookupKind.FUNCTION,
+                    receiverType = receiverType.descriptiveName,
+                    name = function.member.name,
+                    winningTargetId = resolution.transformedName,
+                )
 
                 /**
                  * Return type must be nullable if:
@@ -1892,6 +2189,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     receiverType = resolution.receiverType,
                     returnType = returnType
                 )
+                }
                 }
             }
 
@@ -1989,6 +2287,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 //        }
 
         val typeParameters = functionArgumentAndReturnTypeDeclarations.typeParameters
+        if (typeParameters.isNotEmpty()) {
+            resolvedTypeParameterNames = typeParameters.map { it.name }
+        }
         val tpUpperBounds = typeParameters.associate { it.name to (it.typeUpperBound?.toDataType() ?: AnyType(isNullable = true)) }
         var tpResolutions = mutableMapOf<String, TypeNode>()
         fun inferTypeArgumentsFromOtherArguments(isSkipGenerics: Boolean) {
@@ -2379,6 +2680,42 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     }
 
     fun NavigationNode.visit(modifier: Modifier = Modifier(), lookupType: IdentifierClassifier = IdentifierClassifier.Property, isCheckWriteAccess: Boolean = false): DataType {
+        val pkgResolver = packageResolver
+        if (pkgResolver != null && lookupType == IdentifierClassifier.Property) {
+            val chain = extractDottedNavigationChain(this)
+            if (chain != null && chain.size >= 2 && !isShadowedLocalOrSymbol(chain.first())) {
+                val prefix = chain.dropLast(1)
+                if (pkgResolver.isPackagePrefix(prefix)) {
+                    recordNegativeLookup(LookupKind.PROPERTY, null, chain.first(), null)
+                    val pkgName = prefix.joinToString(".")
+                    val memberName = chain.last()
+                    pkgResolver.resolveQualifiedProperty(pkgName, memberName, member.position)?.let { prop ->
+                        if (isCheckWriteAccess && !prop.isMutable) {
+                            throw SemanticException(position, "`$memberName` is a `val`, which cannot be reassigned: declare it with `var`")
+                        }
+                        val ref = VariableReferenceNode(member.position, memberName, transformedRefName = prop.transformedName, type = prop.typeNode)
+                        resolvedPackageTarget = ref
+                        type = prop.typeNode
+                        recordNegativeLookup(LookupKind.PROPERTY, null, "$pkgName.$memberName", prop.transformedName)
+                        return prop.dataType
+                    }
+                    pkgResolver.resolveQualifiedClass(pkgName, memberName, member.position)?.let { clazz ->
+                        checkClassVisibility(member.position, clazz)
+                        val classTypeNode = ClassTypeNode(TypeNode(member.position, clazz.fullQualifiedName, null, false))
+                        val ref = VariableReferenceNode(member.position, memberName, type = classTypeNode)
+                        resolvedPackageTarget = ref
+                        type = classTypeNode
+                        recordNegativeLookup(LookupKind.CLASS, null, "$pkgName.$memberName", clazz.fullQualifiedName)
+                        return classTypeNode.unboxClassTypeAsCompanion().toDataType()
+                    }
+                    if (pkgResolver.isPackagePrefix(chain)) {
+                        type = TypeNode(member.position, "<package:${chain.joinToString(".")}>", null, false)
+                        return UnitType()
+                    }
+                    throw SemanticException(member.position, "Unresolved qualified reference `$pkgName.$memberName`")
+                }
+            }
+        }
         subject.visit(modifier = modifier)
 
         member.visit(modifier = modifier)
@@ -2403,13 +2740,20 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 .first
             if (lookupType == IdentifierClassifier.Property) {
                 clazz.findMemberPropertyWithoutAccessor(memberName)?.let { property ->
+                    clazz.findMemberPropertyVisibility(memberName)?.let { (vis, declClass) ->
+                        checkMemberVisibility(member.position, memberName, vis, declClass, clazz)
+                    }
                     if (isCheckWriteAccess && !property.isMutable) {
                         throw SemanticException(position, "`$memberName` is a `val`, which cannot be reassigned: declare it with `var`")
                     }
                     memberType = NavigationNode.MemberType.Direct
+                    recordNegativeLookup(LookupKind.PROPERTY, subjectType.descriptiveName, memberName, "${clazz.fullQualifiedName}.$memberName")
                     return subjectType
                 }
                 clazz.findMemberPropertyCustomAccessor(memberName)?.let { accessor ->
+                    clazz.findMemberPropertyVisibility(memberName)?.let { (vis, declClass) ->
+                        checkMemberVisibility(member.position, memberName, vis, declClass, clazz)
+                    }
                     if (isCheckWriteAccess) {
                         if (accessor.setter == null) {
                             throw SemanticException(position, "Setter for `$memberName` is not declared")
@@ -2418,6 +2762,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                         throw SemanticException(position, "Getter for `$memberName` is not declared")
                     }
                     memberType = NavigationNode.MemberType.Direct
+                    recordNegativeLookup(LookupKind.PROPERTY, subjectType.descriptiveName, memberName, "${clazz.fullQualifiedName}.$memberName")
                     return subjectType
                 }
                 if (clazz.fullQualifiedName.endsWith(".Companion") && !subjectType.isNullable) {
@@ -2447,6 +2792,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                         }
                         transformedRefName = it.first
                         memberType = NavigationNode.MemberType.Extension
+                        recordNegativeLookup(LookupKind.EXTENSION_PROPERTY, subjectType.descriptiveName, memberName, it.first)
                         return subjectType
                     }
             } else {
@@ -2674,54 +3020,64 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         }
 
         // Declare nullable class type
-        declarationScope.declareClass(
-            position,
-            ClassDefinition(
-                currentScope = currentScope,
-                name = "$name?",
-                fullQualifiedName = "$fullQualifiedClassName?",
-                isInterface = isInterface,
-                modifiers = emptySet(),
-                typeParameters = typeParameters,
-                isInstanceCreationAllowed = false,
-                orderedInitializersAndPropertyDeclarations = emptyList(),
-                declarations = emptyList(),
-                rawMemberProperties = emptyList(),
-                memberFunctions = emptyList(),
-                primaryConstructor = null,
-            ).also { it.attachToSemanticAnalyzer(this@SemanticAnalyzer) }
-        )
+        val nullableClassDef = ClassDefinition(
+            currentScope = currentScope,
+            name = "$name?",
+            fullQualifiedName = "$fullQualifiedClassName?",
+            isInterface = isInterface,
+            modifiers = emptySet(),
+            typeParameters = typeParameters,
+            isInstanceCreationAllowed = false,
+            orderedInitializersAndPropertyDeclarations = emptyList(),
+            declarations = emptyList(),
+            rawMemberProperties = emptyList(),
+            memberFunctions = emptyList(),
+            primaryConstructor = null,
+            visibility = visibility,
+            declaringModuleId = activeModuleId,
+            declaringFile = activeFilePath,
+        ).also { it.attachToSemanticAnalyzer(this@SemanticAnalyzer) }
+        if (allowReplacePredeclaredClass) {
+            declarationScope.putClassAlias(nullableClassDef.fullQualifiedName, nullableClassDef)
+        } else {
+            declarationScope.declareClass(position, nullableClassDef)
+        }
 
         // Declare companion object
-        declarationScope.declareClass(
-            position,
-            ClassDefinition(
-                currentScope = currentScope,
-                name = "$name.Companion",
-                fullQualifiedName = "$fullQualifiedClassName.Companion",
-                modifiers = emptySet(),
-                typeParameters = emptyList(),
-                isInstanceCreationAllowed = false,
-                orderedInitializersAndPropertyDeclarations = emptyList(),
-                declarations = emptyList(),
-                rawMemberProperties = emptyList(),
-                memberFunctions = buildList {
-                    if (ClassModifier.enum in modifiers) {
-                        add(CustomFunctionDeclarationNode(CustomFunctionDefinition(
-                            position = position,
-                            receiverType = "$fullQualifiedClassName.Companion",
-                            functionName = "valueOf",
-                            returnType = classType.descriptiveName(),
-                            parameterTypes = listOf(CustomFunctionParameter("value", "String")),
-                            executable = { interpreter, receiver, args, typeArgs ->
-                                throw NotImplementedError()
-                            }
-                        )))
-                    }
-                },
-                primaryConstructor = null,
-            ).also { it.attachToSemanticAnalyzer(this@SemanticAnalyzer) }
-        )
+        val companionClassDef = ClassDefinition(
+            currentScope = currentScope,
+            name = "$name.Companion",
+            fullQualifiedName = "$fullQualifiedClassName.Companion",
+            modifiers = emptySet(),
+            typeParameters = emptyList(),
+            isInstanceCreationAllowed = false,
+            orderedInitializersAndPropertyDeclarations = emptyList(),
+            declarations = emptyList(),
+            rawMemberProperties = emptyList(),
+            memberFunctions = buildList {
+                if (ClassModifier.enum in modifiers) {
+                    add(CustomFunctionDeclarationNode(CustomFunctionDefinition(
+                        position = position,
+                        receiverType = "$fullQualifiedClassName.Companion",
+                        functionName = "valueOf",
+                        returnType = classType.descriptiveName(),
+                        parameterTypes = listOf(CustomFunctionParameter("value", "String")),
+                        executable = { interpreter, receiver, args, typeArgs ->
+                            throw NotImplementedError()
+                        }
+                    )))
+                }
+            },
+            primaryConstructor = null,
+            visibility = visibility,
+            declaringModuleId = activeModuleId,
+            declaringFile = activeFilePath,
+        ).also { it.attachToSemanticAnalyzer(this@SemanticAnalyzer) }
+        if (allowReplacePredeclaredClass) {
+            declarationScope.putClassAlias(companionClassDef.fullQualifiedName, companionClassDef)
+        } else {
+            declarationScope.declareClass(position, companionClassDef)
+        }
 
         if (ClassModifier.enum in modifiers) {
             ExtensionProperty(
@@ -2731,7 +3087,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 getter = { _, _, _ -> throw NotImplementedError() }
             ).also {
                 it.generateTransformedName()
-                symbolTable.declareExtensionProperty(position, it.transformedName!!, it)
+                declarationScope.declareExtensionProperty(position, it.transformedName!!, it)
                 executionEnvironment.registerGeneratedMapping(
                     type = ExecutionEnvironment.SymbolType.ExtensionProperty,
                     receiverType = it.receiver,
@@ -2770,15 +3126,27 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         pushScope(name, ScopeType.Class)
         val superClassScope = currentScope
         val superClass = (superClassInvocation?.function as? TypeNode)
-            ?.let { declarationScope.findClass(it.name) ?: throw RuntimeException("Super class `${it.name}` not found") }
+            ?.let { typeNode ->
+                val resolved = declarationScope.findClass(typeNode.transformedRefName ?: typeNode.name)
+                    ?: throw SemanticException(typeNode.position, "Super class `${typeNode.name}` not found")
+                if (typeNode.transformedRefName == null && resolved.first.fullQualifiedName != typeNode.name) {
+                    typeNode.transformedRefName = resolved.first.fullQualifiedName
+                }
+                checkClassVisibility(typeNode.position, resolved.first)
+                resolved
+            }
             ?.first
             ?.also { if (it.isInterface) throw SemanticException(superClassInvocation!!.position, "Interface cannot be constructed") }
         if (superClass != null && ClassModifier.open !in superClass.modifiers) {
             throw SemanticException(superClassInvocation!!.position, "A class can only extend from an open class")
         }
         val superInterfaces = interfaceInvocations.map {
-            val clazz = currentScope.findClass(it.name)?.first
+            val clazz = currentScope.findClass(it.transformedRefName ?: it.name)?.first
                 ?: throw SemanticException(it.position, "Interface ${it.name} cannot be found")
+            if (it.transformedRefName == null && clazz.fullQualifiedName != it.name) {
+                it.transformedRefName = clazz.fullQualifiedName
+            }
+            checkClassVisibility(it.position, clazz)
             if (!clazz.isInterface) {
                 throw SemanticException(it.position, "${it.name} is not an interface")
             }
@@ -2823,7 +3191,25 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 superClassMemberResolver?.forEachSuperClassesFromRoot { index, clazz, typeResolutions, typeUpperBounds ->
                     pushScope(clazz.fullQualifiedName, ScopeType.Class)
                     ++numExtraSuperScopes
-                    clazz.currentScope?.let { currentScope.mergeDeclarationsFrom(position, it, typeResolutions) }
+                    val hiddenProps = clazz.getDeclaredPropertiesInThisClass().keys.filterTo(mutableSetOf()) { propName ->
+                        val vis = clazz.findMemberPropertyVisibility(propName, inThisClassOnly = true)?.first ?: VisibilityModifier.PUBLIC
+                        vis == VisibilityModifier.PRIVATE ||
+                            (vis == VisibilityModifier.INTERNAL && activeModuleId != null && clazz.declaringModuleId != null && activeModuleId != clazz.declaringModuleId)
+                    }
+                    val hiddenFuncs = clazz.getMemberFunctionsDeclaredInThisClass().values.mapNotNullTo(mutableSetOf()) { fn ->
+                        val hidden = fn.visibility == VisibilityModifier.PRIVATE ||
+                            (fn.visibility == VisibilityModifier.INTERNAL && activeModuleId != null && clazz.declaringModuleId != null && activeModuleId != clazz.declaringModuleId)
+                        if (hidden) fn.transformedRefName else null
+                    }
+                    clazz.currentScope?.let {
+                        currentScope.mergeDeclarationsFrom(
+                            position = position,
+                            other = it,
+                            typeAliasResolution = typeResolutions,
+                            hiddenPropertyNames = hiddenProps,
+                            hiddenFunctionTransformedNames = hiddenFuncs,
+                        )
+                    }
                     log.d { "scope [$index]. ${clazz.fullQualifiedName}" }
                     currentScope.printSymbolTableStack()
                 }
@@ -2893,6 +3279,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                             isMutable = it.isMutable,
                             initialValue = p.defaultValue,
                             transformedRefName = p.transformedRefName,
+                            visibility = it.visibility,
                         ).also { checkForOverriddenProperties(it) }
                     } ?: emptyList() /* intentionally exclude non-constructor property declarations, in order to allow inferring types */,
                 memberFunctions = declarations
@@ -2904,9 +3291,19 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 superClass = superClass,
                 superInterfaceTypes = interfaceInvocations,
                 superInterfaces = superInterfaces,
+                visibility = visibility,
+                declaringModuleId = activeModuleId,
+                declaringFile = activeFilePath,
             )
-            declarationScope.declareClass(position, classDefinition)
+            if (allowReplacePredeclaredClass) {
+                declarationScope.putClassAlias(classDefinition.fullQualifiedName, classDefinition)
+            } else {
+                declarationScope.declareClass(position, classDefinition)
+            }
             classDefinition.attachToSemanticAnalyzer(this@SemanticAnalyzer)
+            onClassFinalized?.invoke(this, classDefinition)
+            enclosingClassStack.addLast(classDefinition)
+            try {
 
             // define an empty class for ClassMemberResolver's use to resolve functions from superclasses and
             // interfaces, not to resolve members from current class
@@ -2997,6 +3394,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
             classDefinition.enumValues = enumEntries.associate {
                 it.name to ClassInstance(currentScope, classDefinition.fullQualifiedName, classDefinition, emptyList())
+            }
+            } finally {
+                enclosingClassStack.removeLast()
             }
 
             (1..numExtraSuperScopes).forEach { popScope() }
@@ -3484,6 +3884,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             is EnumEntryNode -> TODO()
             is ForNode -> typeRegistry["Unit"]!!
             is ValueParameterDeclarationNode -> TODO()
+            is PackageHeaderNode, is ImportDirectiveNode, is KotlinFileNode, is ModuleProgramNode -> typeRegistry["Unit"]!!
     }
 
     fun BinaryOpNode.type(modifier: ResolveTypeModifier = ResolveTypeModifier()): TypeNode {
@@ -3605,7 +4006,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     fun VariableReferenceNode.type(modifier: ResolveTypeModifier = ResolveTypeModifier()) = type ?: (
             // A property of the name comes first, as an object's instance does before its class: `Config.count`.
             currentScope.getPropertyTypeOrNull(variableName)?.first?.type?.toTypeNode()
-                ?: currentScope.findClass(variableName)?.let { ClassTypeNode(TypeNode(position, variableName, null, false)) }
+                ?: currentScope.findClass(variableName)?.let { ClassTypeNode(TypeNode(position, it.first.fullQualifiedName, null, false)) }
                 ?: currentScope.findFunctionsByOriginalName(variableName).firstOrNull()?.let { FunctionTypeNode(position = it.first.position, parameterTypes = null, returnType = null, isNullable = false) }
                 ?: currentScope.getPropertyType(variableName).first.type.toTypeNode()!!
             ).also { type = it }
@@ -3615,7 +4016,14 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     }
 
     fun NavigationNode.type(modifier: ResolveTypeModifier = ResolveTypeModifier(), lookupType: IdentifierClassifier = IdentifierClassifier.Property): TypeNode {
-        type?.let { return it }
+        resolvedPackageTarget?.let { return it.type(modifier = modifier) }
+        type?.let { existing ->
+            if (existing.name.startsWith("<package:") && existing.name.endsWith(">")) {
+                val pkg = existing.name.removePrefix("<package:").removeSuffix(">")
+                throw SemanticException(position, "Package `$pkg` cannot be used as a value")
+            }
+            return existing
+        }
         val subjectType = when(val type = subject.type(modifier = modifier)) {
             is FunctionTypeNode -> type.returnType
             is ClassTypeNode -> type.unboxClassTypeAsCompanion()

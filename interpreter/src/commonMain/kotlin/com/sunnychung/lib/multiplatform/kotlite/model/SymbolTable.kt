@@ -245,8 +245,9 @@ open class SymbolTable(
     private fun builtinClassesOf(type: TypeNode, into: MutableList<ClassDefinition>): Boolean {
         if (type is FunctionTypeNode) return false
         if (type.name == "*") return true
-        if (findTypeAlias(type.name) != null || findTypeAlias("${type.name}?") != null) return false
-        val (clazz, scope) = findClass(type.name) ?: return false
+        val lookupName = type.transformedRefName ?: type.name
+        if (findTypeAlias(lookupName) != null || findTypeAlias("$lookupName?") != null) return false
+        val (clazz, scope) = findClass(lookupName) ?: return false
         if (scope.scopeLevel != 0) return false
         into += clazz
         return type.arguments.orEmpty().all { builtinClassesOf(it, into) }
@@ -296,7 +297,11 @@ open class SymbolTable(
         }
         type.toPrimitiveDataType(rootScope)?.let { return it }
 
-        val clazz = findClass(type.name)?.first ?: return null
+        val lookupName = type.transformedRefName ?: type.name
+        val clazz = findClass(lookupName)?.first ?: return null
+        if (type.transformedRefName == null && clazz.fullQualifiedName != type.name) {
+            type.transformedRefName = clazz.fullQualifiedName
+        }
         // validate type arguments
         // TODO optimize so that we don't have to validate every time
         if (clazz.typeParameters.size != (type.arguments?.size ?: 0)) {
@@ -475,7 +480,7 @@ open class SymbolTable(
         return propertyValues[name] != null
     }
 
-    fun getPropertyTypeOrNull(name: String, isThisScopeOnly: Boolean = false): Pair<PropertyType, SymbolTable>? {
+    open fun getPropertyTypeOrNull(name: String, isThisScopeOnly: Boolean = false): Pair<PropertyType, SymbolTable>? {
         return (propertyDeclarations[name]?.let { it to this }
             ?: Unit.takeIf { !isThisScopeOnly }?.let { parentScope?.getPropertyTypeOrNull(name) })
             ?.let { result ->
@@ -560,7 +565,7 @@ open class SymbolTable(
         }
     }
 
-    fun hasProperty(name: String, isThisScopeOnly: Boolean = false): Boolean {
+    open fun hasProperty(name: String, isThisScopeOnly: Boolean = false): Boolean {
         val thisScopeResult = propertyDeclarations.containsKey(name)
         if (isThisScopeOnly) {
             return thisScopeResult
@@ -681,7 +686,7 @@ open class SymbolTable(
     /**
      * @param resolvedReceiver resolved means there is no generic type parameter
      */
-    fun findExtensionPropertyByDeclaration(resolvedReceiver: TypeNode, declaredName: String, isThisScopeOnly: Boolean = false): Pair<String, ExtensionProperty>? {
+    open fun findExtensionPropertyByDeclaration(resolvedReceiver: TypeNode, declaredName: String, isThisScopeOnly: Boolean = false): Pair<String, ExtensionProperty>? {
         return extensionProperties.asSequence()
             .filter {
                 it.value.receiverType!!.name == resolvedReceiver.name &&
@@ -729,7 +734,17 @@ open class SymbolTable(
         classDeclarations[classDefinition.fullQualifiedName] = classDefinition
     }
 
-    fun findClass(fullQualifiedName: String, isThisScopeOnly: Boolean = false): Pair<ClassDefinition, SymbolTable>? {
+    internal fun putClassAlias(aliasName: String, classDefinition: ClassDefinition) {
+        classDeclarations[aliasName] = classDefinition
+    }
+
+    internal fun putPropertyRaw(name: String, propertyType: PropertyType, transformedName: String) {
+        propertyDeclarations[name] = propertyType
+        transformedSymbols[IdentifierClassifier.Property to transformedName] = name
+        transformedSymbolsByDeclaredName[IdentifierClassifier.Property to name] = transformedName
+    }
+
+    open fun findClass(fullQualifiedName: String, isThisScopeOnly: Boolean = false): Pair<ClassDefinition, SymbolTable>? {
         return if (classDeclarations.containsKey(fullQualifiedName)) {
             classDeclarations[fullQualifiedName]!! to this
         } else if (!isThisScopeOnly) {
@@ -867,7 +882,13 @@ open class SymbolTable(
 //        this.transformedSymbols += other.transformedSymbols
     }
 
-    fun mergeDeclarationsFrom(position: SourcePosition, other: SymbolTable, typeAliasResolution: Map<String, TypeNode>) {
+    fun mergeDeclarationsFrom(
+        position: SourcePosition,
+        other: SymbolTable,
+        typeAliasResolution: Map<String, TypeNode>,
+        hiddenPropertyNames: Set<String> = emptySet(),
+        hiddenFunctionTransformedNames: Set<String> = emptySet(),
+    ) {
         log.d { "Merge declarations from other SymbolTable" }
         other.typeAlias
             .filterKeys { !it.endsWith('?') }
@@ -879,7 +900,9 @@ open class SymbolTable(
                 }
             }
         other.propertyDeclarations.forEach {
-            declareProperty(position, it.key, it.value.type.toTypeNode(), it.value.isMutable)
+            if (it.key !in hiddenPropertyNames) {
+                declareProperty(position, it.key, it.value.type.toTypeNode(), it.value.isMutable)
+            }
         }
         other.extensionFunctionDeclarations.forEach {
             declareExtensionFunction(position, it.key, it.value.second)
@@ -888,16 +911,31 @@ open class SymbolTable(
             declareExtensionProperty(position, it.key, it.value)
         }
         other.functionDeclarations.forEach {
-            declareFunction(position, it.key, it.value)
+            if (it.value.transformedRefName !in hiddenFunctionTransformedNames) {
+                declareFunction(position, it.key, it.value)
+            }
         }
         other.classDeclarations.forEach {
             declareClass(position, it.value)
         }
         other.propertyOwners.forEach {
-            declarePropertyOwner(it.key, it.value.ownerRefName, it.value.extensionPropertyRef)
+            val origName = other.transformedSymbols[IdentifierClassifier.Property to it.key]
+            if (origName == null || origName !in hiddenPropertyNames) {
+                declarePropertyOwner(it.key, it.value.ownerRefName, it.value.extensionPropertyRef)
+            }
+        }
+        other.functionOwners.forEach {
+            val fn = other.functionDeclarations[it.key]
+            if (fn == null || fn.transformedRefName !in hiddenFunctionTransformedNames) {
+                functionOwners[it.key] = it.value
+            }
         }
         other.transformedSymbols.forEach {
-            registerTransformedSymbol(SourcePosition.NONE, it.key.first, it.key.second, it.value)
+            val skip = (it.key.first == IdentifierClassifier.Property && it.value in hiddenPropertyNames) ||
+                (it.key.first == IdentifierClassifier.Function && it.key.second in hiddenFunctionTransformedNames)
+            if (!skip) {
+                registerTransformedSymbol(SourcePosition.NONE, it.key.first, it.key.second, it.value)
+            }
         }
     }
 
