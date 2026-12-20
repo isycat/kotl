@@ -32,6 +32,8 @@ generateSequence(gradle) { it.parent }.last().takeIf { it !== gradle }?.startPar
 include(":interpreter")
 include(":stdlib")
 include(":stdlib-generator")
+include(":source-index")
+include(":kotl-gradle-plugin")
 
 // Local/CI verification and benchmark harnesses: excluded when another build includes kotl via includeBuild.
 if (gradle.parent == null) {

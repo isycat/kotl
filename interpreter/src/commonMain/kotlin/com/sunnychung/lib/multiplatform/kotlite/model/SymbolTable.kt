@@ -2,6 +2,7 @@ package com.sunnychung.lib.multiplatform.kotlite.model
 
 import com.sunnychung.lib.multiplatform.kotlite.Parser
 import com.sunnychung.lib.multiplatform.kotlite.error.DuplicateIdentifierException
+import com.sunnychung.lib.multiplatform.kotlite.error.SemanticException
 import com.sunnychung.lib.multiplatform.kotlite.error.UnknownTypeException
 import com.sunnychung.lib.multiplatform.kotlite.error.IdentifierClassifier
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeArguments
@@ -192,7 +193,7 @@ open class SymbolTable(
 
         log.d { "declareProperty($position, $name, ${type.descriptiveName()}, $isMutable)" }
         propertyDeclarations[name] = typeNodeToPropertyType(type = type, isMutable = isMutable)
-            ?: throw RuntimeException("Unknown type ${type.name}")
+            ?: throw SemanticException(position, "Unknown type ${type.name}")
     }
 
     open fun findTypeAlias(name: String): Pair<DataType, SymbolTable>? {
