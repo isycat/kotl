@@ -1,0 +1,726 @@
+package com.sunnychung.lib.multiplatform.kotlite.board.pico
+
+import com.sunnychung.lib.multiplatform.kotlite.compiler.KotlCompilerPipeline
+import com.sunnychung.lib.multiplatform.kotlite.compiler.LoweringConfig
+import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.C11EmitOptions
+import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.C11Emitter
+import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.DifferentialTester
+import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.DiscoveredToolchains
+import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.EmittedC11Unit
+import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.ToolchainDiscovery
+import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.Yaml12Writer
+import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.YamlVal
+import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.KotlFrontendV1
+import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.ModuleUnit
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
+
+data class Tier1BuildEvidence(
+    val kotlObjectPath: Path,
+    val kotlElfPath: Path,
+    val kotlMapPath: Path,
+    val kotlObjectAnalysis: ThumbV6mElfAnalysis,
+    val kotlElfAnalysis: ThumbV6mElfAnalysis,
+    val baselineObjectPath: Path?,
+    val baselineElfPath: Path?,
+    val baselineMapPath: Path?,
+    val baselineObjectAnalysis: ThumbV6mElfAnalysis?,
+    val baselineElfAnalysis: ThumbV6mElfAnalysis?,
+    val kotlForbiddenSymbols: List<String>,
+    val baselineForbiddenSymbols: List<String>,
+)
+
+data class Tier2BuildStatus(
+    val status: String, // "verified" or "unavailable"
+    val reason: String,
+    val picoSdkPath: String?,
+    val cmakeVersion: String?,
+    val armNoneEabiGccVersion: String?,
+)
+
+data class PicoFirmwareBuildResult(
+    val outputDir: Path,
+    val emittedUnit: EmittedC11Unit,
+    val cmakeListsPath: Path,
+    val picoSdkImportPath: Path,
+    val runtimeCPath: Path,
+    val baselineCPath: Path?,
+    val tier1: Tier1BuildEvidence?,
+    val tier2: Tier2BuildStatus,
+    val toolchainStatusYaml: String,
+    val buildReportYaml: String,
+)
+
+/**
+ * Builds RP2040 (Raspberry Pi Pico) Phase 5 prototype firmware artifacts from checked Kotl
+ * modules and compares them against a matched handwritten C baseline compiled with identical
+ * flags, runtime hooks, and linker script.
+ *
+ * Clearly separates:
+ * - **Tier 1 (Clang 21 Cortex-M0+ Thumb-1 `.o` + `ld.lld --gc-sections` RP2040 ELF32 link)**
+ *   using a link/codegen-only bare-metal stub (NOT physical RP2040 boot without Pico SDK `.boot2`/`IO_BANK0`).
+ * - **Tier 2 (Full Pico SDK 1.5.0 CMake + `arm-none-eabi-gcc` UF2 build, run when `executeTier2IfAvailable=true` and tools are present; otherwise honestly reported as `ready_not_executed` or `unavailable`).**
+ * - **Physical RP2040 hardware fixture trace (`pending_hardware` until flashed on a real board).**
+ */
+object PicoFirmwareBuilder {
+
+    /**
+     * Matched handwritten C equivalent of the minimal non-constant GPIO blink smoke program,
+     * calling the exact same `kotl_board_*` hooks so Tier 1 and Tier 2 size/stack comparisons
+     * are strictly apples-to-apples.
+     */
+    const val MATCHED_BASELINE_BLINK_C: String = """/* Matched handwritten C baseline for RP2040 non-constant GPIO blink comparison. */
+#include <stdint.h>
+#include <stdbool.h>
+#include "kotl_app.h"
+
+void kotl_init_globals(void) {
+}
+
+void kotl_main(void) {
+    const int32_t led_pin = INT32_C(25);
+    kotl_board_gpio_init(led_pin, true);
+    bool led_on = false;
+    int32_t step = INT32_C(0);
+    for (;;) {
+        led_on = !led_on;
+        kotl_board_gpio_set(led_pin, led_on);
+        int32_t delay_ms = (int32_t)(UINT32_C(100) + ((((uint32_t)step) & UINT32_C(3)) * UINT32_C(50)));
+        step = (int32_t)((uint32_t)step + UINT32_C(1));
+        kotl_board_sleep_ms(delay_ms);
+    }
+}
+"""
+
+    fun build(
+        modules: List<ModuleUnit>,
+        outputDir: Path,
+        entryFunctionName: String = "main",
+        baselineCSource: String? = null,
+        executeTier2IfAvailable: Boolean = false,
+        toolchains: DiscoveredToolchains = ToolchainDiscovery.discover(),
+    ): PicoFirmwareBuildResult {
+        Files.createDirectories(outputDir)
+
+        // 1. Export CheckedProgramGraphV1 via public KotlFrontendV1 API, lower, prune, verify, emit C11
+        val checkEnv = DifferentialTester.createCheckEnvironment(Rp2040BoardProfile.allowedIntrinsics)
+        val graph = KotlFrontendV1.exportModuleGraph(modules, checkEnv)
+        val compiled = KotlCompilerPipeline.compile(
+            graph = graph,
+            config = LoweringConfig(
+                allowFloatingPoint = !Rp2040BoardProfile.NO_FLOAT,
+                intrinsics = Rp2040BoardProfile.allowedIntrinsics,
+                entryFunctionName = entryFunctionName,
+                pruneUnreachableBeforeLowering = true,
+            ),
+        )
+        val emitted = C11Emitter.emit(compiled, C11EmitOptions(unitName = "kotl_app"))
+
+        // 2. Write generated C, header, YAML source map, YAML symbol manifest, Pico SDK CMake project
+        val appCPath = outputDir.resolve(emitted.cFileName)
+        val appHPath = outputDir.resolve(emitted.headerFileName)
+        val sourceMapPath = outputDir.resolve("kotl_app.sourcemap.yaml")
+        val symManifestPath = outputDir.resolve("kotl_app.symbols.yaml")
+        writeUtf8(appCPath, emitted.cSource)
+        writeUtf8(appHPath, emitted.headerSource)
+        writeUtf8(sourceMapPath, emitted.sourceMapYaml)
+        writeUtf8(symManifestPath, emitted.symbolManifestYaml)
+
+        val runtimeCPath = outputDir.resolve("kotl_pico_runtime.c")
+        val linkerScriptPath = outputDir.resolve("rp2040_tier1.ld")
+        val cmakeListsPath = outputDir.resolve("CMakeLists.txt")
+        val picoImportPath = outputDir.resolve("pico_sdk_import.cmake")
+
+        writeUtf8(runtimeCPath, generatePicoRuntimeC(emitted))
+        writeUtf8(linkerScriptPath, RP2040_TIER1_LINKER_SCRIPT)
+
+        val baselineCPath = baselineCSource?.let { src ->
+            outputDir.resolve("baseline_blink.c").also { writeUtf8(it, src) }
+        }
+        writeUtf8(cmakeListsPath, generateCMakeLists(includeBaseline = baselineCPath != null))
+        writePicoSdkImport(picoImportPath, toolchains.picoSdkPath)
+
+        // 3. Tier 1: Real Cortex-M0+ Thumb-1 compilation (Clang) + freestanding RP2040 ELF link (ld.lld)
+        val tier1 = if (toolchains.hasThumbV6mTier1) {
+            runTier1ThumbV6mBuild(
+                outputDir = outputDir,
+                runtimeCPath = runtimeCPath,
+                appCPath = appCPath,
+                baselineCPath = baselineCPath,
+                linkerScriptPath = linkerScriptPath,
+                toolchains = toolchains,
+            )
+        } else null
+
+        // 4. Tier 2: Full Pico SDK 1.5.0 CMake + arm-none-eabi-gcc check (and optional execution)
+        val tier2 = evaluateOrRunTier2(outputDir, toolchains, executeTier2IfAvailable)
+
+        // 5. Emit deterministic LF-only YAML status & comparison reports ending with `2e 2e 2e 0a`
+        val toolchainStatusYaml = buildToolchainStatusYaml(toolchains, tier1 != null, tier2)
+        val buildReportYaml = buildReportYaml(emitted, toolchains, tier1, tier2)
+        writeUtf8(outputDir.resolve("pico-toolchain-status.yaml"), toolchainStatusYaml)
+        writeUtf8(outputDir.resolve("pico-build-report.yaml"), buildReportYaml)
+
+        return PicoFirmwareBuildResult(
+            outputDir = outputDir,
+            emittedUnit = emitted,
+            cmakeListsPath = cmakeListsPath,
+            picoSdkImportPath = picoImportPath,
+            runtimeCPath = runtimeCPath,
+            baselineCPath = baselineCPath,
+            tier1 = tier1,
+            tier2 = tier2,
+            toolchainStatusYaml = toolchainStatusYaml,
+            buildReportYaml = buildReportYaml,
+        )
+    }
+
+    private fun runTier1ThumbV6mBuild(
+        outputDir: Path,
+        runtimeCPath: Path,
+        appCPath: Path,
+        baselineCPath: Path?,
+        linkerScriptPath: Path,
+        toolchains: DiscoveredToolchains,
+    ): Tier1BuildEvidence {
+        val clang = toolchains.clang!!
+        val lld = toolchains.ldLld!!
+
+        fun compileThumb(src: Path, obj: Path) {
+            val cmd = listOf(clang.path.toString()) +
+                Rp2040BoardProfile.clangThumbV6mFlags +
+                listOf("-I", outputDir.toString(), "-c", src.toString(), "-o", obj.toString())
+            val res = ToolchainDiscovery.runProcess(cmd, workingDir = outputDir, prependPathDirs = clang.extraPathDirs)
+            if (res.exitCode != 0) {
+                error("Tier 1 Cortex-M0+ Thumb-1 compile failed for ${src.fileName} (exit=${res.exitCode}):\n${res.stdout}\n${res.stderr}")
+            }
+        }
+
+        fun linkThumb(objs: List<Path>, elf: Path, map: Path) {
+            val cmd = listOf(
+                lld.path.toString(),
+                "--gc-sections",
+                "--entry=_start",
+                "-T", linkerScriptPath.toString(),
+                "--Map=${map}",
+            ) + objs.map { it.toString() } + listOf("-o", elf.toString())
+            val res = ToolchainDiscovery.runProcess(cmd, workingDir = outputDir, prependPathDirs = lld.extraPathDirs)
+            if (res.exitCode != 0) {
+                error("Tier 1 ld.lld RP2040 link failed for ${elf.fileName} (exit=${res.exitCode}):\n${res.stdout}\n${res.stderr}")
+            }
+        }
+
+        val runtimeObj = outputDir.resolve("kotl_pico_runtime.o")
+        val kotlObj = outputDir.resolve("kotl_app.o")
+        val kotlElf = outputDir.resolve("kotl_app.elf")
+        val kotlMap = outputDir.resolve("kotl_app.map")
+
+        compileThumb(runtimeCPath, runtimeObj)
+        compileThumb(appCPath, kotlObj)
+        linkThumb(listOf(runtimeObj, kotlObj), kotlElf, kotlMap)
+
+        val kotlObjAnalysis = ThumbV6mElfAnalyzer.analyze(kotlObj)
+        val kotlElfAnalysis = ThumbV6mElfAnalyzer.analyze(kotlElf)
+        val kotlForbidden = (kotlObjAnalysis.findForbiddenSymbols() + kotlElfAnalysis.findForbiddenSymbols()).distinct().sorted()
+
+        var baseObjPath: Path? = null
+        var baseElfPath: Path? = null
+        var baseMapPath: Path? = null
+        var baseObjAnalysis: ThumbV6mElfAnalysis? = null
+        var baseElfAnalysis: ThumbV6mElfAnalysis? = null
+        var baseForbidden: List<String> = emptyList()
+
+        if (baselineCPath != null) {
+            val bObj = outputDir.resolve("baseline_blink.o")
+            val bElf = outputDir.resolve("baseline_c.elf")
+            val bMap = outputDir.resolve("baseline_c.map")
+            compileThumb(baselineCPath, bObj)
+            linkThumb(listOf(runtimeObj, bObj), bElf, bMap)
+            baseObjPath = bObj
+            baseElfPath = bElf
+            baseMapPath = bMap
+            baseObjAnalysis = ThumbV6mElfAnalyzer.analyze(bObj)
+            baseElfAnalysis = ThumbV6mElfAnalyzer.analyze(bElf)
+            baseForbidden = (baseObjAnalysis.findForbiddenSymbols() + baseElfAnalysis.findForbiddenSymbols()).distinct().sorted()
+        }
+
+        return Tier1BuildEvidence(
+            kotlObjectPath = kotlObj,
+            kotlElfPath = kotlElf,
+            kotlMapPath = kotlMap,
+            kotlObjectAnalysis = kotlObjAnalysis,
+            kotlElfAnalysis = kotlElfAnalysis,
+            baselineObjectPath = baseObjPath,
+            baselineElfPath = baseElfPath,
+            baselineMapPath = baseMapPath,
+            baselineObjectAnalysis = baseObjAnalysis,
+            baselineElfAnalysis = baseElfAnalysis,
+            kotlForbiddenSymbols = kotlForbidden,
+            baselineForbiddenSymbols = baseForbidden,
+        )
+    }
+
+    private fun evaluateOrRunTier2(
+        outputDir: Path,
+        toolchains: DiscoveredToolchains,
+        executeIfAvailable: Boolean,
+    ): Tier2BuildStatus {
+        val missing = buildList {
+            if (toolchains.armNoneEabiGcc == null) add("arm-none-eabi-gcc")
+            if (toolchains.cmake == null) add("cmake")
+            if (toolchains.picoSdkPath == null) add("PICO_SDK_PATH")
+        }
+        if (missing.isNotEmpty()) {
+            return Tier2BuildStatus(
+                status = "unavailable",
+                reason = "missing required tool(s): ${missing.joinToString(", ")}",
+                picoSdkPath = toolchains.picoSdkPath?.toString(),
+                cmakeVersion = toolchains.cmake?.versionLine,
+                armNoneEabiGccVersion = toolchains.armNoneEabiGcc?.versionLine,
+            )
+        }
+        if (!executeIfAvailable) {
+            return Tier2BuildStatus(
+                status = "ready_not_executed",
+                reason = "arm-none-eabi-gcc, cmake, and PICO_SDK_PATH detected (pass executeTier2IfAvailable=true to run full Pico SDK build)",
+                picoSdkPath = toolchains.picoSdkPath?.toString(),
+                cmakeVersion = toolchains.cmake?.versionLine,
+                armNoneEabiGccVersion = toolchains.armNoneEabiGcc?.versionLine,
+            )
+        }
+        val cmake = toolchains.cmake!!
+        val buildDir = outputDir.resolve("build-tier2")
+        val cfgRes = ToolchainDiscovery.runProcess(
+            command = listOf(
+                cmake.path.toString(),
+                "-S", outputDir.toString(),
+                "-B", buildDir.toString(),
+                "-DPICO_SDK_PATH=${toolchains.picoSdkPath}",
+            ),
+            workingDir = outputDir,
+            prependPathDirs = cmake.extraPathDirs + toolchains.armNoneEabiGcc!!.extraPathDirs,
+            timeoutSeconds = 120,
+        )
+        if (cfgRes.exitCode != 0) {
+            return Tier2BuildStatus(
+                status = "failed",
+                reason = "CMake configure failed (exit=${cfgRes.exitCode})",
+                picoSdkPath = toolchains.picoSdkPath?.toString(),
+                cmakeVersion = cmake.versionLine,
+                armNoneEabiGccVersion = toolchains.armNoneEabiGcc?.versionLine,
+            )
+        }
+        val bldRes = ToolchainDiscovery.runProcess(
+            command = listOf(cmake.path.toString(), "--build", buildDir.toString()),
+            workingDir = outputDir,
+            prependPathDirs = cmake.extraPathDirs + toolchains.armNoneEabiGcc!!.extraPathDirs,
+            timeoutSeconds = 180,
+        )
+        return if (bldRes.exitCode == 0) {
+            Tier2BuildStatus(
+                status = "verified",
+                reason = "Full Pico SDK CMake + arm-none-eabi-gcc build succeeded",
+                picoSdkPath = toolchains.picoSdkPath?.toString(),
+                cmakeVersion = cmake.versionLine,
+                armNoneEabiGccVersion = toolchains.armNoneEabiGcc?.versionLine,
+            )
+        } else {
+            Tier2BuildStatus(
+                status = "failed",
+                reason = "CMake build failed (exit=${bldRes.exitCode})",
+                picoSdkPath = toolchains.picoSdkPath?.toString(),
+                cmakeVersion = cmake.versionLine,
+                armNoneEabiGccVersion = toolchains.armNoneEabiGcc?.versionLine,
+            )
+        }
+    }
+
+    private fun buildToolchainStatusYaml(
+        toolchains: DiscoveredToolchains,
+        tier1Executed: Boolean,
+        tier2: Tier2BuildStatus,
+    ): String {
+        val root = YamlVal.Map.of(
+            "format" to YamlVal.Num(1),
+            "kind" to YamlVal.Str("kotl-pico-toolchain-status"),
+            "board_id" to YamlVal.Str(Rp2040BoardProfile.BOARD_ID),
+            "maturity" to YamlVal.Str(Rp2040BoardProfile.MATURITY),
+            "memory_safety_claim" to YamlVal.Str(Rp2040BoardProfile.MEMORY_SAFETY_CLAIM),
+            "host_os" to YamlVal.Str(toolchains.hostOs),
+            "tools" to YamlVal.Map.of(
+                "gcc" to YamlVal.Str(toolchains.gcc?.versionLine ?: "unavailable"),
+                "clang" to YamlVal.Str(toolchains.clang?.versionLine ?: "unavailable"),
+                "ld_lld" to YamlVal.Str(toolchains.ldLld?.versionLine ?: "unavailable"),
+                "cmake" to YamlVal.Str(toolchains.cmake?.versionLine ?: "unavailable"),
+                "arm_none_eabi_gcc" to YamlVal.Str(toolchains.armNoneEabiGcc?.versionLine ?: "unavailable"),
+                "pico_sdk_detected" to YamlVal.Bool(toolchains.picoSdkPath != null),
+            ),
+            "verification_tiers" to YamlVal.Map.of(
+                "tier1_thumbv6m_clang_lld" to YamlVal.Str(if (tier1Executed) "verified" else "unavailable"),
+                "tier2_pico_sdk_link" to YamlVal.Str("${tier2.status} (${tier2.reason})"),
+                "hardware_rp2040_trace" to YamlVal.Str("pending_hardware"),
+            ),
+        )
+        return Yaml12Writer.emit(root)
+    }
+
+    private fun buildReportYaml(
+        emitted: EmittedC11Unit,
+        toolchains: DiscoveredToolchains,
+        tier1: Tier1BuildEvidence?,
+        tier2: Tier2BuildStatus,
+    ): String {
+        fun elfMap(a: ThumbV6mElfAnalysis): YamlVal.Map = YamlVal.Map.of(
+            "text_bytes" to YamlVal.Num(a.textBytes),
+            "rodata_bytes" to YamlVal.Num(a.rodataBytes),
+            "data_bytes" to YamlVal.Num(a.dataBytes),
+            "bss_bytes" to YamlVal.Num(a.bssBytes),
+            "pt_load_file_bytes" to YamlVal.Num(a.ptLoadFileBytes),
+            "pt_load_mem_bytes" to YamlVal.Num(a.ptLoadMemBytes),
+            "total_loadable_bytes" to YamlVal.Num(a.totalLoadableBytes),
+            "defined_symbol_count" to YamlVal.Num(a.definedSymbols.size.toLong()),
+            "undefined_symbol_count" to YamlVal.Num(a.undefinedSymbols.size.toLong()),
+            "stack_frames" to YamlVal.Seq(
+                a.stackFrames.map { sf ->
+                    YamlVal.Map.of(
+                        "function" to YamlVal.Str(sf.functionName),
+                        "stack_bytes" to YamlVal.Num(sf.stackBytes),
+                    )
+                }
+            ),
+        )
+
+        val tier1Node: YamlVal = if (tier1 != null) {
+            val m = LinkedHashMap<String, YamlVal>()
+            m["status"] = YamlVal.Str("verified")
+            m["target_triple"] = YamlVal.Str(Rp2040BoardProfile.TARGET_TRIPLE)
+            m["cpu"] = YamlVal.Str(Rp2040BoardProfile.CPU)
+            m["clang_version"] = YamlVal.Str(toolchains.clang?.versionLine ?: "unknown")
+            m["lld_version"] = YamlVal.Str(toolchains.ldLld?.versionLine ?: "unknown")
+            m["kotl_object"] = elfMap(tier1.kotlObjectAnalysis)
+            m["kotl_elf"] = elfMap(tier1.kotlElfAnalysis)
+            m["kotl_forbidden_symbols"] = YamlVal.Seq(tier1.kotlForbiddenSymbols.map { YamlVal.Str(it) })
+            if (tier1.baselineElfAnalysis != null && tier1.baselineObjectAnalysis != null) {
+                m["baseline_c_object"] = elfMap(tier1.baselineObjectAnalysis)
+                m["baseline_c_elf"] = elfMap(tier1.baselineElfAnalysis)
+                m["kotl_minus_baseline_text_bytes"] = YamlVal.Num(tier1.kotlElfAnalysis.textBytes - tier1.baselineElfAnalysis.textBytes)
+                m["kotl_minus_baseline_loadable_bytes"] = YamlVal.Num(tier1.kotlElfAnalysis.totalLoadableBytes - tier1.baselineElfAnalysis.totalLoadableBytes)
+            }
+            YamlVal.Map(m)
+        } else {
+            YamlVal.Map.of("status" to YamlVal.Str("unavailable"))
+        }
+
+        val root = YamlVal.Map.of(
+            "format" to YamlVal.Num(1),
+            "kind" to YamlVal.Str("kotl-pico-firmware-report"),
+            "board_id" to YamlVal.Str(Rp2040BoardProfile.BOARD_ID),
+            "maturity" to YamlVal.Str(Rp2040BoardProfile.MATURITY),
+            "memory_safety_claim" to YamlVal.Str(Rp2040BoardProfile.MEMORY_SAFETY_CLAIM),
+            "no_float" to YamlVal.Bool(Rp2040BoardProfile.NO_FLOAT),
+            "entry_c_symbol" to YamlVal.Str(emitted.entryCSymbol),
+            "tier1_thumbv6m_elf" to tier1Node,
+            "tier2_pico_sdk_link" to YamlVal.Map.of(
+                "status" to YamlVal.Str(tier2.status),
+                "reason" to YamlVal.Str(tier2.reason),
+            ),
+            "hardware_rp2040_trace" to YamlVal.Str("pending_hardware"),
+        )
+        return Yaml12Writer.emit(root)
+    }
+
+    private fun generatePicoRuntimeC(emitted: EmittedC11Unit): String {
+        val callMain = when (emitted.entryReturnType) {
+            com.sunnychung.lib.multiplatform.kotlite.compiler.IrType.UNIT,
+            com.sunnychung.lib.multiplatform.kotlite.compiler.IrType.VOID,
+            -> "    ${emitted.entryCSymbol}();\n"
+            else -> "    (void)${emitted.entryCSymbol}();\n"
+        }
+        return """/* RP2040 board runtime bridge for Kotl Phase 5 prototype (Pico SDK & Tier 1 freestanding). */
+#include <stdint.h>
+#include <stdbool.h>
+#include "${emitted.headerFileName}"
+
+#ifdef KOTL_PICO_SDK
+#include "pico/stdlib.h"
+#include "hardware/gpio.h"
+#include "hardware/adc.h"
+
+static bool g_adc_initialized = false;
+
+_Noreturn void kotl_fault(uint32_t file_id, uint32_t line, uint32_t code) {
+    (void)file_id;
+    (void)line;
+    (void)code;
+    for (;;) {
+        __asm volatile("wfi");
+    }
+}
+
+void kotl_board_gpio_init(int32_t pin, bool output) {
+    if (pin < 0 || pin >= 30) { return; }
+    gpio_init((uint)pin);
+    gpio_set_dir((uint)pin, output ? GPIO_OUT : GPIO_IN);
+}
+
+void kotl_board_gpio_set(int32_t pin, bool high) {
+    if (pin < 0 || pin >= 30) { return; }
+    gpio_put((uint)pin, high);
+}
+
+bool kotl_board_gpio_get(int32_t pin) {
+    if (pin < 0 || pin >= 30) { return false; }
+    return gpio_get((uint)pin);
+}
+
+int32_t kotl_board_adc_read(int32_t channel) {
+    if (channel < 0 || channel >= 5) { return 0; }
+    if (!g_adc_initialized) {
+        adc_init();
+        g_adc_initialized = true;
+    }
+    if (channel < 4) {
+        adc_gpio_init((uint)(26 + channel));
+    }
+    adc_select_input((uint)channel);
+    return (int32_t)adc_read();
+}
+
+void kotl_board_sleep_ms(int32_t ms) {
+    if (ms > 0) {
+        sleep_ms((uint32_t)ms);
+    }
+}
+
+int32_t kotl_board_ticks_ms(void) {
+    return (int32_t)to_ms_since_boot(get_absolute_time());
+}
+
+int main(void) {
+    kotl_init_globals();
+$callMain    return 0;
+}
+
+#else
+/*
+ * Tier 1 link/codegen-only freestanding Cortex-M0+ Thumb-1 RP2040 stub runtime.
+ * NOTE: This stub intentionally omits Pico SDK `.boot2` flash stage2 and IO_BANK0 pad muxing;
+ * it is strictly for Tier 1 Thumb-1 codegen, section/size auditing, and `ld.lld --gc-sections`
+ * verification. Physical RP2040 firmware MUST build via Tier 2 (`-DKOTL_PICO_SDK=1`).
+ */
+#define RP2040_SIO_GPIO_IN       (*(volatile uint32_t *)0xD0000004u)
+#define RP2040_SIO_GPIO_OUT_SET  (*(volatile uint32_t *)0xD0000014u)
+#define RP2040_SIO_GPIO_OUT_CLR  (*(volatile uint32_t *)0xD0000018u)
+#define RP2040_SIO_GPIO_OE_SET   (*(volatile uint32_t *)0xD0000024u)
+#define RP2040_SIO_GPIO_OE_CLR   (*(volatile uint32_t *)0xD0000028u)
+#define RP2040_TIMER_TIMERAWL    (*(volatile uint32_t *)0x40054028u)
+#define RP2040_ADC_CS            (*(volatile uint32_t *)0x4004C000u)
+#define RP2040_ADC_RESULT        (*(volatile uint32_t *)0x4004C004u)
+
+extern uint32_t __stack_top;
+extern uint32_t __data_load_start;
+extern uint32_t __data_start;
+extern uint32_t __data_end;
+extern uint32_t __bss_start;
+extern uint32_t __bss_end;
+
+void _start(void);
+void kotl_board_gpio_init(int32_t pin, bool output);
+void kotl_board_gpio_set(int32_t pin, bool high);
+bool kotl_board_gpio_get(int32_t pin);
+int32_t kotl_board_adc_read(int32_t channel);
+void kotl_board_sleep_ms(int32_t ms);
+int32_t kotl_board_ticks_ms(void);
+
+__attribute__((section(".isr_vector"), used))
+const uint32_t kotl_rp2040_vectors[2] = {
+    (uint32_t)(uintptr_t)&__stack_top,
+    (uint32_t)(uintptr_t)&_start
+};
+
+_Noreturn void kotl_fault(uint32_t file_id, uint32_t line, uint32_t code) {
+    (void)file_id;
+    (void)line;
+    (void)code;
+    for (;;) {
+        __asm volatile("wfi");
+    }
+}
+
+void kotl_board_gpio_init(int32_t pin, bool output) {
+    if (pin < 0 || pin >= 30) { return; }
+    uint32_t mask = 1u << (uint32_t)pin;
+    if (output) {
+        RP2040_SIO_GPIO_OE_SET = mask;
+    } else {
+        RP2040_SIO_GPIO_OE_CLR = mask;
+    }
+}
+
+void kotl_board_gpio_set(int32_t pin, bool high) {
+    if (pin < 0 || pin >= 30) { return; }
+    uint32_t mask = 1u << (uint32_t)pin;
+    if (high) {
+        RP2040_SIO_GPIO_OUT_SET = mask;
+    } else {
+        RP2040_SIO_GPIO_OUT_CLR = mask;
+    }
+}
+
+bool kotl_board_gpio_get(int32_t pin) {
+    if (pin < 0 || pin >= 30) { return false; }
+    return (RP2040_SIO_GPIO_IN & (1u << (uint32_t)pin)) != 0u;
+}
+
+int32_t kotl_board_adc_read(int32_t channel) {
+    if (channel < 0 || channel >= 5) { return 0; }
+    RP2040_ADC_CS = (1u) | (((uint32_t)channel & 7u) << 12u) | (1u << 2u);
+    while ((RP2040_ADC_CS & (1u << 8u)) == 0u) {
+    }
+    return (int32_t)(RP2040_ADC_RESULT & 0xFFFu);
+}
+
+void kotl_board_sleep_ms(int32_t ms) {
+    if (ms <= 0) { return; }
+    uint32_t start = RP2040_TIMER_TIMERAWL;
+    uint32_t wait_us = (uint32_t)ms * 1000u;
+    while ((uint32_t)(RP2040_TIMER_TIMERAWL - start) < wait_us) {
+    }
+}
+
+/* Tier 1 codegen stub: approximate ms counter (Tier 2 uses exact `to_ms_since_boot`). */
+int32_t kotl_board_ticks_ms(void) {
+    return (int32_t)(RP2040_TIMER_TIMERAWL >> 10u);
+}
+
+void _start(void) {
+    uint32_t *src = &__data_load_start;
+    uint32_t *dst = &__data_start;
+    while (dst < &__data_end) {
+        *dst++ = *src++;
+    }
+    uint32_t *bss = &__bss_start;
+    while (bss < &__bss_end) {
+        *bss++ = 0u;
+    }
+    kotl_init_globals();
+$callMain    for (;;) {
+        __asm volatile("wfi");
+    }
+}
+#endif
+"""
+    }
+
+    private fun generateCMakeLists(includeBaseline: Boolean): String {
+        val baselineBlock = if (includeBaseline) {
+            """
+add_executable(baseline_c_blink
+    kotl_pico_runtime.c
+    baseline_blink.c
+)
+target_compile_definitions(baseline_c_blink PRIVATE KOTL_PICO_SDK=1)
+target_compile_options(baseline_c_blink PRIVATE -Os -ffunction-sections -fdata-sections -Wall -Wextra -Werror)
+target_link_options(baseline_c_blink PRIVATE -Wl,--gc-sections -Wl,-Map=baseline_c_blink.map)
+target_link_libraries(baseline_c_blink pico_stdlib hardware_adc)
+pico_add_extra_outputs(baseline_c_blink)
+"""
+        } else ""
+
+        return """cmake_minimum_required(VERSION 3.13)
+
+include(pico_sdk_import.cmake)
+
+project(kotl_rp2040_phase5_prototype C CXX ASM)
+set(CMAKE_C_STANDARD 11)
+
+pico_sdk_init()
+
+add_executable(kotl_app
+    kotl_pico_runtime.c
+    kotl_app.c
+)
+target_compile_definitions(kotl_app PRIVATE KOTL_PICO_SDK=1)
+target_compile_options(kotl_app PRIVATE -Os -ffunction-sections -fdata-sections -Wall -Wextra -Werror)
+target_link_options(kotl_app PRIVATE -Wl,--gc-sections -Wl,-Map=kotl_app.map)
+target_link_libraries(kotl_app pico_stdlib hardware_adc)
+pico_add_extra_outputs(kotl_app)
+$baselineBlock"""
+    }
+
+    private fun writePicoSdkImport(dest: Path, picoSdkPath: Path?) {
+        val upstream = picoSdkPath?.resolve("external")?.resolve("pico_sdk_import.cmake")
+        if (upstream != null && Files.isRegularFile(upstream)) {
+            val content = String(Files.readAllBytes(upstream), StandardCharsets.UTF_8).replace("\r\n", "\n")
+            writeUtf8(dest, content)
+            return
+        }
+        val fallback = """# Standard Pico SDK 1.5.0 CMake import shim
+if (DEFINED ENV{PICO_SDK_PATH} AND (NOT PICO_SDK_PATH))
+    set(PICO_SDK_PATH ${'$'}ENV{PICO_SDK_PATH})
+endif ()
+if (NOT PICO_SDK_PATH)
+    message(FATAL_ERROR "PICO_SDK_PATH is not set; point it to Pico SDK 1.5.0")
+endif ()
+include(${'$'}{PICO_SDK_PATH}/pico_sdk_init.cmake)
+"""
+        writeUtf8(dest, fallback)
+    }
+
+    private fun writeUtf8(path: Path, text: String) {
+        Files.write(path, text.toByteArray(StandardCharsets.UTF_8))
+    }
+
+    private const val RP2040_TIER1_LINKER_SCRIPT: String = """/* Minimal RP2040 FLASH/SRAM linker script for Tier 1 Cortex-M0+ Thumb-1 ELF32 verification. */
+MEMORY
+{
+    FLASH (rx)  : ORIGIN = 0x10000000, LENGTH = 2048K
+    RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 264K
+}
+
+ENTRY(_start)
+
+SECTIONS
+{
+    .text : ALIGN(4)
+    {
+        KEEP(*(.isr_vector))
+        *(.text*)
+        . = ALIGN(4);
+    } > FLASH
+
+    .rodata : ALIGN(4)
+    {
+        *(.rodata*)
+        . = ALIGN(4);
+    } > FLASH
+
+    __data_load_start = LOADADDR(.data);
+
+    .data : ALIGN(4)
+    {
+        __data_start = .;
+        *(.data*)
+        . = ALIGN(4);
+        __data_end = .;
+    } > RAM AT > FLASH
+
+    .bss (NOLOAD) : ALIGN(4)
+    {
+        __bss_start = .;
+        *(.bss*)
+        *(COMMON)
+        . = ALIGN(4);
+        __bss_end = .;
+    } > RAM
+
+    __stack_top = ORIGIN(RAM) + LENGTH(RAM);
+
+    .stack_sizes 0 :
+    {
+        *(.stack_sizes*)
+    }
+}
+"""
+}

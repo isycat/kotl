@@ -34,6 +34,9 @@ include(":stdlib")
 include(":stdlib-generator")
 include(":source-index")
 include(":kotl-gradle-plugin")
+include(":compiler")
+include(":compiler-embedded")
+include(":board-pico")
 
 // Local/CI verification and benchmark harnesses: excluded when another build includes kotl via includeBuild.
 if (gradle.parent == null) {
