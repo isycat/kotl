@@ -59,6 +59,8 @@ data class ElfKotlBuildMetadata(
     val flagsSha256: String,
     val cSourceSha256: String,
     val isAllocatable: Boolean,
+    val profileSha256: String? = null,
+    val contractsSha256: String? = null,
 )
 
 data class ThumbV6mElfAnalysis(
@@ -103,11 +105,13 @@ data class ThumbV6mElfAnalysis(
 object ThumbV6mElfAnalyzer {
     private const val ELFCLASS32 = 1
     private const val ELFDATA2LSB = 1
-    private const val EM_ARM = 40
+    const val EM_ARM = 40
+    const val EM_RISCV = 243
     private const val ET_REL = 1
 
     private const val SHT_PROGBITS = 1
     private const val SHT_SYMTAB = 2
+    private const val SHT_RELA = 4
     private const val SHT_NOBITS = 8
     private const val SHT_REL = 9
     private const val SHT_INIT_ARRAY = 14
@@ -121,10 +125,12 @@ object ThumbV6mElfAnalyzer {
 
     private const val PT_LOAD = 1
     private const val R_ARM_ABS32 = 2
+    private const val R_RISCV_32 = 1
 
-    fun analyze(path: Path): ThumbV6mElfAnalysis = analyze(Files.readAllBytes(path))
+    fun analyze(path: Path, expectedMachine: Int? = EM_ARM): ThumbV6mElfAnalysis =
+        analyze(Files.readAllBytes(path), expectedMachine)
 
-    fun analyze(bytes: ByteArray): ThumbV6mElfAnalysis {
+    fun analyze(bytes: ByteArray, expectedMachine: Int? = EM_ARM): ThumbV6mElfAnalysis {
         val totalSize = bytes.size.toLong()
         require(totalSize >= 52L) { "ELF32 file too short: $totalSize bytes" }
         require(
@@ -139,7 +145,9 @@ object ThumbV6mElfAnalyzer {
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val eType = buf.getShort(16).toInt() and 0xFFFF
         val eMachine = buf.getShort(18).toInt() and 0xFFFF
-        require(eMachine == EM_ARM) { "Expected EM_ARM (40), got $eMachine" }
+        if (expectedMachine != null) {
+            require(eMachine == expectedMachine) { "Expected ELF machine $expectedMachine, got $eMachine" }
+        }
 
         val eEntry = u32(buf, 24)
         val ePhoff = u32(buf, 28)
@@ -284,6 +292,8 @@ object ThumbV6mElfAnalyzer {
                         flagsSha256 = flagsHash,
                         cSourceSha256 = cHash,
                         isAllocatable = (sec.flags and SHF_ALLOC) != 0L,
+                        profileSha256 = kv["profile"],
+                        contractsSha256 = kv["contracts"],
                     )
                 }
             }
@@ -334,27 +344,33 @@ object ThumbV6mElfAnalyzer {
             symbolsBySymtabIdx[idx] = tableList
         }
 
-        // Index SHT_REL relocations targeting `.stack_sizes*` sections for ET_REL (.o) decoding (H2).
-        val relocsByTargetSecIdx = HashMap<Int, Map<Long, ElfSymbolInfo>>()
+        // Index SHT_REL (ARM) and SHT_RELA (RISC-V) relocations targeting `.stack_sizes*` sections for ET_REL (.o) decoding.
+        data class StackRelocEntry(val sym: ElfSymbolInfo, val addend: Long, val isRela: Boolean)
+        val relocsByTargetSecIdx = HashMap<Int, Map<Long, StackRelocEntry>>()
         if (eType == ET_REL) {
             for ((idx, sec) in sections.withIndex()) {
-                if (sec.type != SHT_REL) continue
+                if (sec.type != SHT_REL && sec.type != SHT_RELA) continue
                 val targetSec = sections.getOrNull(sec.info) ?: continue
                 if (targetSec.name != ".stack_sizes" && !targetSec.name.startsWith(".stack_sizes.")) continue
-                val entsize = rawSections[idx].entsize.let { if (it == 0L) 8L else it }
-                require(entsize >= 8L) { "Invalid SHT_REL entsize=$entsize in '${sec.name}'" }
+                val isRela = sec.type == SHT_RELA
+                val minEnt = if (isRela) 12L else 8L
+                val entsize = rawSections[idx].entsize.let { if (it == 0L) minEnt else it }
+                require(entsize >= minEnt) { "Invalid relocation entsize=$entsize in '${sec.name}'" }
                 checkRange(sec.offset, sec.size, totalSize, "rel '${sec.name}'")
                 val symList = symbolsBySymtabIdx[sec.link] ?: continue
-                val relMap = HashMap<Long, ElfSymbolInfo>()
+                val relMap = HashMap<Long, StackRelocEntry>()
                 val count = (sec.size / entsize).toInt()
                 for (i in 0 until count) {
                     val off = (sec.offset + i.toLong() * entsize).toInt()
                     val rOffset = u32(buf, off)
                     val rInfo = u32(buf, off + 4)
+                    val rAddend = if (isRela) buf.getInt(off + 8).toLong() else 0L
                     val rType = (rInfo and 0xFFL).toInt()
                     val symIdx = (rInfo ushr 8).toInt()
-                    if (rType == R_ARM_ABS32 && symIdx in symList.indices) {
-                        relMap[rOffset] = symList[symIdx]
+                    val validReloc = (eMachine == EM_ARM && rType == R_ARM_ABS32) ||
+                        (eMachine == EM_RISCV && rType == R_RISCV_32)
+                    if (validReloc && symIdx in symList.indices) {
+                        relMap[rOffset] = StackRelocEntry(symList[symIdx], rAddend, isRela)
                     }
                 }
                 relocsByTargetSecIdx[sec.info] = relMap
@@ -362,12 +378,13 @@ object ThumbV6mElfAnalyzer {
         }
 
         // H4: Map addresses to Lists of symbol names (preserving aliased symbols) and avoid section fallback in ET_EXEC!
+        fun clearAddr(raw: Long): Long = if (eMachine == EM_ARM) (raw and 0xFFFF_FFFEL) else raw
         val funcNamesByAddr = HashMap<Long, MutableList<String>>()
         val funcBySectionAndAddr = HashMap<Pair<Int, Long>, String>()
         val funcBySectionIdx = HashMap<Int, String>()
         for (sym in definedSymbols) {
             if (sym.isFunction && sym.name.isNotEmpty() && !sym.name.startsWith("$")) {
-                val clearedAddr = sym.value and 0xFFFF_FFFEL
+                val clearedAddr = clearAddr(sym.value)
                 funcNamesByAddr.getOrPut(clearedAddr) { mutableListOf() }.add(sym.name)
                 funcBySectionAndAddr[sym.sectionIndex to clearedAddr] = sym.name
                 funcBySectionIdx[sym.sectionIndex] = sym.name
@@ -391,25 +408,29 @@ object ThumbV6mElfAnalyzer {
                 pos = nextPos
 
                 if (eType == ET_REL) {
-                    val relSym = relMap[recordRelOffset]
+                    val relEntry = relMap[recordRelOffset]
+                    val relSym = relEntry?.sym
+                    // L1: For SHT_RELA (e.g. RISC-V), explicit r_addend replaces the in-place word (S + A);
+                    // for SHT_REL (ARM), the addend is stored in-place (rawAddr).
+                    val effectiveAddend = if (relEntry != null && relEntry.isRela) relEntry.addend else rawAddr
                     val resolvedAddr: Long
                     val fnName: String
                     val resolved: Boolean
                     if (relSym != null) {
                         if (relSym.isSection) {
-                            resolvedAddr = rawAddr and 0xFFFF_FFFEL
+                            resolvedAddr = clearAddr(effectiveAddend)
                             val found = funcBySectionAndAddr[relSym.sectionIndex to resolvedAddr]
                                 ?: funcBySectionIdx[relSym.sectionIndex]
                                 ?: sections.getOrNull(relSym.sectionIndex)?.name?.removePrefix(".text.")
                             resolved = found != null
                             fnName = found ?: "sec_${relSym.sectionIndex}_0x${resolvedAddr.toString(16)}"
                         } else {
-                            resolvedAddr = (relSym.value + rawAddr) and 0xFFFF_FFFEL
+                            resolvedAddr = clearAddr(relSym.value + effectiveAddend)
                             resolved = relSym.name.isNotEmpty()
                             fnName = relSym.name.ifEmpty { "sym_0x${resolvedAddr.toString(16)}" }
                         }
                     } else {
-                        resolvedAddr = rawAddr and 0xFFFF_FFFEL
+                        resolvedAddr = clearAddr(rawAddr)
                         val found = if (sec.link in sections.indices && sec.link != 0) {
                             funcBySectionAndAddr[sec.link to resolvedAddr]
                                 ?: funcBySectionIdx[sec.link]
@@ -431,7 +452,7 @@ object ThumbV6mElfAnalyzer {
                     if (rawAddr == 0L || rawAddr == 0xFFFF_FFFFL || rawAddr == 0xFFFF_FFFEL) {
                         continue
                     }
-                    val clearedAddr = rawAddr and 0xFFFF_FFFEL
+                    val clearedAddr = clearAddr(rawAddr)
                     val matchedNames = funcNamesByAddr[clearedAddr].orEmpty()
                     if (matchedNames.isNotEmpty()) {
                         for (fnName in matchedNames) {

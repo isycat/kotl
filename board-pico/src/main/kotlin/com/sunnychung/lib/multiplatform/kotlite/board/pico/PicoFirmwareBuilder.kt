@@ -56,6 +56,7 @@ data class PicoFirmwareBuildResult(
     val buildReportYaml: String,
     val compiledIr: CompiledIrResult? = null,
     val actualClangFlags: List<String> = Rp2040BoardProfile.clangThumbV6mFlags,
+    val profile: BoardTargetDefinition = Rp2040BoardProfile.DEFINITION,
 )
 
 /**
@@ -99,6 +100,125 @@ void kotl_main(void) {
 }
 """
 
+    /**
+     * Matched handwritten C baseline for scalar arithmetic kernel (CRC-like mixing + accumulation).
+     */
+    const val MATCHED_BASELINE_SCALAR_C: String = """/* Matched handwritten C baseline for RP2040 scalar arithmetic kernel. */
+#include <stdint.h>
+#include <stdbool.h>
+#include "kotl_app.h"
+
+void kotl_init_globals(void) {
+}
+
+static int32_t mix_step(int32_t acc, int32_t x) {
+    uint32_t a = (uint32_t)acc * UINT32_C(31);
+    uint32_t b = ((uint32_t)x ^ (a >> 5u)) + UINT32_C(17);
+    return (int32_t)(a ^ b);
+}
+
+void kotl_main(void) {
+    int32_t acc = INT32_C(0x1357);
+    for (int32_t i = INT32_C(0); i < INT32_C(64); ++i) {
+        int32_t s = kotl_board_read_adc();
+        acc = mix_step(acc, s + i);
+    }
+    kotl_board_write_led((acc & INT32_C(1)) != INT32_C(0));
+}
+"""
+
+    /**
+     * Matched handwritten C baseline for bounded registered callbacks with static owner state
+     * and by-value captured step parameters.
+     */
+    const val MATCHED_BASELINE_CALLBACKS_C: String = """/* Matched handwritten C baseline for RP2040 bounded registered callbacks. */
+#include <stdint.h>
+#include <stdbool.h>
+#include "kotl_app.h"
+
+static int32_t g_hits = INT32_C(0);
+static int32_t g_cb_tag = INT32_C(0);
+static int32_t g_cb_delta = INT32_C(0);
+
+void kotl_init_globals(void) {
+    g_hits = INT32_C(0);
+}
+
+static void handler_inc(int32_t delta) {
+    g_hits = (int32_t)((uint32_t)g_hits + (uint32_t)delta);
+}
+
+static void handler_add_boost(int32_t boost) {
+    g_hits = (int32_t)((uint32_t)g_hits + (uint32_t)boost);
+}
+
+static void dispatch_cb(void) {
+    if (g_cb_tag == INT32_C(1)) {
+        handler_inc(g_cb_delta);
+    } else if (g_cb_tag == INT32_C(2)) {
+        handler_add_boost(g_cb_delta);
+    }
+}
+
+void kotl_main(void) {
+    int32_t step = INT32_C(1);
+    int32_t boost = INT32_C(2);
+    g_cb_tag = INT32_C(1);
+    g_cb_delta = step;
+    for (int32_t i = INT32_C(0); i < INT32_C(4); ++i) {
+        int32_t v = kotl_board_read_adc();
+        if (v > INT32_C(2048)) {
+            dispatch_cb();
+        }
+    }
+    g_cb_tag = INT32_C(0);
+    g_cb_tag = INT32_C(2);
+    g_cb_delta = boost;
+    dispatch_cb();
+    g_cb_tag = INT32_C(0);
+    kotl_board_write_led(g_hits >= INT32_C(4));
+}
+"""
+
+    /**
+     * Matched handwritten C baseline for the canonical 64-sample sensor sequence pipeline
+     * (`samples.asSequence().filter { it > threshold }.take(8).count()`).
+     */
+    const val MATCHED_BASELINE_SEQUENCE_C: String = """/* Matched handwritten C baseline for RP2040 fused 64-sample sensor sequence pipeline. */
+#include <stdint.h>
+#include <stdbool.h>
+#include "kotl_app.h"
+
+void kotl_init_globals(void) {
+}
+
+static int32_t count_above(const int32_t *samples, int32_t len, int32_t threshold) {
+    int32_t count = INT32_C(0);
+    for (int32_t i = INT32_C(0); i < len; ++i) {
+        if (samples[i] > threshold) {
+            count = (int32_t)((uint32_t)count + UINT32_C(1));
+            if (count >= INT32_C(8)) {
+                break;
+            }
+        }
+    }
+    return count;
+}
+
+void kotl_main(void) {
+    int32_t samples[64];
+    for (int32_t z = INT32_C(0); z < INT32_C(64); ++z) {
+        samples[z] = INT32_C(0);
+    }
+    for (;;) {
+        for (int32_t i = INT32_C(0); i < INT32_C(64); ++i) {
+            samples[i] = kotl_board_read_adc();
+        }
+        kotl_board_write_led(count_above(samples, INT32_C(64), INT32_C(2048)) >= INT32_C(4));
+    }
+}
+"""
+
     fun build(
         modules: List<ModuleUnit>,
         outputDir: Path,
@@ -109,23 +229,25 @@ void kotl_main(void) {
         clangFlagsOverride: List<String>? = null,
         sequenceLoweringMode: SequenceLoweringMode = SequenceLoweringMode.FUSED,
         maxFormattedStringBytes: Int = 256,
+        profile: BoardTargetDefinition = Rp2040BoardProfile.DEFINITION,
     ): PicoFirmwareBuildResult {
-        val effectiveClangFlags = clangFlagsOverride ?: Rp2040BoardProfile.clangThumbV6mFlags
+        val effectiveClangFlags = clangFlagsOverride ?: profile.clangFlags
         Files.createDirectories(outputDir)
 
         // 1. Export CheckedProgramGraphV1 via public KotlFrontendV1 API, lower, prune, verify, emit C11
-        val checkEnv = DifferentialTester.createCheckEnvironment(Rp2040BoardProfile.allowedIntrinsics)
+        val checkEnv = DifferentialTester.createCheckEnvironment(profile.allowedIntrinsics)
         val graph = KotlFrontendV1.exportModuleGraph(modules, checkEnv)
         val compiled = KotlCompilerPipeline.compile(
             graph = graph,
             config = LoweringConfig(
-                allowFloatingPoint = !Rp2040BoardProfile.NO_FLOAT,
-                intrinsics = Rp2040BoardProfile.allowedIntrinsics,
+                allowFloatingPoint = !profile.noFloat,
+                intrinsics = profile.allowedIntrinsics,
                 entryFunctionName = entryFunctionName,
                 pruneUnreachableBeforeLowering = true,
                 profile = LoweringProfile.PHASE7_IDIOMATIC,
                 sequenceLoweringMode = sequenceLoweringMode,
                 maxFormattedStringBytes = maxFormattedStringBytes,
+                maxStaticArrayLength = profile.maxStaticArrayLength,
             ),
         )
         val emitted = C11Emitter.emit(compiled, C11EmitOptions(unitName = "kotl_app"))
@@ -141,21 +263,21 @@ void kotl_main(void) {
         writeUtf8(symManifestPath, emitted.symbolManifestYaml)
 
         val runtimeCPath = outputDir.resolve("kotl_pico_runtime.c")
-        val linkerScriptPath = outputDir.resolve("rp2040_tier1.ld")
+        val linkerScriptPath = outputDir.resolve("${profile.boardId}_tier1.ld")
         val cmakeListsPath = outputDir.resolve("CMakeLists.txt")
         val picoImportPath = outputDir.resolve("pico_sdk_import.cmake")
 
         val flagsFp = StorageFingerprints.compilerFlagsFingerprint(effectiveClangFlags)
-        writeUtf8(runtimeCPath, generatePicoRuntimeC(emitted, flagsFp))
-        writeUtf8(linkerScriptPath, RP2040_TIER1_LINKER_SCRIPT)
+        writeUtf8(runtimeCPath, generatePicoRuntimeC(emitted, flagsFp, profile))
+        writeUtf8(linkerScriptPath, generateTier1LinkerScript(profile))
 
         val baselineCPath = baselineCSource?.let { src ->
             outputDir.resolve("baseline_blink.c").also { writeUtf8(it, src) }
         }
-        writeUtf8(cmakeListsPath, generateCMakeLists(includeBaseline = baselineCPath != null))
+        writeUtf8(cmakeListsPath, generateCMakeLists(includeBaseline = baselineCPath != null, profile = profile))
         writePicoSdkImport(picoImportPath, toolchains.picoSdkPath)
 
-        // 3. Tier 1: Real Cortex-M0+ Thumb-1 compilation (Clang) + freestanding RP2040 ELF link (ld.lld)
+        // 3. Tier 1: Real bare-metal compilation (Clang) + freestanding ELF link (ld.lld)
         val tier1 = if (toolchains.hasThumbV6mTier1) {
             runTier1ThumbV6mBuild(
                 outputDir = outputDir,
@@ -165,15 +287,16 @@ void kotl_main(void) {
                 linkerScriptPath = linkerScriptPath,
                 toolchains = toolchains,
                 clangFlags = effectiveClangFlags,
+                profile = profile,
             )
         } else null
 
-        // 4. Tier 2: Full Pico SDK 1.5.0 CMake + arm-none-eabi-gcc check (and optional execution)
+        // 4. Tier 2: Full Pico SDK CMake + arm-none-eabi-gcc check (and optional execution)
         val tier2 = evaluateOrRunTier2(outputDir, toolchains, executeTier2IfAvailable)
 
         // 5. Emit deterministic LF-only YAML status & comparison reports ending with `2e 2e 2e 0a`
-        val toolchainStatusYaml = buildToolchainStatusYaml(toolchains, tier1 != null, tier2)
-        val buildReportYaml = buildReportYaml(emitted, toolchains, tier1, tier2)
+        val toolchainStatusYaml = buildToolchainStatusYaml(toolchains, tier1 != null, tier2, profile)
+        val buildReportYaml = buildReportYaml(emitted, toolchains, tier1, tier2, profile)
         writeUtf8(outputDir.resolve("pico-toolchain-status.yaml"), toolchainStatusYaml)
         writeUtf8(outputDir.resolve("pico-build-report.yaml"), buildReportYaml)
 
@@ -190,6 +313,7 @@ void kotl_main(void) {
             buildReportYaml = buildReportYaml,
             compiledIr = compiled,
             actualClangFlags = effectiveClangFlags,
+            profile = profile,
         )
     }
 
@@ -201,6 +325,7 @@ void kotl_main(void) {
         linkerScriptPath: Path,
         toolchains: DiscoveredToolchains,
         clangFlags: List<String>,
+        profile: BoardTargetDefinition,
     ): Tier1BuildEvidence {
         val clang = toolchains.clang!!
         val lld = toolchains.ldLld!!
@@ -211,7 +336,7 @@ void kotl_main(void) {
                 listOf("-I", outputDir.toString(), "-c", src.toString(), "-o", obj.toString())
             val res = ToolchainDiscovery.runProcess(cmd, workingDir = outputDir, prependPathDirs = clang.extraPathDirs)
             if (res.exitCode != 0) {
-                error("Tier 1 Cortex-M0+ Thumb-1 compile failed for ${src.fileName} (exit=${res.exitCode}):\n${res.stdout}\n${res.stderr}")
+                error("Tier 1 ${profile.cpu} compile failed for ${src.fileName} (exit=${res.exitCode}):\n${res.stdout}\n${res.stderr}")
             }
         }
 
@@ -219,13 +344,13 @@ void kotl_main(void) {
             val cmd = listOf(
                 lld.path.toString(),
                 "--gc-sections",
-                "--entry=_start",
+                "--entry=${profile.resetEntry}",
                 "-T", linkerScriptPath.toString(),
                 "--Map=${map}",
             ) + objs.map { it.toString() } + listOf("-o", elf.toString())
             val res = ToolchainDiscovery.runProcess(cmd, workingDir = outputDir, prependPathDirs = lld.extraPathDirs)
             if (res.exitCode != 0) {
-                error("Tier 1 ld.lld RP2040 link failed for ${elf.fileName} (exit=${res.exitCode}):\n${res.stdout}\n${res.stderr}")
+                error("Tier 1 ld.lld ${profile.boardId} link failed for ${elf.fileName} (exit=${res.exitCode}):\n${res.stdout}\n${res.stderr}")
             }
         }
 
@@ -238,9 +363,13 @@ void kotl_main(void) {
         compileThumb(appCPath, kotlObj)
         linkThumb(listOf(runtimeObj, kotlObj), kotlElf, kotlMap)
 
-        val kotlObjAnalysis = ThumbV6mElfAnalyzer.analyze(kotlObj)
-        val kotlElfAnalysis = ThumbV6mElfAnalyzer.analyze(kotlElf)
-        val kotlForbidden = (kotlObjAnalysis.findForbiddenSymbols() + kotlElfAnalysis.findForbiddenSymbols()).distinct().sorted()
+        val kotlObjAnalysis = ThumbV6mElfAnalyzer.analyze(kotlObj, expectedMachine = profile.elfMachine)
+        val kotlElfAnalysis = ThumbV6mElfAnalyzer.analyze(kotlElf, expectedMachine = profile.elfMachine)
+        val forbiddenPrefixes = if (profile.noFloat) profile.forbiddenNoFloatPrefixes else emptyList()
+        val kotlForbidden = (
+            kotlObjAnalysis.findForbiddenSymbols(profile.forbiddenHeapSymbols, forbiddenPrefixes) +
+                kotlElfAnalysis.findForbiddenSymbols(profile.forbiddenHeapSymbols, forbiddenPrefixes)
+            ).distinct().sorted()
 
         var baseObjPath: Path? = null
         var baseElfPath: Path? = null
@@ -258,9 +387,12 @@ void kotl_main(void) {
             baseObjPath = bObj
             baseElfPath = bElf
             baseMapPath = bMap
-            baseObjAnalysis = ThumbV6mElfAnalyzer.analyze(bObj)
-            baseElfAnalysis = ThumbV6mElfAnalyzer.analyze(bElf)
-            baseForbidden = (baseObjAnalysis.findForbiddenSymbols() + baseElfAnalysis.findForbiddenSymbols()).distinct().sorted()
+            baseObjAnalysis = ThumbV6mElfAnalyzer.analyze(bObj, expectedMachine = profile.elfMachine)
+            baseElfAnalysis = ThumbV6mElfAnalyzer.analyze(bElf, expectedMachine = profile.elfMachine)
+            baseForbidden = (
+                baseObjAnalysis.findForbiddenSymbols(profile.forbiddenHeapSymbols, forbiddenPrefixes) +
+                    baseElfAnalysis.findForbiddenSymbols(profile.forbiddenHeapSymbols, forbiddenPrefixes)
+                ).distinct().sorted()
         }
 
         return Tier1BuildEvidence(
@@ -358,13 +490,17 @@ void kotl_main(void) {
         toolchains: DiscoveredToolchains,
         tier1Executed: Boolean,
         tier2: Tier2BuildStatus,
+        profile: BoardTargetDefinition,
     ): String {
         val root = YamlVal.Map.of(
             "format" to YamlVal.Num(1),
             "kind" to YamlVal.Str("kotl-pico-toolchain-status"),
-            "board_id" to YamlVal.Str(Rp2040BoardProfile.BOARD_ID),
-            "maturity" to YamlVal.Str(Rp2040BoardProfile.MATURITY),
-            "memory_safety_claim" to YamlVal.Str(Rp2040BoardProfile.MEMORY_SAFETY_CLAIM),
+            "board_id" to YamlVal.Str(profile.boardId),
+            "chip" to YamlVal.Str(profile.chip),
+            "supported_core" to YamlVal.Str(profile.supportedCore),
+            "profile_sha256" to YamlVal.Str(profile.profileSha256),
+            "maturity" to YamlVal.Str(profile.maturity),
+            "memory_safety_claim" to YamlVal.Str(profile.memorySafetyClaim),
             "host_os" to YamlVal.Str(toolchains.hostOs),
             "tools" to YamlVal.Map.of(
                 "gcc" to YamlVal.Str(toolchains.gcc?.versionLine ?: "unavailable"),
@@ -388,6 +524,7 @@ void kotl_main(void) {
         toolchains: DiscoveredToolchains,
         tier1: Tier1BuildEvidence?,
         tier2: Tier2BuildStatus,
+        profile: BoardTargetDefinition,
     ): String {
         fun elfMap(a: ThumbV6mElfAnalysis): YamlVal.Map = YamlVal.Map.of(
             "text_bytes" to YamlVal.Num(a.textBytes),
@@ -412,8 +549,8 @@ void kotl_main(void) {
         val tier1Node: YamlVal = if (tier1 != null) {
             val m = LinkedHashMap<String, YamlVal>()
             m["status"] = YamlVal.Str("verified")
-            m["target_triple"] = YamlVal.Str(Rp2040BoardProfile.TARGET_TRIPLE)
-            m["cpu"] = YamlVal.Str(Rp2040BoardProfile.CPU)
+            m["target_triple"] = YamlVal.Str(profile.targetTriple)
+            m["cpu"] = YamlVal.Str(profile.cpu)
             m["clang_version"] = YamlVal.Str(toolchains.clang?.versionLine ?: "unknown")
             m["lld_version"] = YamlVal.Str(toolchains.ldLld?.versionLine ?: "unknown")
             m["kotl_object"] = elfMap(tier1.kotlObjectAnalysis)
@@ -433,10 +570,13 @@ void kotl_main(void) {
         val root = YamlVal.Map.of(
             "format" to YamlVal.Num(1),
             "kind" to YamlVal.Str("kotl-pico-firmware-report"),
-            "board_id" to YamlVal.Str(Rp2040BoardProfile.BOARD_ID),
-            "maturity" to YamlVal.Str(Rp2040BoardProfile.MATURITY),
-            "memory_safety_claim" to YamlVal.Str(Rp2040BoardProfile.MEMORY_SAFETY_CLAIM),
-            "no_float" to YamlVal.Bool(Rp2040BoardProfile.NO_FLOAT),
+            "board_id" to YamlVal.Str(profile.boardId),
+            "chip" to YamlVal.Str(profile.chip),
+            "supported_core" to YamlVal.Str(profile.supportedCore),
+            "profile_sha256" to YamlVal.Str(profile.profileSha256),
+            "maturity" to YamlVal.Str(profile.maturity),
+            "memory_safety_claim" to YamlVal.Str(profile.memorySafetyClaim),
+            "no_float" to YamlVal.Bool(profile.noFloat),
             "entry_c_symbol" to YamlVal.Str(emitted.entryCSymbol),
             "tier1_thumbv6m_elf" to tier1Node,
             "tier2_pico_sdk_link" to YamlVal.Map.of(
@@ -448,14 +588,18 @@ void kotl_main(void) {
         return Yaml12Writer.emit(root)
     }
 
-    private fun generatePicoRuntimeC(emitted: EmittedC11Unit, compilerFlagsFingerprint: String): String {
+    private fun generatePicoRuntimeC(
+        emitted: EmittedC11Unit,
+        compilerFlagsFingerprint: String,
+        profile: BoardTargetDefinition,
+    ): String {
         val callMain = when (emitted.entryReturnType) {
             com.sunnychung.lib.multiplatform.kotlite.compiler.IrType.UNIT,
             com.sunnychung.lib.multiplatform.kotlite.compiler.IrType.VOID,
             -> "    ${emitted.entryCSymbol}();\n"
             else -> "    (void)${emitted.entryCSymbol}();\n"
         }
-        return """/* RP2040 board runtime bridge for Kotl Phase 5 prototype (Pico SDK & Tier 1 freestanding). */
+        return """/* ${profile.chip} (${profile.boardName}) board runtime bridge for Kotl (Pico SDK & Tier 1 freestanding). */
 #include <stdint.h>
 #include <stdbool.h>
 #include "${emitted.headerFileName}"
@@ -465,6 +609,7 @@ void kotl_main(void) {
 #include "pico/stdlib.h"
 #include "hardware/gpio.h"
 #include "hardware/adc.h"
+#include "hardware/watchdog.h"
 
 static bool g_adc_initialized = false;
 
@@ -539,6 +684,15 @@ int32_t kotl_board_ticks_ms(void) {
     return (int32_t)to_ms_since_boot(get_absolute_time());
 }
 
+void kotl_board_watchdog_enable(int32_t timeout_ms) {
+    if (timeout_ms <= 0 || timeout_ms > 8388) { kotl_fault(0u, 0u, 5u); }
+    watchdog_enable((uint32_t)timeout_ms, true);
+}
+
+void kotl_board_watchdog_feed(void) {
+    watchdog_update();
+}
+
 int main(void) {
     kotl_init_globals();
 $callMain    return 0;
@@ -559,6 +713,8 @@ $callMain    return 0;
 #define RP2040_TIMER_TIMERAWL    (*(volatile uint32_t *)0x40054028u)
 #define RP2040_ADC_CS            (*(volatile uint32_t *)0x4004C000u)
 #define RP2040_ADC_RESULT        (*(volatile uint32_t *)0x4004C004u)
+#define RP2040_WATCHDOG_CTRL     (*(volatile uint32_t *)0x40058000u)
+#define RP2040_WATCHDOG_LOAD     (*(volatile uint32_t *)0x40058004u)
 
 extern uint32_t __stack_top;
 extern uint32_t __data_load_start;
@@ -579,6 +735,8 @@ void kotl_board_write_log(kotl_str_view_t msg);
 #endif
 void kotl_board_sleep_ms(int32_t ms);
 int32_t kotl_board_ticks_ms(void);
+void kotl_board_watchdog_enable(int32_t timeout_ms);
+void kotl_board_watchdog_feed(void);
 
 __attribute__((section(".isr_vector"), used))
 const uint32_t kotl_rp2040_vectors[2] = {
@@ -659,15 +817,35 @@ void kotl_board_write_log(kotl_str_view_t msg) {
 
 void kotl_board_sleep_ms(int32_t ms) {
     if (ms <= 0) { return; }
-    uint32_t start = RP2040_TIMER_TIMERAWL;
-    uint32_t wait_us = (uint32_t)ms * 1000u;
-    while ((uint32_t)(RP2040_TIMER_TIMERAWL - start) < wait_us) {
+    int32_t rem = ms;
+    while (rem > 0) {
+        int32_t chunk = rem > 1000 ? 1000 : rem;
+        uint32_t start = RP2040_TIMER_TIMERAWL;
+        uint32_t wait_us = (uint32_t)chunk * 1000u;
+        while ((uint32_t)(RP2040_TIMER_TIMERAWL - start) < wait_us) {
+        }
+        rem -= chunk;
     }
 }
 
 /* Tier 1 codegen stub: approximate ms counter (Tier 2 uses exact `to_ms_since_boot`). */
 int32_t kotl_board_ticks_ms(void) {
     return (int32_t)(RP2040_TIMER_TIMERAWL >> 10u);
+}
+
+static uint32_t g_wdt_reload_ticks = 0u;
+
+void kotl_board_watchdog_enable(int32_t timeout_ms) {
+    if (timeout_ms <= 0 || timeout_ms > 8388) { kotl_fault(0u, 0u, 5u); }
+    g_wdt_reload_ticks = (uint32_t)timeout_ms * 2000u;
+    RP2040_WATCHDOG_LOAD = g_wdt_reload_ticks;
+    RP2040_WATCHDOG_CTRL |= (1u << 30u);
+}
+
+void kotl_board_watchdog_feed(void) {
+    if (g_wdt_reload_ticks != 0u) {
+        RP2040_WATCHDOG_LOAD = g_wdt_reload_ticks;
+    }
 }
 
 void _start(void) {
@@ -689,7 +867,7 @@ $callMain    for (;;) {
 #if defined(__ELF__)
 __asm__(
     ".pushsection .note.kotl.build,\"\",%progbits\n"
-    ".ascii \"ir=${emitted.irFingerprintSha256};flags=${compilerFlagsFingerprint};c=${emitted.cSourceSha256}\\0\"\n"
+    ".ascii \"ir=${emitted.irFingerprintSha256};flags=${compilerFlagsFingerprint};c=${emitted.cSourceSha256};profile=${profile.profileSha256};contracts=${StorageFingerprints.contractsFingerprint(profile.storageContracts)}\\0\"\n"
     ".popsection\n"
 );
 #endif
@@ -697,7 +875,7 @@ __asm__(
 """
     }
 
-    private fun generateCMakeLists(includeBaseline: Boolean): String {
+    private fun generateCMakeLists(includeBaseline: Boolean, profile: BoardTargetDefinition): String {
         val baselineBlock = if (includeBaseline) {
             """
 add_executable(baseline_c_blink
@@ -707,7 +885,7 @@ add_executable(baseline_c_blink
 target_compile_definitions(baseline_c_blink PRIVATE KOTL_PICO_SDK=1)
 target_compile_options(baseline_c_blink PRIVATE -Os -ffunction-sections -fdata-sections -Wall -Wextra -Werror)
 target_link_options(baseline_c_blink PRIVATE -Wl,--gc-sections -Wl,-Map=baseline_c_blink.map)
-target_link_libraries(baseline_c_blink pico_stdlib hardware_adc)
+target_link_libraries(baseline_c_blink pico_stdlib hardware_adc hardware_watchdog)
 pico_add_extra_outputs(baseline_c_blink)
 """
         } else ""
@@ -716,7 +894,7 @@ pico_add_extra_outputs(baseline_c_blink)
 
 include(pico_sdk_import.cmake)
 
-project(kotl_rp2040_phase5_prototype C CXX ASM)
+project(kotl_${profile.boardId.replace('-', '_')}_firmware C CXX ASM)
 set(CMAKE_C_STANDARD 11)
 
 pico_sdk_init()
@@ -728,7 +906,7 @@ add_executable(kotl_app
 target_compile_definitions(kotl_app PRIVATE KOTL_PICO_SDK=1)
 target_compile_options(kotl_app PRIVATE -Os -ffunction-sections -fdata-sections -Wall -Wextra -Werror)
 target_link_options(kotl_app PRIVATE -Wl,--gc-sections -Wl,-Map=kotl_app.map)
-target_link_libraries(kotl_app pico_stdlib hardware_adc)
+target_link_libraries(kotl_app pico_stdlib hardware_adc hardware_watchdog)
 pico_add_extra_outputs(kotl_app)
 $baselineBlock"""
     }
@@ -756,14 +934,17 @@ include(${'$'}{PICO_SDK_PATH}/pico_sdk_init.cmake)
         Files.write(path, text.toByteArray(StandardCharsets.UTF_8))
     }
 
-    private const val RP2040_TIER1_LINKER_SCRIPT: String = """/* Minimal RP2040 FLASH/SRAM linker script for Tier 1 Cortex-M0+ Thumb-1 ELF32 verification. */
+    private fun generateTier1LinkerScript(profile: BoardTargetDefinition): String {
+        val flashOriginHex = "0x" + profile.flashOrigin.toString(16)
+        val sramOriginHex = "0x" + profile.sramOrigin.toString(16)
+        return """/* Minimal ${profile.chip} (${profile.boardName}) FLASH/SRAM linker script for Tier 1 ELF32 verification. */
 MEMORY
 {
-    FLASH (rx)  : ORIGIN = 0x10000000, LENGTH = 2048K
-    RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 264K
+    FLASH (rx)  : ORIGIN = $flashOriginHex, LENGTH = ${profile.flashSizeBytes}
+    RAM   (rwx) : ORIGIN = $sramOriginHex, LENGTH = ${profile.sramSizeBytes}
 }
 
-ENTRY(_start)
+ENTRY(${profile.resetEntry})
 
 SECTIONS
 {
@@ -812,4 +993,5 @@ SECTIONS
     }
 }
 """
+    }
 }

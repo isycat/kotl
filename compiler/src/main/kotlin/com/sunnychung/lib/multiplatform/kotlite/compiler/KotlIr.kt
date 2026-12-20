@@ -746,6 +746,27 @@ object StandardBoardIntrinsics {
         returnType = IrType.I32,
         description = "Read monotonic millisecond counter",
     )
+    /** RP2040 hardware watchdog maximum timeout in milliseconds (24-bit WATCHDOG_LOAD / 2 ticks per us, errata RP2040-E1). */
+    const val WATCHDOG_MAX_TIMEOUT_MS: Int = 8388
+
+    val WATCHDOG_ENABLE = IntrinsicContract(
+        id = "board.watchdogEnable",
+        kotlinName = "watchdogEnable",
+        cSymbol = "kotl_board_watchdog_enable",
+        paramTypes = listOf(IrType.I32),
+        paramNames = listOf("timeoutMs"),
+        returnType = IrType.UNIT,
+        description = "Arm the hardware watchdog timer with a millisecond timeout in 1..8388",
+    )
+    val WATCHDOG_FEED = IntrinsicContract(
+        id = "board.watchdogFeed",
+        kotlinName = "watchdogFeed",
+        cSymbol = "kotl_board_watchdog_feed",
+        paramTypes = emptyList(),
+        paramNames = emptyList(),
+        returnType = IrType.UNIT,
+        description = "Reset/feed the hardware watchdog timer to prevent timeout reset",
+    )
     val TRACE_EVENT = IntrinsicContract(
         id = "host.traceEvent",
         kotlinName = "traceEvent",
@@ -766,6 +787,8 @@ object StandardBoardIntrinsics {
         WRITE_LOG,
         SLEEP_MS,
         TICKS_MS,
+        WATCHDOG_ENABLE,
+        WATCHDOG_FEED,
     )
 
     val ALL: List<IntrinsicContract> = RP2040_CORE + listOf(TRACE_EVENT, DMA_SEND_STRING)

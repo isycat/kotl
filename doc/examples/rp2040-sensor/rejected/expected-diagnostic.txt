@@ -1,0 +1,22 @@
+=== Kotl RP2040 Rejected Example (EscapingFrame.kt) ===
+Status: REJECTED
+Per-Site Storage Reports (2):
+  - structalloc:app#app.main():slot_0 @ rejected/EscapingFrame.kt:12 scope=LOCAL_FRAME bytes=8 align=4 region=frame:app#app.main() offset=8 live=[0..11]
+      safe_access: PASS (All reads/writes/borrows strictly within LOCAL_FRAME live interval)
+      reclamation: PASS (Proven reclaimed via function frame scope exit)
+      capacity:    PASS (8 / 8192 bytes (1 x 8B, align=4B))
+  - sbuf:app#app.recordReading(app.FrameHolder,Int):slot_0 @ rejected/EscapingFrame.kt:8 scope=LOCAL_FRAME bytes=15 align=1 region=frame:app#app.recordReading(app.FrameHolder,Int) offset=0 live=[0..1]
+      safe_access: FAIL (Loop-allocated formatted string buffer slot_0 is still aliased by 'p:0' across loop back-edge)
+      reclamation: FAIL (Loop-allocated formatted string buffer slot_0 is still aliased by 'p:0' across loop back-edge)
+      capacity:    PASS (15 / 8192 bytes (15 x 1B, align=1B))
+Diagnostics (2):
+KOTL-XMM-004  rejected/EscapingFrame.kt:8  Loop-allocated formatted string buffer slot_0 is still aliased by 'p:0' across loop back-edge
+  sbuf:app#app.recordReading(app.FrameHolder,Int):slot_0 (15B) at rejected/EscapingFrame.kt:8
+  reference 'p:0' survives into the next iteration before string buffer reuse
+  call path: main -> recordReading
+  Consume the formatted string before the loop back-edge.
+KOTL-XMM-004  rejected/EscapingFrame.kt:8  Field write stores shorter-lived StringBuffer(15B) (LOCAL_FRAME) into longer-lived param:0 (CALLER_SLOT)
+  value comes from StringBuffer(15B) at rejected/EscapingFrame.kt:8
+  target param:0 outlives LOCAL_FRAME storage
+  call path: main -> recordReading
+  Do not store a shorter-lived frame/loop reference into a longer-lived object field.

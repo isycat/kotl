@@ -22,6 +22,7 @@ dependencies {
     implementation(project(":source-index"))
     implementation(project(":interpreter"))
     implementation(project(":stdlib"))
+    implementation(project(":board-pico"))
 
     testImplementation(gradleTestKit())
     testImplementation(kotlin("test-junit5"))

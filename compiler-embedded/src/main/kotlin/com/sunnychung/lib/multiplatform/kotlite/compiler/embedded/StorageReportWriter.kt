@@ -53,6 +53,7 @@ data class BoardAccountingLedger(
     val verifiedKotlStorage: List<String>,
     val trustedIntegrationAssumptions: List<String>,
     val unverifiedExternalBehavior: List<String>,
+    val evidenceScope: String = "whole-image-strict",
 )
 
 /**
@@ -136,7 +137,7 @@ object StorageReportWriter {
         }
 
         if (ledger != null) {
-            sb.append("Board Accounting Ledger (").append(ledger.boardId).append(", ").append(ledger.targetTriple).append("):\n")
+            sb.append("Board Accounting Ledger (").append(ledger.boardId).append(", ").append(ledger.targetTriple).append(", scope=").append(ledger.evidenceScope).append("):\n")
             sb.append("  Flash:\n")
             sb.append("    text_bytes:            ").append(ledger.textBytes).append('\n')
             sb.append("    rodata_bytes:          ").append(ledger.rodataBytes).append('\n')
@@ -305,6 +306,7 @@ object StorageReportWriter {
             root["board_accounting_ledger"] = YamlVal.Map.of(
                 "board_id" to YamlVal.Str(ledger.boardId),
                 "target_triple" to YamlVal.Str(ledger.targetTriple),
+                "evidence_scope" to YamlVal.Str(ledger.evidenceScope),
                 "flash" to YamlVal.Map.of(
                     "text_bytes" to YamlVal.Num(ledger.textBytes),
                     "rodata_bytes" to YamlVal.Num(ledger.rodataBytes),

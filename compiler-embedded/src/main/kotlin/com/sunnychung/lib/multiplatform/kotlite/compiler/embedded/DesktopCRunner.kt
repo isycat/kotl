@@ -1,6 +1,7 @@
 package com.sunnychung.lib.multiplatform.kotlite.compiler.embedded
 
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrType
+import com.sunnychung.lib.multiplatform.kotlite.compiler.StandardBoardIntrinsics
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -17,6 +18,8 @@ sealed interface BoardEvent {
     data class SleepMs(val ms: Int, val ticksMs: Int) : BoardEvent
     data class Trace(val tag: Int, val value: Int) : BoardEvent
     data class LogOutput(val message: String) : BoardEvent
+    data class WatchdogEnable(val timeoutMs: Int) : BoardEvent
+    data class WatchdogFeed(val ticksMs: Int) : BoardEvent
 }
 
 data class BoardInputScript(
@@ -24,7 +27,14 @@ data class BoardInputScript(
     val adcSamplesByChannel: Map<Int, List<Int>> = emptyMap(),
     val maxSleeps: Int = 0, // 0 = unlimited
     val maxLedWrites: Int = 0, // 0 = unlimited
-)
+    val watchdogInitialTimeoutMs: Int = 0, // >0 arms watchdog from reset (max 8388 ms on RP2040)
+) {
+    init {
+        require(watchdogInitialTimeoutMs in 0..StandardBoardIntrinsics.WATCHDOG_MAX_TIMEOUT_MS) {
+            "watchdogInitialTimeoutMs must be in 0..${StandardBoardIntrinsics.WATCHDOG_MAX_TIMEOUT_MS}, got $watchdogInitialTimeoutMs"
+        }
+    }
+}
 
 enum class FaultCategory {
     DIV_BY_ZERO,
@@ -33,6 +43,7 @@ enum class FaultCategory {
     NULL_POINTER,
     ILLEGAL_ARGUMENT,
     NO_SUCH_ELEMENT,
+    WATCHDOG_TIMEOUT,
 }
 
 sealed interface ExecutionOutcome {
@@ -216,7 +227,10 @@ object DesktopCRunner {
         sb.append("static int32_t g_sleep_count = INT32_C(0);\n")
         sb.append("static const int32_t g_max_sleeps = ${formatCInt32(inputs.maxSleeps)};\n")
         sb.append("static int32_t g_led_writes = INT32_C(0);\n")
-        sb.append("static const int32_t g_max_led_writes = ${formatCInt32(inputs.maxLedWrites)};\n\n")
+        sb.append("static const int32_t g_max_led_writes = ${formatCInt32(inputs.maxLedWrites)};\n")
+        sb.append("static bool g_wdt_enabled = ${if (inputs.watchdogInitialTimeoutMs > 0) "true" else "false"};\n")
+        sb.append("static int32_t g_wdt_timeout_ms = ${formatCInt32(inputs.watchdogInitialTimeoutMs.coerceAtLeast(0))};\n")
+        sb.append("static int32_t g_wdt_last_feed_ms = INT32_C(0);\n\n")
 
         // Scripted ADC channels (RP2040: 5 channels 0..4)
         val hasAdcSamples = (0 until 5).any { inputs.adcSamplesByChannel[it]?.isNotEmpty() == true }
@@ -280,6 +294,9 @@ object DesktopCRunner {
         sb.append("void kotl_board_sleep_ms(int32_t ms) {\n")
         sb.append("    if (ms > 0) { g_ticks_ms = (int32_t)((uint32_t)g_ticks_ms + (uint32_t)ms); }\n")
         sb.append("    printf(\"EVENT SLEEP_MS %\" PRId32 \" %\" PRId32 \"\\n\", ms, g_ticks_ms);\n")
+        sb.append("    if (g_wdt_enabled && ((uint32_t)g_ticks_ms - (uint32_t)g_wdt_last_feed_ms) >= (uint32_t)g_wdt_timeout_ms) {\n")
+        sb.append("        kotl_fault(UINT32_C(0), UINT32_C(0), UINT32_C(7));\n")
+        sb.append("    }\n")
         sb.append("    g_sleep_count++;\n")
         sb.append("    if (g_max_sleeps > 0 && g_sleep_count >= g_max_sleeps) {\n")
         sb.append("        printf(\"STOP\\n\");\n")
@@ -290,6 +307,19 @@ object DesktopCRunner {
 
         sb.append("int32_t kotl_board_ticks_ms(void) {\n")
         sb.append("    return g_ticks_ms;\n")
+        sb.append("}\n\n")
+
+        sb.append("void kotl_board_watchdog_enable(int32_t timeout_ms) {\n")
+        sb.append("    if (timeout_ms <= 0 || timeout_ms > INT32_C(${StandardBoardIntrinsics.WATCHDOG_MAX_TIMEOUT_MS})) { kotl_fault(UINT32_C(0), UINT32_C(0), UINT32_C(5)); }\n")
+        sb.append("    g_wdt_enabled = true;\n")
+        sb.append("    g_wdt_timeout_ms = timeout_ms;\n")
+        sb.append("    g_wdt_last_feed_ms = g_ticks_ms;\n")
+        sb.append("    printf(\"EVENT WDT_ENABLE %\" PRId32 \"\\n\", timeout_ms);\n")
+        sb.append("}\n\n")
+
+        sb.append("void kotl_board_watchdog_feed(void) {\n")
+        sb.append("    g_wdt_last_feed_ms = g_ticks_ms;\n")
+        sb.append("    printf(\"EVENT WDT_FEED %\" PRId32 \"\\n\", g_ticks_ms);\n")
         sb.append("}\n\n")
 
         sb.append("void kotl_board_trace_event(int32_t tag, int32_t value) {\n")
@@ -428,6 +458,8 @@ object DesktopCRunner {
                     "SLEEP_MS" -> events += BoardEvent.SleepMs(parts[2].toInt(), parts[3].toInt())
                     "TRACE" -> events += BoardEvent.Trace(parts[2].toInt(), parts[3].toInt())
                     "LOG" -> events += BoardEvent.LogOutput(decodeHexUtf8(parts.getOrElse(2) { "-" }))
+                    "WDT_ENABLE" -> events += BoardEvent.WatchdogEnable(parts[2].toInt())
+                    "WDT_FEED" -> events += BoardEvent.WatchdogFeed(parts[2].toInt())
                 }
                 "STOP" -> stopped = true
                 "FAULT" -> {
@@ -441,6 +473,7 @@ object DesktopCRunner {
                         4 -> FaultCategory.NULL_POINTER
                         5 -> FaultCategory.ILLEGAL_ARGUMENT
                         6 -> FaultCategory.NO_SUCH_ELEMENT
+                        7 -> FaultCategory.WATCHDOG_TIMEOUT
                         else -> FaultCategory.UNREACHABLE
                     }
                     faultCode = code

@@ -14,6 +14,7 @@ import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.ModuleUnit
 
 data class PicoSimulationResult(
     val boardId: String,
+    val profileSha256: String,
     val outcome: ExecutionOutcome,
     val events: List<BoardEvent>,
     val finalTicksMs: Int,
@@ -21,13 +22,15 @@ data class PicoSimulationResult(
 )
 
 /**
- * Deterministic RP2040 Pico simulator executing checked Kotl programs via
- * `KotlFrontendV1.createModuleInterpreter` with fake GPIO pins, scripted ADC channels,
- * monotonic fake clock, and a bounded stop condition.
+ * Deterministic RP2040 / RP2350 Pico simulator driven by the SAME [BoardTargetDefinition] used
+ * by [PicoFirmwareBuilder] and [PostLinkEvidenceVerifier].
  *
- * Host interpreter memory usage never certifies RP2040 RAM, timing, or interrupt safety;
- * this simulator verifies functional board-contract behavior and produces replayable traces
- * for desktop C and future physical RP2040 hardware comparison.
+ * Executes checked Kotl programs via `KotlFrontendV1.createModuleInterpreter` with fake GPIO pins,
+ * scripted ADC channels, monotonic fake clock, hardware watchdog timer, and clean reset isolation.
+ *
+ * Host interpreter memory usage never certifies physical target RAM, timing, or interrupt safety;
+ * this simulator verifies functional board-contract behavior and produces replayable traces for
+ * desktop C and hardware comparison.
  */
 object PicoSimulator {
 
@@ -38,19 +41,21 @@ object PicoSimulator {
         entryCallExpr: String = "$entryFunctionName()",
         verifyCompilerSlice: Boolean = true,
         sequenceLoweringMode: SequenceLoweringMode = SequenceLoweringMode.FUSED,
+        profile: BoardTargetDefinition = Rp2040BoardProfile.DEFINITION,
     ): PicoSimulationResult {
         val compiledIr = if (verifyCompilerSlice) {
-            val checkEnv = DifferentialTester.createCheckEnvironment(Rp2040BoardProfile.allowedIntrinsics)
+            val checkEnv = DifferentialTester.createCheckEnvironment(profile.allowedIntrinsics)
             val graph = KotlFrontendV1.exportModuleGraph(modules, checkEnv)
             KotlCompilerPipeline.compile(
                 graph = graph,
                 config = LoweringConfig(
-                    allowFloatingPoint = !Rp2040BoardProfile.NO_FLOAT,
-                    intrinsics = Rp2040BoardProfile.allowedIntrinsics,
+                    allowFloatingPoint = !profile.noFloat,
+                    intrinsics = profile.allowedIntrinsics,
                     entryFunctionName = entryFunctionName,
                     pruneUnreachableBeforeLowering = true,
                     profile = LoweringProfile.PHASE7_IDIOMATIC,
                     sequenceLoweringMode = sequenceLoweringMode,
+                    maxStaticArrayLength = profile.maxStaticArrayLength,
                 ),
             )
         } else null
@@ -59,7 +64,7 @@ object PicoSimulator {
             modules = modules,
             entryCallExpr = entryCallExpr,
             inputs = inputs,
-            intrinsics = Rp2040BoardProfile.allowedIntrinsics,
+            intrinsics = profile.allowedIntrinsics,
         )
         val events = when (outcome) {
             is ExecutionOutcome.Returned -> outcome.events
@@ -68,11 +73,33 @@ object PicoSimulator {
         }
         val finalTicks = events.filterIsInstance<BoardEvent.SleepMs>().lastOrNull()?.ticksMs ?: 0
         return PicoSimulationResult(
-            boardId = Rp2040BoardProfile.BOARD_ID,
+            boardId = profile.boardId,
+            profileSha256 = profile.profileSha256,
             outcome = outcome,
             events = events,
             finalTicksMs = finalTicks,
             compiledIr = compiledIr,
+        )
+    }
+
+    /**
+     * Simulates multiple cold-boot / watchdog-reset cycles on completely fresh board state
+     * (re-initializing globals, timers, GPIO, ADC, watchdog, and callback slots on each reset).
+     */
+    fun simulateResetSequence(
+        modules: List<ModuleUnit>,
+        resetRuns: List<BoardInputScript>,
+        entryFunctionName: String = "main",
+        entryCallExpr: String = "$entryFunctionName()",
+        profile: BoardTargetDefinition = Rp2040BoardProfile.DEFINITION,
+    ): List<PicoSimulationResult> = resetRuns.mapIndexed { idx, script ->
+        simulate(
+            modules = modules,
+            inputs = script,
+            entryFunctionName = entryFunctionName,
+            entryCallExpr = entryCallExpr,
+            verifyCompilerSlice = idx == 0,
+            profile = profile,
         )
     }
 }

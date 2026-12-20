@@ -433,6 +433,26 @@ object StandardStorageContracts {
         outputMaxBytes = 4L,
         description = "Synchronous monotonic timer read; returns scalar Int.",
     )
+    val WATCHDOG_ENABLE = StorageBindingContract(
+        bindingId = StandardBoardIntrinsics.WATCHDOG_ENABLE.id,
+        contractVersion = 1,
+        cSymbol = StandardBoardIntrinsics.WATCHDOG_ENABLE.cSymbol,
+        paramModes = listOf(ParamAccessMode.READ),
+        stackBytes = 16L,
+        reentrant = false,
+        mayFault = true,
+        description = "Arm hardware watchdog timer; no retained references or heap allocation.",
+    )
+    val WATCHDOG_FEED = StorageBindingContract(
+        bindingId = StandardBoardIntrinsics.WATCHDOG_FEED.id,
+        contractVersion = 1,
+        cSymbol = StandardBoardIntrinsics.WATCHDOG_FEED.cSymbol,
+        paramModes = emptyList(),
+        stackBytes = 16L,
+        reentrant = false,
+        mayFault = false,
+        description = "Feed/reset hardware watchdog timer; no retained references or heap allocation.",
+    )
     val TRACE_EVENT = StorageBindingContract(
         bindingId = StandardBoardIntrinsics.TRACE_EVENT.id,
         contractVersion = 1,
@@ -455,6 +475,8 @@ object StandardStorageContracts {
         DMA_SEND_STRING.bindingId to DMA_SEND_STRING,
         SLEEP_MS.bindingId to SLEEP_MS,
         TICKS_MS.bindingId to TICKS_MS,
+        WATCHDOG_ENABLE.bindingId to WATCHDOG_ENABLE,
+        WATCHDOG_FEED.bindingId to WATCHDOG_FEED,
         TRACE_EVENT.bindingId to TRACE_EVENT,
     )
 
@@ -468,6 +490,8 @@ object StandardStorageContracts {
         WRITE_LOG.bindingId to WRITE_LOG,
         SLEEP_MS.bindingId to SLEEP_MS,
         TICKS_MS.bindingId to TICKS_MS,
+        WATCHDOG_ENABLE.bindingId to WATCHDOG_ENABLE,
+        WATCHDOG_FEED.bindingId to WATCHDOG_FEED,
     )
 }
 

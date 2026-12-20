@@ -35,6 +35,7 @@ data class DifferentialResult(
 )
 
 private class SimulationStopSignal : RuntimeException()
+private class WatchdogTimeoutSignal : RuntimeException()
 
 /**
  * Compiles and executes the EXACT SAME Kotl program across:
@@ -117,6 +118,8 @@ object DifferentialTester {
             ExecutionOutcome.Returned(unwrapValue(rv), events.toList())
         } catch (_: SimulationStopSignal) {
             ExecutionOutcome.StoppedByLimit(events.toList())
+        } catch (_: WatchdogTimeoutSignal) {
+            ExecutionOutcome.Faulted(FaultCategory.WATCHDOG_TIMEOUT, file = null, line = null, events = events.toList())
         } catch (t: Throwable) {
             val fault = classifyInterpreterFault(t)
                 ?: throw AssertionError("Unexpected interpreter exception: ${t::class.qualifiedName}: ${t.message}", t)
@@ -141,6 +144,9 @@ object DifferentialTester {
         var ticksMs = 0
         var sleepCount = 0
         var ledWriteCount = 0
+        var wdtEnabled = inputs.watchdogInitialTimeoutMs > 0
+        var wdtTimeoutMs = inputs.watchdogInitialTimeoutMs.coerceAtLeast(0)
+        var wdtLastFeedMs = 0
         var registeredHandler: LambdaValue? = null
         val allowedNames = intrinsics.map { it.kotlinName }.toSet()
 
@@ -382,6 +388,9 @@ object DifferentialTester {
                             val ms = (args[0] as IntValue).value
                             if (ms > 0) ticksMs += ms
                             eventsOut += BoardEvent.SleepMs(ms, ticksMs)
+                            if (wdtEnabled && (ticksMs.toUInt() - wdtLastFeedMs.toUInt()) >= wdtTimeoutMs.toUInt()) {
+                                throw WatchdogTimeoutSignal()
+                            }
                             sleepCount++
                             if (inputs.maxSleeps > 0 && sleepCount >= inputs.maxSleeps) {
                                 throw SimulationStopSignal()
@@ -401,6 +410,46 @@ object DifferentialTester {
                         parameterTypes = emptyList(),
                         executable = { interpreter, _, _, _ ->
                             IntValue(ticksMs, interpreter.symbolTable())
+                        },
+                    )
+                )
+            }
+            if ("watchdogEnable" in allowedNames) {
+                registerFunction(
+                    CustomFunctionDefinition(
+                        position = BIND_POS,
+                        receiverType = null,
+                        functionName = "watchdogEnable",
+                        returnType = "Unit",
+                        parameterTypes = listOf(CustomFunctionParameter("timeoutMs", "Int")),
+                        executable = { _, _, args, _ ->
+                            val timeoutMs = (args[0] as IntValue).value
+                            if (timeoutMs <= 0 || timeoutMs > StandardBoardIntrinsics.WATCHDOG_MAX_TIMEOUT_MS) {
+                                throw IllegalArgumentException(
+                                    "watchdog timeout must be in 1..${StandardBoardIntrinsics.WATCHDOG_MAX_TIMEOUT_MS} ms"
+                                )
+                            }
+                            wdtEnabled = true
+                            wdtTimeoutMs = timeoutMs
+                            wdtLastFeedMs = ticksMs
+                            eventsOut += BoardEvent.WatchdogEnable(timeoutMs)
+                            UnitValue
+                        },
+                    )
+                )
+            }
+            if ("watchdogFeed" in allowedNames) {
+                registerFunction(
+                    CustomFunctionDefinition(
+                        position = BIND_POS,
+                        receiverType = null,
+                        functionName = "watchdogFeed",
+                        returnType = "Unit",
+                        parameterTypes = emptyList(),
+                        executable = { _, _, _, _ ->
+                            wdtLastFeedMs = ticksMs
+                            eventsOut += BoardEvent.WatchdogFeed(ticksMs)
+                            UnitValue
                         },
                     )
                 )
@@ -460,7 +509,7 @@ object DifferentialTester {
             if ("is null" in msg || "null pointer" in msg || "nullpointer" in msg) {
                 return FaultCategory.NULL_POINTER
             }
-            if ("must be non-negative" in msg || "requested element count" in msg || "less than zero" in msg) {
+            if ("must be non-negative" in msg || "must be positive" in msg || "watchdog timeout must be in" in msg || "requested element count" in msg || "less than zero" in msg) {
                 return FaultCategory.ILLEGAL_ARGUMENT
             }
             if ("sequence is empty" in msg || "list is empty" in msg || "no element" in msg || "collection contains no element" in msg) {

@@ -41,6 +41,20 @@ data class DmaBankRange(
  * plus up to 4 bytes of `STKALIGN` alignment padding (36 bytes raw -> aligned up to 40 bytes on
  * an 8-byte AAPCS boundary per ISR nesting level).
  */
+/**
+ * Evidence scope for post-link verification:
+ * - [WHOLE_IMAGE_STRICT]: Every code/data symbol in the linked ELF must be accounted for in the
+ *   verified Kotl IR call graph with `.stack_sizes`, zero forbidden heap symbols, zero unknown
+ *   indirect targets, and zero excluded external components.
+ * - [APPLICATION_ONLY]: Verified Kotl application code is strictly audited for zero heap calls,
+ *   bounded storage, and `.stack_sizes`, while explicitly named external SDK/RTOS components are
+ *   accounted separately under `unverifiedExternalBehavior` (NEVER extrapolated to whole-image proof!).
+ */
+enum class EvidenceScope(val wireValue: String) {
+    WHOLE_IMAGE_STRICT("whole-image-strict"),
+    APPLICATION_ONLY("application-only"),
+}
+
 data class PostLinkPolicy(
     val boardId: String = Rp2040BoardProfile.BOARD_ID,
     val targetTriple: String = Rp2040BoardProfile.TARGET_TRIPLE,
@@ -48,6 +62,8 @@ data class PostLinkPolicy(
     val flashSizeBytes: Long = Rp2040BoardProfile.FLASH_SIZE_BYTES,
     val sramOrigin: Long = Rp2040BoardProfile.SRAM_ORIGIN,
     val sramSizeBytes: Long = Rp2040BoardProfile.SRAM_SIZE_BYTES,
+    val resetEntry: String = "_start",
+    val globalInitEntry: String = "kotl_init_globals",
     val mainStackReservationBytes: Long = 8192L,
     val isrStackReservationBytes: Long = 0L,
     val isrEntryOverheadBytes: Long = 36L, // 32B ARMv6-M 8-word exception frame + 4B STKALIGN padding -> 40B aligned
@@ -61,14 +77,23 @@ data class PostLinkPolicy(
     ),
     val dmaBufferSections: Set<String> = emptySet(),
     val noFloat: Boolean = Rp2040BoardProfile.NO_FLOAT,
+    val forbiddenHeapSymbols: Set<String> = Rp2040BoardProfile.forbiddenNoFloatHeapSymbols,
+    val forbiddenNoFloatPrefixes: List<String> = Rp2040BoardProfile.forbiddenNoFloatPrefixes,
     val excludedExternalComponents: List<String> = emptyList(),
+    val excludedExternalSymbolPrefixes: Set<String> = emptySet(),
     val buildModeLabel: String = "tier1-freestanding-thumbv6m-clang-lld",
     val requireLinkerMap: Boolean = true,
     val requireElfBuildMetadata: Boolean = true,
+    val evidenceScope: EvidenceScope = EvidenceScope.WHOLE_IMAGE_STRICT,
+    val expectedProfileSha256: String? = null,
+    val expectedElfMachine: Int = 40,
+    val unknownIndirectCallTargets: Set<String> = emptySet(),
 ) {
     init {
         require(flashSizeBytes >= 0L) { "flashSizeBytes must be >= 0" }
         require(sramSizeBytes >= 0L) { "sramSizeBytes must be >= 0" }
+        require(resetEntry.isNotBlank()) { "resetEntry must not be blank" }
+        require(globalInitEntry.isNotBlank()) { "globalInitEntry must not be blank" }
         require(mainStackReservationBytes >= 0L) { "mainStackReservationBytes must be >= 0" }
         require(isrStackReservationBytes >= 0L) { "isrStackReservationBytes must be >= 0" }
         require(isrEntryOverheadBytes >= 0L) { "isrEntryOverheadBytes must be >= 0" }
@@ -76,6 +101,27 @@ data class PostLinkPolicy(
         require(isrHandlerMaxStackBytes >= 0L) { "isrHandlerMaxStackBytes must be >= 0" }
         require(StorageMath.isPowerOfTwo(stackAlignmentBytes)) { "stackAlignmentBytes must be a power of two" }
         require(boardReservedRamBytes >= 0L) { "boardReservedRamBytes must be >= 0" }
+        require(excludedExternalComponents.all { it.isNotBlank() }) {
+            "excludedExternalComponents must not contain blank entries"
+        }
+        for (prefix in excludedExternalSymbolPrefixes) {
+            require(prefix.isNotBlank()) {
+                "excludedExternalSymbolPrefixes must not contain empty/blank wildcard prefixes"
+            }
+            require(
+                !"kotl_".startsWith(prefix) &&
+                    !prefix.startsWith("kotl_") &&
+                    !resetEntry.startsWith(prefix) &&
+                    !globalInitEntry.startsWith(prefix),
+            ) {
+                "excludedExternalSymbolPrefixes entry '$prefix' cannot overlap Kotl runtime/application symbols"
+            }
+            if (noFloat) {
+                require(forbiddenNoFloatPrefixes.none { fp -> fp.startsWith(prefix) || prefix.startsWith(fp) }) {
+                    "excludedExternalSymbolPrefixes entry '$prefix' cannot exempt soft-float symbols under noFloat=true"
+                }
+            }
+        }
     }
 }
 
@@ -131,8 +177,10 @@ object PostLinkEvidenceVerifier {
         policy: PostLinkPolicy = PostLinkPolicy(),
         siteReports: List<StorageSiteReport> = emptyList(),
         callerSlotFunctions: Set<String> = emptySet(),
+        kotlObjectAnalysis: ThumbV6mElfAnalysis? = null,
     ): PostLinkVerificationResult {
-        val elfAnalysis = ThumbV6mElfAnalyzer.analyze(elfPath)
+        // M1: Parse with expectedMachine=null so wrong e_machine emits structured KOTL-XMM-032 below instead of raw IAE.
+        val elfAnalysis = ThumbV6mElfAnalyzer.analyze(elfPath, expectedMachine = null)
         val mapText = if (mapPath != null && Files.isRegularFile(mapPath)) {
             String(Files.readAllBytes(mapPath), StandardCharsets.UTF_8)
         } else null
@@ -148,6 +196,7 @@ object PostLinkEvidenceVerifier {
             policy = policy,
             siteReports = siteReports,
             callerSlotFunctions = callerSlotFunctions,
+            kotlObjectAnalysis = kotlObjectAnalysis,
         )
     }
 
@@ -163,6 +212,7 @@ object PostLinkEvidenceVerifier {
         policy: PostLinkPolicy = PostLinkPolicy(),
         siteReports: List<StorageSiteReport> = emptyList(),
         callerSlotFunctions: Set<String> = emptySet(),
+        kotlObjectAnalysis: ThumbV6mElfAnalysis? = null,
     ): PostLinkVerificationResult {
         val diagnostics = mutableListOf<StorageDiagnostic>()
 
@@ -174,6 +224,34 @@ object PostLinkEvidenceVerifier {
                 span = null,
                 summary = "LTO flag(s) ${ltoFlags.joinToString(", ")} are rejected in strict post-link verification mode",
                 remediationHint = "Disable -flto (compile with -ffunction-sections -fdata-sections -fstack-size-section) so post-link .stack_sizes and call graph remain verifiable.",
+            )
+        }
+
+        // 0b. Enforce strict evidence-scope contract (WHOLE_IMAGE_STRICT vs APPLICATION_ONLY)
+        if (policy.evidenceScope == EvidenceScope.WHOLE_IMAGE_STRICT &&
+            (policy.excludedExternalComponents.isNotEmpty() || policy.excludedExternalSymbolPrefixes.isNotEmpty())
+        ) {
+            diagnostics += StorageDiagnostic(
+                code = StorageDiagnosticCodes.POST_LINK_ELF_OR_SYMBOL_VIOLATION,
+                span = null,
+                summary = "Cannot claim WHOLE_IMAGE_STRICT evidence scope while excluding external component(s): ${policy.excludedExternalComponents.ifEmpty { policy.excludedExternalSymbolPrefixes.sorted() }.joinToString(", ")}",
+                remediationHint = "Either switch to EvidenceScope.APPLICATION_ONLY (reporting excluded SDK/RTOS components separately) or verify all symbols in the whole image.",
+            )
+        }
+        if (policy.evidenceScope == EvidenceScope.APPLICATION_ONLY && policy.excludedExternalComponents.isEmpty()) {
+            diagnostics += StorageDiagnostic(
+                code = StorageDiagnosticCodes.POST_LINK_ELF_OR_SYMBOL_VIOLATION,
+                span = null,
+                summary = "EvidenceScope.APPLICATION_ONLY must explicitly name excludedExternalComponents rather than silently omitting external code",
+                remediationHint = "List every external SDK/RTOS component excluded from whole-image verification in policy.excludedExternalComponents.",
+            )
+        }
+        if (policy.unknownIndirectCallTargets.isNotEmpty()) {
+            diagnostics += StorageDiagnostic(
+                code = StorageDiagnosticCodes.POST_LINK_MISSING_STACK_EVIDENCE,
+                span = null,
+                summary = "Unresolved indirect call target(s) in scope block qualification: ${policy.unknownIndirectCallTargets.sorted().joinToString(", ")}",
+                remediationHint = "Replace open function pointers with bounded Kotl callback slots or statically resolved targets.",
             )
         }
 
@@ -257,6 +335,27 @@ object PostLinkEvidenceVerifier {
                         remediationHint = "Recompile the ELF from the freshly emitted C source.",
                     )
                 }
+                if (policy.expectedProfileSha256 != null &&
+                    meta.profileSha256 != policy.expectedProfileSha256
+                ) {
+                    diagnostics += StorageDiagnostic(
+                        code = StorageDiagnosticCodes.POST_LINK_STALE_PLAN,
+                        span = null,
+                        summary = "ELF '.note.kotl.build' target profile SHA-256 does not match active board target profile (stale or unprofiled ELF!)",
+                        originDetail = "elf.profile=${meta.profileSha256 ?: "<missing>"}, active.profile=${policy.expectedProfileSha256}",
+                        remediationHint = "Rebuild the ELF against the active BoardTargetDefinition profile.",
+                    )
+                }
+                val expectedContractsFp = StorageFingerprints.contractsFingerprint(contracts)
+                if (meta.contractsSha256 != null && meta.contractsSha256 != expectedContractsFp) {
+                    diagnostics += StorageDiagnostic(
+                        code = StorageDiagnosticCodes.POST_LINK_STALE_PLAN,
+                        span = null,
+                        summary = "ELF '.note.kotl.build' runtime contracts SHA-256 does not match active StorageBindingContracts (stale ELF!)",
+                        originDetail = "elf.contracts=${meta.contractsSha256}, active.contracts=$expectedContractsFp",
+                        remediationHint = "Rebuild the ELF against the updated runtime binding contracts.",
+                    )
+                }
             }
         }
 
@@ -305,11 +404,11 @@ object PostLinkEvidenceVerifier {
                 summary = "Expected linked ET_EXEC (2) ELF32 executable, got e_type=${elfAnalysis.elfType}",
             )
         }
-        if (elfAnalysis.machine != EM_ARM) {
+        if (elfAnalysis.machine != policy.expectedElfMachine) {
             diagnostics += StorageDiagnostic(
                 code = StorageDiagnosticCodes.POST_LINK_ELF_OR_SYMBOL_VIOLATION,
                 span = null,
-                summary = "Expected EM_ARM (40) Cortex-M0+ ELF32, got e_machine=${elfAnalysis.machine}",
+                summary = "Expected ELF machine ${policy.expectedElfMachine}, got e_machine=${elfAnalysis.machine}",
             )
         }
         if (elfAnalysis.entryAddress < policy.flashOrigin || elfAnalysis.entryAddress >= flashEnd) {
@@ -327,21 +426,8 @@ object PostLinkEvidenceVerifier {
                 remediationHint = "All firmware symbols must be resolved cleanly at link time.",
             )
         }
-        val forbidden = if (policy.noFloat) {
-            elfAnalysis.findForbiddenSymbols()
-        } else {
-            elfAnalysis.findForbiddenSymbols(prefixes = emptyList())
-        }
-        if (forbidden.isNotEmpty()) {
-            diagnostics += StorageDiagnostic(
-                code = StorageDiagnosticCodes.POST_LINK_ELF_OR_SYMBOL_VIOLATION,
-                span = null,
-                summary = "Linked ELF contains forbidden heap/allocator/float symbol(s): ${forbidden.joinToString(", ")}",
-                remediationHint = "Remove allocator, stdio, and software floating-point dependencies from the strict profile build.",
-            )
-        }
-
-        // 5. C1 + C3: Derive linked C call graph DIRECTLY from IrModule + emittedUnit (NEVER trust plan.callGraphEdges!)
+        // 5. C1 + C3: Derive linked C call graph DIRECTLY from IrModule + emittedUnit BEFORE symbol exclusion
+        // so NO Kotl-reachable symbol can EVER be exempted by APPLICATION_ONLY prefixes!
         val execSectionIndices = elfAnalysis.sections
             .filter { (it.flags and SHF_ALLOC) != 0L && (it.flags and SHF_EXECINSTR) != 0L }
             .map { it.index }
@@ -361,7 +447,8 @@ object PostLinkEvidenceVerifier {
                     !it.name.startsWith("$") &&
                     !it.name.startsWith("__") &&
                     !it.name.startsWith(".") &&
-                    it.name != "kotl_rp2040_vectors"
+                    it.name != "kotl_rp2040_vectors" &&
+                    !it.name.endsWith("_vectors")
             }
             .map { it.name }
             .toSet()
@@ -371,17 +458,62 @@ object PostLinkEvidenceVerifier {
             emittedUnit = emittedUnit,
             contracts = contracts,
             definedFuncNames = definedFuncNames,
+            resetEntry = policy.resetEntry,
+            globalInitEntry = policy.globalInitEntry,
         )
 
-        // Compute exact verified reachable C symbol set from `_start`
+        // Compute exact verified reachable C symbol set from resetEntry
         val verifiedReachableCSymbols = LinkedHashSet<String>()
         val cgBfs = ArrayDeque<String>()
-        verifiedReachableCSymbols += "_start"
-        cgBfs.addLast("_start")
+        verifiedReachableCSymbols += policy.resetEntry
+        cgBfs.addLast(policy.resetEntry)
         while (cgBfs.isNotEmpty()) {
             val u = cgBfs.removeFirst()
             for (v in cCallGraph[u].orEmpty()) {
                 if (verifiedReachableCSymbols.add(v)) cgBfs.addLast(v)
+            }
+        }
+
+        val kotlEmittedSymbols = emittedUnit.cSymbolByFunctionId.values.toSet() + policy.globalInitEntry
+        val protectedSymbols = verifiedReachableCSymbols +
+            kotlEmittedSymbols +
+            emittedUnit.emittedHelperSymbols +
+            setOf(policy.resetEntry, policy.globalInitEntry, emittedUnit.entryCSymbol)
+
+        fun isExcludedExternalSymbol(symName: String): Boolean =
+            policy.evidenceScope == EvidenceScope.APPLICATION_ONLY &&
+                symName !in protectedSymbols &&
+                !symName.startsWith("kotl_") &&
+                policy.excludedExternalSymbolPrefixes.any { prefix -> symName.startsWith(prefix) }
+
+        val forbiddenPrefixes = if (policy.noFloat) policy.forbiddenNoFloatPrefixes else emptyList()
+        val forbiddenAll = elfAnalysis.findForbiddenSymbols(
+            exactNames = policy.forbiddenHeapSymbols,
+            prefixes = forbiddenPrefixes,
+        )
+        val excludedExternalForbidden = forbiddenAll.filter(::isExcludedExternalSymbol)
+        val forbidden = forbiddenAll.filterNot(::isExcludedExternalSymbol)
+        if (forbidden.isNotEmpty()) {
+            diagnostics += StorageDiagnostic(
+                code = StorageDiagnosticCodes.POST_LINK_ELF_OR_SYMBOL_VIOLATION,
+                span = null,
+                summary = "Linked ELF contains forbidden heap/allocator/float symbol(s) in ${policy.evidenceScope.wireValue} scope: ${forbidden.joinToString(", ")}",
+                remediationHint = "Remove allocator, stdio, and software floating-point dependencies from the strict profile build.",
+            )
+        }
+        // C1: If Kotl object file (.o) is supplied, ALWAYS forbid any direct forbidden reference from Kotl code even in APPLICATION_ONLY!
+        if (kotlObjectAnalysis != null) {
+            val objForbidden = kotlObjectAnalysis.findForbiddenSymbols(
+                exactNames = policy.forbiddenHeapSymbols,
+                prefixes = forbiddenPrefixes,
+            )
+            if (objForbidden.isNotEmpty()) {
+                diagnostics += StorageDiagnostic(
+                    code = StorageDiagnosticCodes.POST_LINK_ELF_OR_SYMBOL_VIOLATION,
+                    span = null,
+                    summary = "Compiled Kotl object contains direct forbidden heap/allocator/float symbol(s): ${objForbidden.joinToString(", ")}",
+                    remediationHint = "Application Kotl code must never directly reference heap allocators, stdio, or soft-float helpers.",
+                )
             }
         }
 
@@ -396,9 +528,17 @@ object PostLinkEvidenceVerifier {
             )
         }
 
-        // C3: Reject ANY defined STT_FUNC or executable STT_NOTYPE symbol in ELF NOT accounted for in the verified call graph!
+        // C3: Reject ANY defined STT_FUNC or executable STT_NOTYPE symbol in ELF NOT accounted for in the verified call graph
+        // (except symbols explicitly named under APPLICATION_ONLY excludedExternalSymbolPrefixes, reported separately!).
+        val excludedExternalFunctions = (definedFuncNames + execNotypeSymbols)
+            .filter { it !in verifiedReachableCSymbols && isExcludedExternalSymbol(it) }
+            .sorted()
         val unaccountedFuncs = (definedFuncNames + execNotypeSymbols)
-            .filter { it !in verifiedReachableCSymbols && it !in policy.trustedRuntimeFrameBounds }
+            .filter {
+                it !in verifiedReachableCSymbols &&
+                    it !in policy.trustedRuntimeFrameBounds &&
+                    !isExcludedExternalSymbol(it)
+            }
             .sorted()
         if (unaccountedFuncs.isNotEmpty()) {
             diagnostics += StorageDiagnostic(
@@ -409,7 +549,7 @@ object PostLinkEvidenceVerifier {
             )
         }
 
-        // 6. Verify complete `.stack_sizes` coverage for EVERY present function symbol!
+        // 6. Verify complete `.stack_sizes` coverage for EVERY in-scope function symbol!
         val stackBySymbol = LinkedHashMap<String, Long>()
         for (sf in elfAnalysis.stackFrames) {
             if (!sf.resolvedSymbol) continue
@@ -417,8 +557,7 @@ object PostLinkEvidenceVerifier {
             stackBySymbol[sf.functionName] = if (prev == null) sf.stackBytes else maxOf(prev, sf.stackBytes)
         }
 
-        val kotlEmittedSymbols = emittedUnit.cSymbolByFunctionId.values.toSet() + "kotl_init_globals"
-        val requiredRootSymbols = linkedSetOf("_start", emittedUnit.entryCSymbol)
+        val requiredRootSymbols = linkedSetOf(policy.resetEntry, emittedUnit.entryCSymbol)
         val missingStackSymbols = LinkedHashSet<String>()
 
         for (rootSym in requiredRootSymbols) {
@@ -435,8 +574,9 @@ object PostLinkEvidenceVerifier {
             }
         }
         for (fnSym in definedFuncNames) {
+            if (isExcludedExternalSymbol(fnSym)) continue
             if (fnSym !in stackBySymbol) {
-                val isKotlFn = fnSym in kotlEmittedSymbols || fnSym.startsWith("kotl_fn_") || fnSym == "kotl_main"
+                val isKotlFn = fnSym in kotlEmittedSymbols || fnSym.startsWith("kotl_fn_") || fnSym == emittedUnit.entryCSymbol
                 if (isKotlFn || fnSym !in policy.trustedRuntimeFrameBounds) {
                     missingStackSymbols += fnSym
                 }
@@ -465,10 +605,10 @@ object PostLinkEvidenceVerifier {
         var mainStackPeakBytes = 0L
         var isrStackPeakBytes = 0L
 
-        if (missingStackSymbols.isEmpty() && elfAnalysis.stackFrames.isNotEmpty() && "_start" in effectiveStackBySym) {
+        if (missingStackSymbols.isEmpty() && elfAnalysis.stackFrames.isNotEmpty() && policy.resetEntry in effectiveStackBySym) {
             try {
                 val worstPath = computeWorstCaseStackPath(
-                    root = "_start",
+                    root = policy.resetEntry,
                     cCallGraph = cCallGraph,
                     definedFuncNames = definedFuncNames,
                     stackBySym = effectiveStackBySym,
@@ -718,16 +858,24 @@ object PostLinkEvidenceVerifier {
             val trustedScope = buildList {
                 add("Reviewed StorageBindingContracts (${contracts.size} bindings, contracts_sha256=${plan.contractsFingerprint.take(16)})")
                 add("Linker script memory map (${policy.boardId}: Flash=${policy.flashSizeBytes}B @ 0x${policy.flashOrigin.toString(16)}, SRAM=${policy.sramSizeBytes}B @ 0x${policy.sramOrigin.toString(16)})")
-                add("ARMv6-M ISR+STKALIGN frame assumption (${policy.isrEntryOverheadBytes}B entry + ${policy.isrHandlerMaxStackBytes}B handler x depth ${policy.maxNestedIsrDepth}, align=${policy.stackAlignmentBytes}B)")
+                add("Target ISR+alignment frame assumption (${policy.isrEntryOverheadBytes}B entry + ${policy.isrHandlerMaxStackBytes}B handler x depth ${policy.maxNestedIsrDepth}, align=${policy.stackAlignmentBytes}B)")
+                add("Indirect-call freedom relies on Kotl IR/C11 direct-call lowering and reviewed runtime contracts (binary disassembly of external objects not performed)")
                 if (policy.trustedRuntimeFrameBounds.isNotEmpty()) {
                     add("Explicitly trusted runtime frame bounds: ${policy.trustedRuntimeFrameBounds.keys.sorted().joinToString(", ")}")
                 }
             }
             val unverifiedScope = buildList {
-                add("Build mode '${policy.buildModeLabel}' (Tier 1 link/codegen stub omits Pico SDK .boot2 and IO_BANK0 pad muxing)")
-                add("Physical RP2040 hardware execution & electrical timing (pending_hardware)")
+                add("Evidence scope '${policy.evidenceScope.wireValue}' (${if (policy.evidenceScope == EvidenceScope.APPLICATION_ONLY) "application-only proof does NOT certify whole-image/SDK leak freedom" else "strict whole-image Tier 1 ELF symbol/stack accounting"})")
+                add("Build mode '${policy.buildModeLabel}'")
+                add("Physical ${policy.boardId} hardware execution & electrical timing (pending_hardware)")
                 for (ext in policy.excludedExternalComponents) {
                     add("Excluded external component: $ext")
+                }
+                if (excludedExternalFunctions.isNotEmpty()) {
+                    add("Excluded external function symbol(s): ${excludedExternalFunctions.joinToString(", ")}")
+                }
+                if (excludedExternalForbidden.isNotEmpty()) {
+                    add("External SDK/RTOS allocator/stdio symbol(s) excluded from application-only scope: ${excludedExternalForbidden.joinToString(", ")}")
                 }
             }
 
@@ -754,6 +902,7 @@ object PostLinkEvidenceVerifier {
                 verifiedKotlStorage = verifiedScope,
                 trustedIntegrationAssumptions = trustedScope,
                 unverifiedExternalBehavior = unverifiedScope,
+                evidenceScope = policy.evidenceScope.wireValue,
             )
         } catch (ex: StorageOverflowException) {
             diagnostics += ex.diagnostic
@@ -823,14 +972,16 @@ object PostLinkEvidenceVerifier {
         emittedUnit: EmittedC11Unit,
         contracts: Map<String, StorageBindingContract>,
         definedFuncNames: Set<String>,
+        resetEntry: String,
+        globalInitEntry: String,
     ): Map<String, Set<String>> {
         val adj = LinkedHashMap<String, MutableSet<String>>()
         fun addEdge(from: String, to: String) {
             adj.getOrPut(from) { LinkedHashSet() }.add(to)
         }
 
-        addEdge("_start", "kotl_init_globals")
-        addEdge("_start", emittedUnit.entryCSymbol)
+        addEdge(resetEntry, globalInitEntry)
+        addEdge(resetEntry, emittedUnit.entryCSymbol)
 
         val fnById = module.functions.associateBy { it.id }
         val intrinsicCSymById = module.intrinsics.associate { it.id to it.cSymbol }
@@ -845,7 +996,7 @@ object PostLinkEvidenceVerifier {
         for (g in module.globals) {
             val initId = g.initFunctionId ?: continue
             val initSym = emittedUnit.cSymbolByFunctionId[initId]
-            if (initSym != null) addEdge("kotl_init_globals", initSym)
+            if (initSym != null) addEdge(globalInitEntry, initSym)
             enqueue(initId)
         }
 
@@ -881,8 +1032,18 @@ object PostLinkEvidenceVerifier {
                             }
                         }
                         is IrStmt.IntrinsicCall -> {
-                            val intrSym = contracts[stmt.intrinsicId]?.cSymbol ?: intrinsicCSymById[stmt.intrinsicId]
-                            if (intrSym != null) addEdge(callerSym, intrSym)
+                            val contract = contracts[stmt.intrinsicId]
+                            val intrSym = contract?.cSymbol ?: intrinsicCSymById[stmt.intrinsicId]
+                            if (intrSym != null) {
+                                addEdge(callerSym, intrSym)
+                                if (contract?.mayFault == true && "kotl_fault" in definedFuncNames) {
+                                    addEdge(intrSym, "kotl_fault")
+                                }
+                                // M4: Tier 2 kotl_board_read_adc delegates to kotl_board_adc_read(0)
+                                if (intrSym == "kotl_board_read_adc" && "kotl_board_adc_read" in definedFuncNames) {
+                                    addEdge("kotl_board_read_adc", "kotl_board_adc_read")
+                                }
+                            }
                         }
                         else -> Unit
                     }

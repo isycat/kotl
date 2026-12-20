@@ -1,0 +1,57 @@
+---
+format: 1
+kind: kotl-storage-verification-report
+status: rejected
+plan_version: null
+obligations_verified: false
+sites:
+  - site_id: "structalloc:app#app.main():slot_0"
+    function_id: "app#app.main()"
+    file: rejected/EscapingFrame.kt
+    line: 12
+    scope: LOCAL_FRAME
+    element_count: 1
+    element_size_bytes: 8
+    transitive_payload_bytes: 0
+    alignment_bytes: 4
+    total_bytes: 8
+    obligations:
+      safe_access: true
+      reclamation: true
+      capacity: true
+  - site_id: "sbuf:app#app.recordReading(app.FrameHolder,Int):slot_0"
+    function_id: "app#app.recordReading(app.FrameHolder,Int)"
+    file: rejected/EscapingFrame.kt
+    line: 8
+    scope: LOCAL_FRAME
+    element_count: 15
+    element_size_bytes: 1
+    transitive_payload_bytes: 0
+    alignment_bytes: 1
+    total_bytes: 15
+    obligations:
+      safe_access: false
+      reclamation: false
+      capacity: true
+diagnostics:
+  - code: KOTL-XMM-004
+    file: rejected/EscapingFrame.kt
+    line: 8
+    summary: "Loop-allocated formatted string buffer slot_0 is still aliased by 'p:0' across loop back-edge"
+    origin_detail: "sbuf:app#app.recordReading(app.FrameHolder,Int):slot_0 (15B) at rejected/EscapingFrame.kt:8"
+    retention_detail: "reference 'p:0' survives into the next iteration before string buffer reuse"
+    call_path:
+      - main
+      - recordReading
+    remediation_hint: Consume the formatted string before the loop back-edge.
+  - code: KOTL-XMM-004
+    file: rejected/EscapingFrame.kt
+    line: 8
+    summary: "Field write stores shorter-lived StringBuffer(15B) (LOCAL_FRAME) into longer-lived param:0 (CALLER_SLOT)"
+    origin_detail: "value comes from StringBuffer(15B) at rejected/EscapingFrame.kt:8"
+    retention_detail: "target param:0 outlives LOCAL_FRAME storage"
+    call_path:
+      - main
+      - recordReading
+    remediation_hint: Do not store a shorter-lived frame/loop reference into a longer-lived object field.
+...

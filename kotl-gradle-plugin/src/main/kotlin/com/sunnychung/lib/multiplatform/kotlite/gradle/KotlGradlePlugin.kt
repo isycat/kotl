@@ -148,6 +148,45 @@ class KotlGradlePlugin : Plugin<Project> {
             task.verifiedManifestFile.set(verifyKotlCompatibility.flatMap { it.verifiedManifestFile })
         }
 
+        // Opt-in RP2040 embedded firmware build & verification task (not attached to default JVM check)
+        val buildKotlRp2040 = project.tasks.register("buildKotlRp2040", BuildKotlRp2040Task::class.java) { task ->
+            task.group = KOTL_TASK_GROUP
+            task.description = "Builds and verifies RP2040 (Raspberry Pi Pico) firmware, storage plan, and Tier 1 post-link evidence."
+            task.variantName.set(extension.variantName)
+            task.graphSnapshot.set(views.graphProvider)
+            task.jvmSourcesMap.set(views.jvmSourcesMapProvider)
+            task.genericSourcesMap.set(views.genericSourcesMapProvider)
+            task.projectSourcesMap.set(views.projectSourcesMapProvider)
+            task.sidecarViewMap.set(views.sidecarMapProvider)
+            task.trustedArchiveDigests.set(extension.sourceVerification.trustedArchiveDigests)
+            task.requireLockOrDigests.set(extension.sourceVerification.requireLockOrDigests)
+            task.verifyManifestHints.set(extension.sourceVerification.verifyManifestHints)
+            task.failOnManifestIntegrityMismatch.set(extension.sourceVerification.failOnManifestIntegrityMismatch)
+            task.maxCompressedBytes.set(extension.sourceVerification.maxCompressedBytes)
+            task.maxExpandedBytes.set(extension.sourceVerification.maxExpandedBytes)
+            task.maxExpansionRatio.set(extension.sourceVerification.maxExpansionRatio)
+            task.maxEntryCount.set(extension.sourceVerification.maxEntryCount)
+            task.resolvedSourceFiles.from(views.allArtifactFiles)
+            task.cacheDir.set(cacheDirProvider)
+            task.entryFunction.set(extension.embedded.rp2040.entryFunction)
+            task.evidenceScope.set(extension.embedded.rp2040.evidenceScope)
+            task.excludedExternalComponents.set(extension.embedded.rp2040.excludedExternalComponents)
+            task.excludedExternalSymbolPrefixes.set(extension.embedded.rp2040.excludedExternalSymbolPrefixes)
+            task.requireTier1PostLink.set(extension.embedded.rp2040.requireTier1PostLink)
+            task.outputDir.set(project.layout.buildDirectory.dir("kotl/rp2040"))
+        }
+
+        // Strictly standalone opt-in flashing task: NEVER wired into assemble, build, check, test,
+        // jar, buildKotlRp2040, verifyKotlCompatibility, generateKotlMetadata, or any publish* task.
+        project.tasks.register("flashKotlPico", FlashKotlPicoTask::class.java) { task ->
+            task.group = KOTL_FLASHING_TASK_GROUP
+            task.description = "Opt-in standalone task that validates and flashes a built RP2040 UF2 image to an explicit BOOTSEL volume."
+            task.uf2FilePath.set(extension.embedded.rp2040.uf2File.map { it.asFile.absolutePath })
+            task.mountDirectoryPath.set(extension.embedded.rp2040.mountDirectory.map { it.asFile.absolutePath })
+            task.dryRun.set(extension.embedded.rp2040.dryRun)
+            task.receiptFile.set(project.layout.buildDirectory.file("kotl/rp2040-flash/flash-receipt.yaml"))
+        }
+
         // Expose optional consumable-only GMM variant for Kotl metadata sidecars (never affects ordinary JVM consumers)
         project.configurations.create("kotlMetadataElements") { cfg ->
             cfg.description = "Consumable-only Kotl compatibility manifest sidecar."
@@ -284,6 +323,15 @@ class KotlGradlePlugin : Plugin<Project> {
                 task.moduleCoordinates.set(coords)
                 task.sourcesArchiveFile.set(sourcesArchiveFileProvider)
                 task.metadataFile.set(project.layout.buildDirectory.file("kotl/metadata/${project.name}-$ver-kotl.yaml"))
+            }
+
+            buildKotlRp2040.configure { task ->
+                task.moduleCoordinates.set(coords)
+                task.mavenRepoUrls.set(mavenRepoUrls)
+                task.offlineMode.set(isOffline)
+                if (lockfile.isFile) task.gradleLockfile.set(lockfile)
+                task.fallbackMavenFiles.from(fallbackMavenInputs)
+                task.projectSourceDirectories.from(effectiveSources)
             }
 
             for ((_, checkTask) in checkTaskProviders) {
@@ -467,5 +515,6 @@ class KotlGradlePlugin : Plugin<Project> {
 
     companion object {
         const val KOTL_TASK_GROUP: String = "kotl"
+        const val KOTL_FLASHING_TASK_GROUP: String = "kotl flashing"
     }
 }

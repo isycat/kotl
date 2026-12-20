@@ -4,6 +4,9 @@ import org.gradle.api.Action
 import org.gradle.api.Named
 import org.gradle.api.NamedDomainObjectContainer
 import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.ProjectLayout
+import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.model.ObjectFactory
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.MapProperty
@@ -174,6 +177,57 @@ abstract class KotlSourceVerificationSpec @Inject constructor() {
     }
 }
 
+/** RP2040 (Raspberry Pi Pico) embedded target settings inside `kotl { embedded { rp2040 { ... } } }`. */
+abstract class KotlRp2040Spec @Inject constructor(layout: ProjectLayout) {
+    /** Kotlin entry function name lowered as `kotl_main` (default `"main"`). */
+    abstract val entryFunction: Property<String>
+
+    /** Post-link evidence scope: `"whole-image-strict"` (default) or `"application-only"`. */
+    abstract val evidenceScope: Property<String>
+
+    /** Explicitly named external SDK/RTOS components excluded when `evidenceScope = "application-only"`. */
+    abstract val excludedExternalComponents: ListProperty<String>
+
+    /** Explicit non-Kotl symbol prefixes belonging to [excludedExternalComponents] under `"application-only"`. */
+    abstract val excludedExternalSymbolPrefixes: SetProperty<String>
+
+    /** When true (default), `buildKotlRp2040` fails closed if Tier 1 Clang+lld post-link verification cannot run. */
+    abstract val requireTier1PostLink: Property<Boolean>
+
+    /** Path to a built Tier 2 Pico SDK UF2 binary for opt-in `flashKotlPico`. */
+    abstract val uf2File: RegularFileProperty
+
+    /** Explicit RP2040 BOOTSEL volume directory path for opt-in `flashKotlPico` (must contain `INFO_UF2.TXT`). */
+    abstract val mountDirectory: DirectoryProperty
+
+    /** When true, `flashKotlPico` validates the UF2 and BOOTSEL volume without copying any file. */
+    abstract val dryRun: Property<Boolean>
+
+    init {
+        entryFunction.convention("main")
+        evidenceScope.convention("whole-image-strict")
+        excludedExternalComponents.convention(emptyList())
+        excludedExternalSymbolPrefixes.convention(emptySet())
+        requireTier1PostLink.convention(true)
+        uf2File.convention(layout.buildDirectory.file("kotl/rp2040/build-tier2/kotl_app.uf2"))
+        dryRun.convention(false)
+    }
+}
+
+/** Embedded board target container inside `kotl { embedded { ... } }`. */
+abstract class KotlEmbeddedSpec @Inject constructor(objects: ObjectFactory) {
+    /** Raspberry Pi Pico (RP2040) target configuration (`kotl { embedded { rp2040 { ... } } }`). */
+    val rp2040: KotlRp2040Spec = objects.newInstance(KotlRp2040Spec::class.java)
+
+    fun rp2040(action: Action<KotlRp2040Spec>) {
+        action.execute(rp2040)
+    }
+
+    fun rp2040(configure: KotlRp2040Spec.() -> Unit) {
+        rp2040.configure()
+    }
+}
+
 /** Root Gradle extension registered as `kotl` by [KotlGradlePlugin]. */
 abstract class KotlExtension @Inject constructor(objects: ObjectFactory) {
     /** Local Kotlin source directories belonging to this project. */
@@ -197,6 +251,9 @@ abstract class KotlExtension @Inject constructor(objects: ObjectFactory) {
 
     /** Source verification & digest pinning policy (`kotl { sourceVerification { ... } }`). */
     val sourceVerification: KotlSourceVerificationSpec = objects.newInstance(KotlSourceVerificationSpec::class.java)
+
+    /** Embedded native board targets (`kotl { embedded { rp2040 { ... } } }`). */
+    val embedded: KotlEmbeddedSpec = objects.newInstance(KotlEmbeddedSpec::class.java)
 
     init {
         variantName.convention("jvm-sources")
@@ -235,5 +292,13 @@ abstract class KotlExtension @Inject constructor(objects: ObjectFactory) {
 
     fun sourceVerification(configure: KotlSourceVerificationSpec.() -> Unit) {
         sourceVerification.configure()
+    }
+
+    fun embedded(action: Action<KotlEmbeddedSpec>) {
+        action.execute(embedded)
+    }
+
+    fun embedded(configure: KotlEmbeddedSpec.() -> Unit) {
+        embedded.configure()
     }
 }

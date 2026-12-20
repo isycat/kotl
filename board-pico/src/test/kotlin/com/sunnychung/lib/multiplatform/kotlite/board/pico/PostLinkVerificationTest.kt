@@ -554,8 +554,10 @@ class PostLinkVerificationTest {
                 contracts = StandardStorageContracts.RP2040_CORE,
             )
             assertTrue(winVerified.passed, "Baseline WindowedAdc verification failed: ${winVerified.diagnostics}")
-            val expectedWinPeak = (winT1.kotlElfAnalysis.stackFrames.firstOrNull { it.functionName == "kotl_main" }?.stackBytes ?: 0L) + 40L
-            assertEquals(expectedWinPeak, winVerified.ledger!!.mainStackPeakBytes, "Expected kotl_main frame + 40B ARMv6-M STKALIGN ISR overhead")
+            val worstPath = assertNotNull(winVerified.worstCaseStackPath)
+            assertEquals(40L, worstPath.isrOverheadBytes, "Expected 40B ARMv6-M STKALIGN ISR overhead")
+            val expectedWinPeak = worstPath.alignedFrameBytes + 40L
+            assertEquals(expectedWinPeak, winVerified.ledger!!.mainStackPeakBytes, "Expected worst-case call-path frames + 40B ARMv6-M STKALIGN ISR overhead")
 
             // C3 Attack 1: Pass BLINK's ELF with WINDOWED ADC's IR + StoragePlan -> REJECTED (KOTL-XMM-030)!
             val swappedElfRes = PostLinkEvidenceVerifier.verify(
