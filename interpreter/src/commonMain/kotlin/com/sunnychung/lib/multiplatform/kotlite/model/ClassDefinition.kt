@@ -50,12 +50,17 @@ open class ClassDefinition(
     val isSealed: Boolean = false,
     val isObject: Boolean = false,
     val isCompanionObject: Boolean = false,
+    val isValue: Boolean = false,
+    val isFunInterface: Boolean = false,
 ) {
     var companionObject: ClassDefinition? = null
     var companionObjectName: String = "Companion"
     var enclosingClassFqn: String? = null
     val directSealedSubtypes: MutableList<ClassDefinition> = mutableListOf()
     var enumEntryNames: List<String> = emptyList()
+    var samMethod: FunctionDeclarationNode? = null
+    val secondaryConstructors: MutableList<SecondaryConstructorNode> = mutableListOf()
+    var delegatedSuperTypeNode: TypeNode? = null
     private val declaredSuperClassInvocation = superClassInvocation
     var superClassInvocation: FunctionCallNode? = null
 
@@ -128,7 +133,7 @@ open class ClassDefinition(
             }
         }
 
-        if (superClass != null && superClassInvocation == null) {
+        if (superClass != null && superClassInvocation == null && declarations.none { it is SecondaryConstructorNode }) {
             throw SemanticException(SourcePosition.NONE, "superClassInvocation for class `$fullQualifiedName` must be provided if there is a super class")
         } else if (superClass == null && superClassInvocation != null) {
             throw SemanticException(SourcePosition.NONE, "superClass must be provided if there is a super class invocation")
@@ -224,6 +229,7 @@ open class ClassDefinition(
         it.companionObject = companionObject
         it.companionObjectName = companionObjectName
         it.enclosingClassFqn = enclosingClassFqn
+        it.delegatedSuperTypeNode = delegatedSuperTypeNode
     }
 
     /**

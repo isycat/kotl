@@ -1,0 +1,915 @@
+---
+format: 1
+registry: core-1
+generator: benchmarks.FeatureMatrixGenerator
+firmwareProfile: rp2040-tier1-strict-no-float
+summary:
+  totalFeatures: 68
+  interpreterSupported: 68
+  firmwareSupported: 39
+  firmwareUnsupportedWithDiagnostic: 29
+features:
+  - id: baseline.boolean
+    fixtureId: core-1/baseline.boolean
+    baseline: true
+    semanticRevision: 1
+    implies: []
+    title: "Boolean literals, comparisons, and short-circuit logic"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: false
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: baseline.control-flow
+    fixtureId: core-1/baseline.control-flow
+    baseline: true
+    semanticRevision: 1
+    implies: []
+    title: If/else expressions and statements
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: false
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: baseline.functions
+    fixtureId: core-1/baseline.functions
+    baseline: true
+    semanticRevision: 1
+    implies: []
+    title: Direct top-level functions and calls
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: false
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: baseline.int
+    fixtureId: core-1/baseline.int
+    baseline: true
+    semanticRevision: 1
+    implies: []
+    title: "32-bit signed Int arithmetic and comparisons"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: false
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: baseline.locals
+    fixtureId: core-1/baseline.locals
+    baseline: true
+    semanticRevision: 1
+    implies: []
+    title: Immutable val and mutable var local bindings
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: false
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: baseline.loops
+    fixtureId: core-1/baseline.loops
+    baseline: true
+    semanticRevision: 1
+    implies: []
+    title: "While, do-while, and bounded for loops"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: false
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: calls.bitwise
+    fixtureId: core-1/calls.bitwise
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "Bitwise operations (and, or, xor, inv)"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: calls.callable-reference
+    fixtureId: core-1/calls.callable-reference
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - types.function-types
+    title: "Unbound, bound, constructor, and overloaded callable references"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: calls.capturing-lambda
+    fixtureId: core-1/calls.capturing-lambda
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - calls.lambda
+    title: Capturing lambdas sharing mutable locals
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: calls.infix
+    fixtureId: core-1/calls.infix
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Infix function calls
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: calls.inline
+    fixtureId: core-1/calls.inline
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "Inline functions with non-local return, crossinline, noinline, reified"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-NONLOCAL-RETURN: Non-local bare 'return' inside non-inline lambda is rejected; use labeled 'return@<label>'"
+  - id: calls.lambda
+    fixtureId: core-1/calls.lambda
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - types.function-types
+    title: Non-capturing lambda expressions
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: calls.operator-invoke
+    fixtureId: core-1/calls.operator-invoke
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - calls.operator-overloading
+    title: Callable instances via operator fun invoke
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: calls.operator-overloading
+    fixtureId: core-1/calls.operator-overloading
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "User-defined operator functions (+, -, *, compareTo, get/set)"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: calls.recursion
+    fixtureId: core-1/calls.recursion
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Direct and mutual recursion
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-RECURSION: Direct or mutual recursion is rejected: fixture#sum(Int) -> fixture#sum(Int)"
+  - id: calls.shifts
+    fixtureId: core-1/calls.shifts
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "Bit shift operations (shl, shr, ushr)"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: calls.tailrec
+    fixtureId: core-1/calls.tailrec
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - calls.recursion
+    title: Tail-recursive functions transformed to constant-stack loops
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-RECURSION: Direct or mutual recursion is rejected: fixture#sum(Int,Int) -> fixture#sum(Int,Int)"
+  - id: checks.identity-equality
+    fixtureId: core-1/checks.identity-equality
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "Referential identity equality (=== / !==)"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: checks.null-assertion
+    fixtureId: core-1/checks.null-assertion
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - types.nullable
+    title: "Not-null assertion operator (!!)"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: checks.smart-cast
+    fixtureId: core-1/checks.smart-cast
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Flow-sensitive null and type smart casts
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: checks.type-cast
+    fixtureId: core-1/checks.type-cast
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "Checked (as) and safe (as?) type casts"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-DISALLOWED-TYPE: Type 'Any' is outside the allowlist"
+  - id: syntax.binary-literal
+    fixtureId: core-1/syntax.binary-literal
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Binary integer literals (0b...)
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: syntax.class
+    fixtureId: core-1/syntax.class
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "User-defined classes, properties, and methods"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: syntax.companion-object
+    fixtureId: core-1/syntax.companion-object
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - syntax.object
+    title: Companion objects inside classes
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-UNRESOLVED-VAR: Unresolved variable reference 'Holder' (ref='Holder')"
+  - id: syntax.const-val
+    fixtureId: core-1/syntax.const-val
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Compile-time constant properties (const val)
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: syntax.data-class
+    fixtureId: core-1/syntax.data-class
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - syntax.class
+    title: "Data classes with copy, componentN, and structural equality"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: syntax.default-arguments
+    fixtureId: core-1/syntax.default-arguments
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Default parameter values
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: syntax.delegation
+    fixtureId: core-1/syntax.delegation
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Delegated properties (by lazy / custom delegates)
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IRV-UNDEF-LOCAL: Local 'x' (lv_0) used before definite assignment"
+  - id: syntax.destructuring
+    fixtureId: core-1/syntax.destructuring
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Destructuring declarations via componentN()
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: syntax.enum-class
+    fixtureId: core-1/syntax.enum-class
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - syntax.class
+    title: Enum classes with entries and exhaustive when
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-CLASS-UNSUPPORTED: Only simple final/data classes without inheritance or class type parameters are supported in Phase 7 ('Mode')"
+  - id: syntax.extension-function
+    fixtureId: core-1/syntax.extension-function
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Direct top-level extension functions
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: syntax.extension-property
+    fixtureId: core-1/syntax.extension-property
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Top-level extension properties
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-GLOBAL-UNSUPPORTED: Top-level property 'twice' with receiver, custom accessor, or delegate is rejected"
+  - id: syntax.fun-interface
+    fixtureId: core-1/syntax.fun-interface
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - syntax.interface
+    title: Functional interfaces (SAM conversion)
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-CLASS-UNSUPPORTED: Only simple final/data classes without inheritance or class type parameters are supported in Phase 7 ('Op')"
+  - id: syntax.hex-literal
+    fixtureId: core-1/syntax.hex-literal
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Hexadecimal integer literals (0x...)
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: syntax.interface
+    fixtureId: core-1/syntax.interface
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Interfaces with abstract and default members
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-CLASS-UNSUPPORTED: Only simple final/data classes without inheritance or class type parameters are supported in Phase 7 ('Source')"
+  - id: syntax.labels
+    fixtureId: core-1/syntax.labels
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "Labelled loops (break@label / continue@label)"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-LOOP-LABEL: Unknown loop label '@outer' for 'break'"
+  - id: syntax.named-arguments
+    fixtureId: core-1/syntax.named-arguments
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Named call arguments in arbitrary order
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: syntax.object
+    fixtureId: core-1/syntax.object
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Singleton object declarations
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-CLASS-UNSUPPORTED: Only simple final/data classes without inheritance or class type parameters are supported in Phase 7 ('Cfg')"
+  - id: syntax.packages-imports
+    fixtureId: core-1/syntax.packages-imports
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "Multi-file packages, imports, and import aliases"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: syntax.sealed-class
+    fixtureId: core-1/syntax.sealed-class
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - syntax.class
+    title: Sealed class hierarchies and exhaustive when
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-CLASS-UNSUPPORTED: Only simple final/data classes without inheritance or class type parameters are supported in Phase 7 ('Expr')"
+  - id: syntax.secondary-constructor
+    fixtureId: core-1/syntax.secondary-constructor
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - syntax.class
+    title: Secondary constructors with this()/super() delegation
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-CALL-ARG: Invalid or unknown argument '#1' for 'Box'"
+  - id: syntax.spread
+    fixtureId: core-1/syntax.spread
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - syntax.vararg
+    title: "Spread operator (*) unpacking arrays into vararg"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-VARARG: Vararg parameter 'xs' is rejected"
+  - id: syntax.string-template
+    fixtureId: core-1/syntax.string-template
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - types.string
+    title: String templates and bounded formatting
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: syntax.try-catch
+    fixtureId: core-1/syntax.try-catch
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Try/catch/finally exception handling
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-TRY-UNSUPPORTED: 'try'/'catch'/'finally' is rejected"
+  - id: syntax.typealias
+    fixtureId: core-1/syntax.typealias
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Top-level and generic type aliases
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-DISALLOWED-TYPE: Type 'Score' is outside the allowlist"
+  - id: syntax.value-class
+    fixtureId: core-1/syntax.value-class
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - syntax.class
+    title: Single-property value classes with structural equality
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: syntax.vararg
+    fixtureId: core-1/syntax.vararg
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Variable-length vararg parameters
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-VARARG: Vararg parameter 'xs' is rejected"
+  - id: syntax.visibility
+    fixtureId: core-1/syntax.visibility
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "Public, internal, private, and protected visibility enforcement"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: syntax.when
+    fixtureId: core-1/syntax.when
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: When expressions and exhaustive branch checking
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: types.array
+    fixtureId: core-1/types.array
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "Generic boxed Array<T> storage"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-GENERIC-TYPE: Generic type 'Array<Int>' is rejected"
+  - id: types.byte
+    fixtureId: core-1/types.byte
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Signed 8-bit Byte type and conversions
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-DISALLOWED-TYPE: Type 'Byte' is outside the allowlist"
+  - id: types.byte-array
+    fixtureId: core-1/types.byte-array
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - types.byte
+      - types.primitive-array
+    title: ByteArray storage and indexed access
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-DISALLOWED-TYPE: Type 'ByteArray' is outside the allowlist"
+  - id: types.char
+    fixtureId: core-1/types.char
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "16-bit Char literals and code points"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-DISALLOWED-TYPE: Type 'Char' is outside the allowlist"
+  - id: types.double
+    fixtureId: core-1/types.double
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "64-bit IEEE 754 Double literals and arithmetic"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-NO-FLOAT: Floating-point type 'Double' is rejected under no-float profile"
+  - id: types.float
+    fixtureId: core-1/types.float
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "32-bit IEEE 754 Float literals and arithmetic"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-NO-FLOAT: Floating-point type 'Float' is rejected under no-float profile"
+  - id: types.function-types
+    fixtureId: core-1/types.function-types
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Function types and higher-order parameters
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: types.generics
+    fixtureId: core-1/types.generics
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Generic functions and specialized instantiations
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: types.int-array
+    fixtureId: core-1/types.int-array
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - types.primitive-array
+    title: "Native IntArray allocation, indexing, and size"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: types.long
+    fixtureId: core-1/types.long
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Signed 64-bit Long literals and arithmetic
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: types.nullable
+    fixtureId: core-1/types.nullable
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "Nullable types, safe calls, and Elvis operator"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: types.primitive-array
+    fixtureId: core-1/types.primitive-array
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Primitive array families (e.g. LongArray/ShortArray)
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-DISALLOWED-TYPE: Type 'LongArray' is outside the allowlist"
+  - id: types.short
+    fixtureId: core-1/types.short
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Signed 16-bit Short type and conversions
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-DISALLOWED-TYPE: Type 'Short' is outside the allowlist"
+  - id: types.string
+    fixtureId: core-1/types.string
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "String literals, UTF-16 length, and equality"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: types.ubyte
+    fixtureId: core-1/types.ubyte
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Unsigned 8-bit UByte type
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-DISALLOWED-TYPE: Type 'UByte' is outside the allowlist"
+  - id: types.uint
+    fixtureId: core-1/types.uint
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Unsigned 32-bit UInt literals and arithmetic
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: types.ulong
+    fixtureId: core-1/types.ulong
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Unsigned 64-bit ULong literals and arithmetic
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: types.unsigned-array
+    fixtureId: core-1/types.unsigned-array
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - types.primitive-array
+    title: Unsigned array families (UByteArray..ULongArray)
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-DISALLOWED-TYPE: Type 'UIntArray' is outside the allowlist"
+  - id: types.ushort
+    fixtureId: core-1/types.ushort
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: Unsigned 16-bit UShort type
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: unsupported
+      diagnostic: "KOTL-IR-DISALLOWED-TYPE: Type 'UShort' is outside the allowlist"
+...

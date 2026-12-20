@@ -74,7 +74,11 @@ open class SymbolTable(
     private val classDeclarations = mutableMapOf<String, ClassDefinition>()
     private val typeAlias = mutableMapOf<String, DataType>()
     private val typeAliasResolution = mutableMapOf<String, DataType>()
-    internal val userTypeAliases = mutableMapOf<String, UserTypeAliasDefinition>()
+    internal var userTypeAliases: MutableMap<String, UserTypeAliasDefinition>? = null
+        private set
+
+    private fun ensureUserTypeAliases(): MutableMap<String, UserTypeAliasDefinition> =
+        userTypeAliases ?: mutableMapOf<String, UserTypeAliasDefinition>().also { userTypeAliases = it }
 
     /**
      * Declares here everything [other] declares, sharing the declared things themselves: how a library's built-ins,
@@ -94,7 +98,7 @@ open class SymbolTable(
         classDeclarations.putAll(other.classDeclarations)
         typeAlias.putAll(other.typeAlias)
         typeAliasResolution.putAll(other.typeAliasResolution)
-        userTypeAliases.putAll(other.userTypeAliases)
+        other.userTypeAliases?.let { if (it.isNotEmpty()) ensureUserTypeAliases().putAll(it) }
     }
 
     internal lateinit var rootScope: SymbolTable
@@ -169,7 +173,7 @@ open class SymbolTable(
                 nonNullableClass = nonNullableClass,
                 nullableClass = nullableClass,
                 superTypes = rootScope.resolveObjectType(
-                    clazz = if (isNullable) nullableClass else nonNullableClass,
+                    clazz = nonNullableClass,
                     typeArguments = null,
                     isNullable = isNullable,
                 ).superTypes
@@ -236,22 +240,23 @@ open class SymbolTable(
     }
 
     open fun findUserTypeAlias(name: String, isThisScopeOnly: Boolean = false): Pair<UserTypeAliasDefinition, SymbolTable>? {
-        return userTypeAliases[name]?.let { it to this }
+        return userTypeAliases?.get(name)?.let { it to this }
             ?: Unit.takeIf { !isThisScopeOnly }?.let { parentScope?.findUserTypeAlias(name, isThisScopeOnly) }
     }
 
     fun declareUserTypeAlias(position: SourcePosition, alias: UserTypeAliasDefinition) {
-        if (userTypeAliases.containsKey(alias.name) || classDeclarations.containsKey(alias.name)) {
+        val map = ensureUserTypeAliases()
+        if (map.containsKey(alias.name) || classDeclarations.containsKey(alias.name)) {
             throw DuplicateIdentifierException(position, alias.name, IdentifierClassifier.TypeAlias)
         }
-        userTypeAliases[alias.name] = alias
+        map[alias.name] = alias
         if (alias.fullQualifiedName != alias.name) {
-            userTypeAliases[alias.fullQualifiedName] = alias
+            map[alias.fullQualifiedName] = alias
         }
     }
 
     internal fun putUserTypeAlias(localName: String, alias: UserTypeAliasDefinition) {
-        userTypeAliases[localName] = alias
+        ensureUserTypeAliases()[localName] = alias
     }
 
     /**
@@ -277,6 +282,7 @@ open class SymbolTable(
                 returnType = newRet,
                 isNullable = type.isNullable,
                 extensionFunctionRefName = type.extensionFunctionRefName,
+                variance = type.variance,
             )
         }
         if (type.name == "*" || type.name == "<Repeated>" || type.name == TypeNode.IGNORE.name || type.name in protectedTypeParams) {
@@ -292,9 +298,12 @@ open class SymbolTable(
         if (found == null) {
             val args = type.arguments ?: return type
             val newArgs = args.map { expandUserTypeAlias(it, seen, protectedTypeParams) }
-            return if (newArgs == args) type else TypeNode(type.position, type.name, newArgs, type.isNullable, type.transformedRefName)
+            return if (newArgs == args) type else TypeNode(type.position, type.name, newArgs, type.isNullable, type.transformedRefName, variance = type.variance)
         }
         val alias = found.first
+        if (type.transformedRefName == null) {
+            type.transformedRefName = alias.fullQualifiedName
+        }
         if (!seen.add(alias.fullQualifiedName)) {
             throw SemanticException(type.position, "Cyclic typealias detected involving `${alias.name}`")
         }
@@ -319,7 +328,8 @@ open class SymbolTable(
             } else {
                 substituted
             }
-            (alias.declaringScope ?: this).expandUserTypeAlias(merged, seen, protectedTypeParams)
+            val result = (alias.declaringScope ?: this).expandUserTypeAlias(merged, seen, protectedTypeParams)
+            if (type.variance != TypeVariance.INVARIANT) result.withVariance(type.variance) else result
         } finally {
             seen.remove(alias.fullQualifiedName)
         }
@@ -379,6 +389,11 @@ open class SymbolTable(
             throw DuplicateIdentifierException(position, name, IdentifierClassifier.TypeResolution)
         }
         log.d { "declareTypeAliasResolution2($position, $name, ${type.descriptiveName})" }
+        typeAliasResolution[name] = type
+        typeAliasResolution["$name?"] = type.copyOf(isNullable = true)
+    }
+
+    internal fun replaceTypeAliasResolution(name: String, type: DataType) {
         typeAliasResolution[name] = type
         typeAliasResolution["$name?"] = type.copyOf(isNullable = true)
     }
@@ -495,8 +510,16 @@ open class SymbolTable(
         }
         val typeArgumentMap = clazz.typeParameters.withIndex().associate { it.value.name to type.arguments!![it.index] }
         type.arguments?.forEachIndexed { index, it ->
-            if (it.name == TypeNode.IGNORE.name) {
+            if (it.name == TypeNode.IGNORE.name || it.name == "*") {
                 return@forEachIndexed
+            }
+
+            val declVar = clazz.typeParameters[index].variance
+            if (it.variance != TypeVariance.INVARIANT && declVar != TypeVariance.INVARIANT && it.variance != declVar) {
+                throw SemanticException(
+                    it.position,
+                    "Projection `${it.variance.name.lowercase()}` conflicts with declaration-site `${declVar.name.lowercase()}` variance of type parameter `${clazz.typeParameters[index].name}` in `${clazz.fullQualifiedName}`",
+                )
             }
 
             // TODO refactor this repeated logic
@@ -545,6 +568,9 @@ open class SymbolTable(
             visitCache.preVisit(type)
 //            log.v { "resolve visit ${type.name}" }
 //            log.v { "resolve visited = ${visitedTypes}" }
+            val argVariances = type.typeParameters.map { tp ->
+                resolution[tp.name]?.variance ?: TypeVariance.INVARIANT
+            }
             return ObjectType(
                 clazz = type,
                 arguments = type.typeParameters.map { tp ->
@@ -574,6 +600,7 @@ open class SymbolTable(
                         it.value.first()
                     }
                     .values.toList(),
+                argumentVariances = if (argVariances.any { it != TypeVariance.INVARIANT }) argVariances else emptyList(),
             ).also {
                 visitCache.postVisit(type, it)
             }
@@ -702,6 +729,11 @@ open class SymbolTable(
         propertyValues[name] = holder
     }
 
+    internal fun replacePropertyHolder(name: String, isMutable: Boolean, holder: RuntimeValueAccessor) {
+        propertyDeclarations[name] = PropertyType(holder.type, isMutable)
+        propertyValues[name] = holder
+    }
+
     fun getPropertyHolder(name: String, isThisScopeOnly: Boolean = false): RuntimeValueAccessor {
         return propertyValues[name]
             ?: Unit.takeIf { !isThisScopeOnly }?.let { parentScope?.getPropertyHolder(name) }
@@ -725,7 +757,7 @@ open class SymbolTable(
         while (scope != null) {
             scope.classDeclarations.keys.mapTo(this) { it.substringAfterLast('.') }
             scope.typeAlias.keys.filterTo(this) { !it.endsWith("?") }
-            scope.userTypeAliases.keys.mapTo(this) { it.substringAfterLast('.') }
+            scope.userTypeAliases?.keys?.mapTo(this) { it.substringAfterLast('.') }
             scope = scope.parentScope
         }
     }
@@ -1072,14 +1104,16 @@ open class SymbolTable(
         other.typeAlias
             .filterKeys { !it.endsWith('?') }
             .forEach {
-                // TODO handle conflicts with existing scope, e.g. generic functions
-                declareTypeAlias(position, it.key, it.value.toTypeNode())
+                if (!typeAlias.containsKey(it.key)) {
+                    declareTypeAlias(position, it.key, it.value.toTypeNode())
+                }
             }
         other.typeAliasResolution
             .filterKeys { !it.endsWith('?') }
             .forEach {
-                // TODO handle conflicts with existing scope, e.g. generic functions
-                declareTypeAliasResolution(position, it.key, it.value.toTypeNode())
+                if (!typeAliasResolution.containsKey(it.key)) {
+                    declareTypeAliasResolution(position, it.key, it.value)
+                }
             }
         other.extensionFunctionDeclarations.forEach {
             declareExtensionFunction(position, it.key, it.value.second)

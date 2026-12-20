@@ -15,7 +15,7 @@ open class ThrowableValue(
 ) : ClassInstance(
     currentScope = currentScope,
     fullClassName = (thisClazz ?: clazz).fullQualifiedName,
-    clazz = thisClazz ?: clazz,
+    clazz = (thisClazz ?: clazz).let { c -> currentScope.findClass(c.fullQualifiedName)?.first ?: c },
     typeArguments = emptyList(),
     parentInstance = parentInstance,
 ) {

@@ -23,7 +23,8 @@ open class ClassInstance(
     internal var typeArgumentByName: Map<String, DataType> = emptyMap()
     internal var type: DataType? = null
     internal var runHandle: RunHandle? = null
-    private val backingFieldValues: MutableMap<String, RuntimeValueHolder> = mutableMapOf()
+    internal var samLambda: LambdaValue? = null
+    private var backingFieldValues: MutableMap<String, RuntimeValueHolder>? = null
 
     init {
         if (clazz != null) {
@@ -63,7 +64,10 @@ open class ClassInstance(
                     isMutable = true,
                     value = null,
                     propertyName = propName,
-                ).also { h -> backingFieldValues[propName] = h }
+                ).also { h ->
+                    val map = backingFieldValues ?: mutableMapOf<String, RuntimeValueHolder>().also { backingFieldValues = it }
+                    map[propName] = h
+                }
             }
             val backingMap = if (backingInfo != null && backingHolder != null) {
                 mapOf(backingInfo.second to backingHolder)
@@ -119,42 +123,44 @@ open class ClassInstance(
             )
         }
 
-        clazz.getInheritedInterfaceCustomAccessors().forEach { (propName, accessor) ->
-            val propType = clazz.findMemberProperty(propName) ?: return@forEach
-            val resolvedPropType = propType.type.resolveTypeParameter()
-            memberPropertyValues[propName] = RuntimeValueDelegate(
-                type = resolvedPropType,
-                reader = accessor.getter?.let { getterFn ->
-                    { interpreter ->
-                        with(interpreter!!) {
-                            FunctionCallNode(
-                                getterFn,
-                                emptyList(),
-                                emptyList(),
-                                SourcePosition("", 1, 1)
-                            ).evalClassMemberAnyFunctionCall(this@ClassInstance, getterFn)
+        if (clazz.superInterfaces.isNotEmpty()) {
+            clazz.getInheritedInterfaceCustomAccessors().forEach { (propName, accessor) ->
+                val propType = clazz.findMemberProperty(propName) ?: return@forEach
+                val resolvedPropType = propType.type.resolveTypeParameter()
+                memberPropertyValues[propName] = RuntimeValueDelegate(
+                    type = resolvedPropType,
+                    reader = accessor.getter?.let { getterFn ->
+                        { interpreter ->
+                            with(interpreter!!) {
+                                FunctionCallNode(
+                                    getterFn,
+                                    emptyList(),
+                                    emptyList(),
+                                    SourcePosition("", 1, 1)
+                                ).evalClassMemberAnyFunctionCall(this@ClassInstance, getterFn)
+                            }
                         }
-                    }
-                },
-                writer = accessor.setter?.let { setterFn ->
-                    { interpreter, value ->
-                        with(interpreter!!) {
-                            FunctionCallNode(
-                                setterFn,
-                                listOf(
-                                    FunctionCallArgumentNode(
-                                        SourcePosition.NONE, index = 0, value = ValueNode(
-                                            SourcePosition.NONE, value
+                    },
+                    writer = accessor.setter?.let { setterFn ->
+                        { interpreter, value ->
+                            with(interpreter!!) {
+                                FunctionCallNode(
+                                    setterFn,
+                                    listOf(
+                                        FunctionCallArgumentNode(
+                                            SourcePosition.NONE, index = 0, value = ValueNode(
+                                                SourcePosition.NONE, value
+                                            )
                                         )
-                                    )
-                                ),
-                                emptyList(),
-                                SourcePosition("", 1, 1)
-                            ).evalClassMemberAnyFunctionCall(this@ClassInstance, setterFn)
+                                    ),
+                                    emptyList(),
+                                    SourcePosition("", 1, 1)
+                                ).evalClassMemberAnyFunctionCall(this@ClassInstance, setterFn)
+                            }
                         }
-                    }
-                },
-            )
+                    },
+                )
+            }
         }
 
         type = currentScope.resolveObjectType(clazz, typeArguments.map { it.toTypeNode() }, false)
@@ -163,14 +169,22 @@ open class ClassInstance(
     }
 
     internal fun initBackingField(declaredName: String, value: RuntimeValue) {
-        val holder = backingFieldValues[declaredName]
+        val holder = backingFieldValues?.get(declaredName)
             ?: throw RuntimeException("Backing field for property `$declaredName` not found in class ${clazz!!.fullQualifiedName}")
         holder.assign(value = value)
     }
 
+    internal fun copyMemberPropertiesFrom(source: ClassInstance) {
+        memberPropertyValues.putAll(source.memberPropertyValues)
+        source.backingFieldValues?.let { srcBacking ->
+            val dstBacking = backingFieldValues ?: mutableMapOf<String, RuntimeValueHolder>().also { backingFieldValues = it }
+            dstBacking.putAll(srcBacking)
+        }
+    }
+
     fun assign(interpreter: Interpreter? = null, name: String, value: RuntimeValue): Pair<Boolean, FunctionDeclarationNode?> {
         val declaredName = clazz!!.findMemberPropertyDeclaredName(name, inThisClassOnly = true)
-            ?: clazz!!.findInterfaceMemberPropertyDeclaredName(name)?.takeIf { memberPropertyValues.containsKey(it) }
+            ?: (if (clazz!!.superInterfaces.isNotEmpty()) clazz!!.findInterfaceMemberPropertyDeclaredName(name)?.takeIf { memberPropertyValues.containsKey(it) } else null)
             ?: return parentInstance?.assign(interpreter = interpreter, name = name, value = value)
             ?: throw RuntimeException("Property $name is not defined in class ${clazz!!.fullQualifiedName}")
 
@@ -196,7 +210,7 @@ open class ClassInstance(
      */
     fun read(interpreter: Interpreter? = null, name: String): Any {
         val declaredName = clazz!!.findMemberPropertyDeclaredName(name, inThisClassOnly = true)
-            ?: clazz!!.findInterfaceMemberPropertyDeclaredName(name)?.takeIf { memberPropertyValues.containsKey(it) }
+            ?: (if (clazz!!.superInterfaces.isNotEmpty()) clazz!!.findInterfaceMemberPropertyDeclaredName(name)?.takeIf { memberPropertyValues.containsKey(it) } else null)
             ?: return parentInstance?.read(interpreter = interpreter, name = name)
             ?: throw RuntimeException("Property $name is not defined in class ${clazz!!.fullQualifiedName}")
 
@@ -207,7 +221,7 @@ open class ClassInstance(
 
     fun getPropertyHolder(name: String): RuntimeValueAccessor? {
         val declaredName = clazz!!.findMemberPropertyDeclaredName(name, inThisClassOnly = true)
-            ?: clazz!!.findInterfaceMemberPropertyDeclaredName(name)?.takeIf { memberPropertyValues.containsKey(it) }
+            ?: (if (clazz!!.superInterfaces.isNotEmpty()) clazz!!.findInterfaceMemberPropertyDeclaredName(name)?.takeIf { memberPropertyValues.containsKey(it) } else null)
             ?: return parentInstance?.getPropertyHolder(name)
             ?: throw RuntimeException("Property $name is not declared in class ${clazz!!.fullQualifiedName}")
 

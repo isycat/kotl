@@ -126,14 +126,20 @@ data object StarType : DataType {
     override fun copyOf(isNullable: Boolean): DataType = this
 
     override fun isAssignableFrom(other: DataType): Boolean {
-        return true
+        return other is NothingType && !other.isNullable
     }
 }
 
 /**
  * @param superTypes It should contain a flattened and non-repetitive list of all super classes and interfaces
  */
-open class ObjectType(val clazz: ClassDefinition, val arguments: List<DataType>, override val isNullable: Boolean = false, val superTypes: List<ObjectType>) : DataType {
+open class ObjectType(
+    val clazz: ClassDefinition,
+    val arguments: List<DataType>,
+    override val isNullable: Boolean = false,
+    val superTypes: List<ObjectType>,
+    val argumentVariances: List<TypeVariance> = emptyList(),
+) : DataType {
     init {
         if (superTypes.distinctBy { it.name }.size != superTypes.size) {
             throw RuntimeException("superTypes of type ${clazz.fullQualifiedName} have repeated types")
@@ -145,7 +151,17 @@ open class ObjectType(val clazz: ClassDefinition, val arguments: List<DataType>,
     private val className: String = clazz.fullQualifiedName.removeSuffix("?")
     override val name: String = className
     override val descriptiveName: String = "${className}${
-        arguments.emptyToNull()?.let { "<${it.joinToString(", ") { it.descriptiveName }}>" } ?: ""
+        arguments.emptyToNull()?.let { args ->
+            "<${args.mapIndexed { idx, arg ->
+                val v = argumentVariances.getOrNull(idx) ?: TypeVariance.INVARIANT
+                val prefix = when (v) {
+                    TypeVariance.OUT -> "out "
+                    TypeVariance.IN -> "in "
+                    TypeVariance.INVARIANT -> ""
+                }
+                "$prefix${arg.descriptiveName}"
+            }.joinToString(", ")}>"
+        } ?: ""
     }${if (isNullable) "?" else ""}"
 
     val superTypeNames = superTypes.map { it.descriptiveName }.toSet()
@@ -155,8 +171,15 @@ open class ObjectType(val clazz: ClassDefinition, val arguments: List<DataType>,
         arguments: List<DataType> = this.arguments,
         isNullable: Boolean = this.isNullable,
         superTypes: List<ObjectType> = this.superTypes,
+        argumentVariances: List<TypeVariance> = this.argumentVariances,
     ): ObjectType {
-        return ObjectType(clazz = clazz, arguments = arguments, isNullable = isNullable, superTypes = superTypes)
+        return ObjectType(
+            clazz = clazz,
+            arguments = arguments,
+            isNullable = isNullable,
+            superTypes = superTypes,
+            argumentVariances = argumentVariances,
+        )
     }
 
 
@@ -206,13 +229,25 @@ open class ObjectType(val clazz: ClassDefinition, val arguments: List<DataType>,
         if (otherType.clazz.fullQualifiedName.removeSuffix("?") != clazz.fullQualifiedName.removeSuffix("?")) return false
         if (otherType.arguments.size != arguments.size) throw RuntimeException("runtime type argument mismatch")
         return arguments.withIndex().all {
+            val expectedArg = it.value
             val otherTypeArg = otherType.arguments[it.index]
-            it.value == StarType || it.value == otherTypeArg
-                || (otherTypeArg is RepeatedType && it.value.isAssignableFrom(otherTypeArg))
-                || (it.value is TypeParameterType && (
-                    (otherTypeArg is TypeParameterType && otherTypeArg.nameWithNullable == it.value.nameWithNullable)
-                    || (it.value as TypeParameterType).upperBound.isAssignableFrom(otherTypeArg))
-                )
+            val declVar = clazz.typeParameters.getOrNull(it.index)?.variance ?: TypeVariance.INVARIANT
+            val useVar = argumentVariances.getOrNull(it.index) ?: TypeVariance.INVARIANT
+            val effectiveVar = if (useVar != TypeVariance.INVARIANT) useVar else declVar
+            val otherUseVar = otherType.argumentVariances.getOrNull(it.index) ?: TypeVariance.INVARIANT
+            when {
+                expectedArg == StarType -> true
+                otherTypeArg is RepeatedType && expectedArg.isAssignableFrom(otherTypeArg) -> true
+                expectedArg is TypeParameterType && (
+                    (otherTypeArg is TypeParameterType && otherTypeArg.nameWithNullable == expectedArg.nameWithNullable) ||
+                        expectedArg.upperBound.isAssignableFrom(otherTypeArg)
+                ) -> true
+                effectiveVar == TypeVariance.OUT ->
+                    otherUseVar != TypeVariance.IN && expectedArg.isAssignableFrom(otherTypeArg)
+                effectiveVar == TypeVariance.IN ->
+                    otherUseVar != TypeVariance.OUT && otherTypeArg.isAssignableFrom(expectedArg)
+                else -> otherUseVar == TypeVariance.INVARIANT && expectedArg == otherTypeArg
+            }
         }
 //        return other is ObjectType &&
 //                other.clazz.fullQualifiedName == clazz.fullQualifiedName &&
@@ -272,7 +307,20 @@ open class ObjectType(val clazz: ClassDefinition, val arguments: List<DataType>,
             return true
         }
         return otherType == null || arguments.withIndex().all {
-            it.value.isConvertibleFrom(otherType.arguments[it.index])
+            val expectedArg = it.value
+            val actualArg = otherType.arguments[it.index]
+            val declVar = clazz.typeParameters.getOrNull(it.index)?.variance ?: TypeVariance.INVARIANT
+            val useVar = argumentVariances.getOrNull(it.index) ?: TypeVariance.INVARIANT
+            val effectiveVar = if (useVar != TypeVariance.INVARIANT) useVar else declVar
+            val otherUseVar = otherType.argumentVariances.getOrNull(it.index) ?: TypeVariance.INVARIANT
+            when {
+                expectedArg == StarType -> true
+                effectiveVar == TypeVariance.IN ->
+                    otherUseVar != TypeVariance.OUT && actualArg.isConvertibleFrom(expectedArg)
+                effectiveVar == TypeVariance.OUT ->
+                    otherUseVar != TypeVariance.IN && expectedArg.isConvertibleFrom(actualArg)
+                else -> otherUseVar == TypeVariance.INVARIANT && expectedArg.isConvertibleFrom(actualArg)
+            }
         }
     }
 
@@ -298,14 +346,16 @@ open class ObjectType(val clazz: ClassDefinition, val arguments: List<DataType>,
         return TypeNode(
             position = SourcePosition.NONE,
             name = name,
-            arguments = arguments.map {
-                if (isResolveTypeArguments) {
-                    it.toTypeNode()
-                } else if (it is RepeatedType) {
-                    TypeNode.createRepeatedTypeNode(it.realTypeDescriptiveName)
+            arguments = arguments.mapIndexed { idx, arg ->
+                val v = argumentVariances.getOrNull(idx) ?: TypeVariance.INVARIANT
+                val tn = if (isResolveTypeArguments) {
+                    arg.toTypeNode()
+                } else if (arg is RepeatedType) {
+                    TypeNode.createRepeatedTypeNode(arg.realTypeDescriptiveName)
                 } else {
-                    TypeNode.createRepeatedTypeNode(it.nameWithNullable)
+                    TypeNode.createRepeatedTypeNode(arg.nameWithNullable)
                 }
+                if (v != TypeVariance.INVARIANT) tn.withVariance(v) else tn
             }.emptyToNull(),
             isNullable = isNullable
         )
@@ -322,6 +372,8 @@ open class ObjectType(val clazz: ClassDefinition, val arguments: List<DataType>,
         })
     }
 
+    private fun varianceAt(i: Int): TypeVariance = argumentVariances.getOrNull(i) ?: TypeVariance.INVARIANT
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other is RepeatedType) {
@@ -337,6 +389,9 @@ open class ObjectType(val clazz: ClassDefinition, val arguments: List<DataType>,
         if (arguments != other.arguments) return false
         if (isNullable != other.isNullable) return false
         if (name != other.name) return false
+        for (i in arguments.indices) {
+            if (varianceAt(i) != other.varianceAt(i)) return false
+        }
 
         return true
     }
@@ -346,6 +401,9 @@ open class ObjectType(val clazz: ClassDefinition, val arguments: List<DataType>,
         result = 31 * result + arguments.hashCode()
         result = 31 * result + isNullable.hashCode()
         result = 31 * result + name.hashCode()
+        for (i in arguments.indices) {
+            result = 31 * result + varianceAt(i).hashCode()
+        }
         return result
     }
 
@@ -432,7 +490,7 @@ data class TypeParameterType(
 
     override fun isConvertibleFrom(other: DataType, isResolveTypeArguments: Boolean): Boolean {
         if (isAssignableFrom(other)) return true
-        return upperBound.isConvertibleFrom(other)
+        return upperBound.copyOf(isNullable = upperBound.isNullable || isNullable).isConvertibleFrom(other, isResolveTypeArguments)
     }
 
     override fun isAssignableFrom(other: DataType): Boolean {
@@ -463,12 +521,18 @@ data class FunctionType(val arguments: List<DataType>, val returnType: DataType,
 
         if (returnType is UnresolvedType || other.returnType is UnresolvedType) return true
 
-        // val f: (Int) -> Any = (g as (Int) -> Int)
+        if ((receiverType == null) != (other.receiverType == null)) return false
+        if (receiverType != null && receiverType !is UnresolvedType && other.receiverType !is UnresolvedType) {
+            if (!other.receiverType!!.isAssignableFrom(receiverType)) return false
+        }
+
+        // val f: (Int) -> Any = (g as (Int) -> Int) (covariant return)
         if (!returnType.isAssignableFrom(other.returnType)) return false
         if (arguments.size != other.arguments.size) return false
         arguments.forEachIndexed { i, _ ->
-            // val f: (Any) -> Unit = (g as (Int) -> Unit)
-            if (!arguments[i].isAssignableFrom(other.arguments[i])) {
+            if (arguments[i] is UnresolvedType || other.arguments[i] is UnresolvedType) return@forEachIndexed
+            // Contravariant parameters: `(Int) -> R` accepts `(Any) -> R`, NOT vice versa!
+            if (!other.arguments[i].isAssignableFrom(arguments[i])) {
                 return false
             }
         }
@@ -482,10 +546,28 @@ data class FunctionType(val arguments: List<DataType>, val returnType: DataType,
 
         if (returnType is UnresolvedType || other.returnType is UnresolvedType) return true
 
-        if (!returnType.isConvertibleFrom(other.returnType)) return false
+        if ((receiverType == null) != (other.receiverType == null)) return false
+        if (receiverType != null && receiverType !is UnresolvedType && other.receiverType !is UnresolvedType) {
+            val recvOk = if (receiverType is TypeParameterType || receiverType is RepeatedType) {
+                receiverType.isConvertibleFrom(other.receiverType!!, isResolveTypeArguments)
+            } else {
+                other.receiverType!!.isConvertibleFrom(receiverType, isResolveTypeArguments)
+            }
+            if (!recvOk) return false
+        }
+
+        if (!returnType.isConvertibleFrom(other.returnType, isResolveTypeArguments)) return false
         if (arguments.size != other.arguments.size) return false
         arguments.forEachIndexed { i, _ ->
-            if (!arguments[i].isConvertibleFrom(other.arguments[i])) {
+            val expectedParam = arguments[i]
+            val actualParam = other.arguments[i]
+            if (expectedParam is UnresolvedType || actualParam is UnresolvedType) return@forEachIndexed
+            val paramOk = if (expectedParam is TypeParameterType || expectedParam is RepeatedType) {
+                expectedParam.isConvertibleFrom(actualParam, isResolveTypeArguments)
+            } else {
+                actualParam.isConvertibleFrom(expectedParam, isResolveTypeArguments)
+            }
+            if (!paramOk) {
                 return false
             }
         }

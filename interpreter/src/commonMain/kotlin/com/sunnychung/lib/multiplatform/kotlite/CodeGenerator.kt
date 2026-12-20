@@ -50,6 +50,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.PropertyAccessorsNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ReturnNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ScriptNode
+import com.sunnychung.lib.multiplatform.kotlite.model.SecondaryConstructorNode
 import com.sunnychung.lib.multiplatform.kotlite.model.StringFieldIdentifierNode
 import com.sunnychung.lib.multiplatform.kotlite.model.StringLiteralNode
 import com.sunnychung.lib.multiplatform.kotlite.model.StringNode
@@ -113,6 +114,7 @@ open class CodeGenerator(protected val node: ASTNode, val isPrintDebugInfo: Bool
             is DestructuringDeclarationNode -> (listOf(holder) + parts).joinToString("\n") { it.generate() }
             is DeclarationsNode -> nodes.joinToString("\n") { it.generate() }
             is TypeAliasDeclarationNode -> "typealias $name = ${targetType.generate()}"
+            is SecondaryConstructorNode -> "constructor(${valueParameters.joinToString(", ") { it.generate() }})"
             is CallableReferenceNode -> "${receiver?.name.orEmpty()}::$name"
             is PropertyDeclarationNode -> this.generate()
             is ReturnNode -> this.generate()

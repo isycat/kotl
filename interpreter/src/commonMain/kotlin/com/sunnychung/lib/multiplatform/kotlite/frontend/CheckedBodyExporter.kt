@@ -13,6 +13,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.CatchNode
 import com.sunnychung.lib.multiplatform.kotlite.model.CharNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ClassDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ClassModifier
+import com.sunnychung.lib.multiplatform.kotlite.model.ConstructorDelegationKind
 import com.sunnychung.lib.multiplatform.kotlite.model.ContinueNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DeclarationsNode
 import com.sunnychung.lib.multiplatform.kotlite.model.DestructuringDeclarationNode
@@ -40,6 +41,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.NullNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ReturnNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ScriptNode
+import com.sunnychung.lib.multiplatform.kotlite.model.SecondaryConstructorNode
 import com.sunnychung.lib.multiplatform.kotlite.model.SourcePosition
 import com.sunnychung.lib.multiplatform.kotlite.model.StringLiteralNode
 import com.sunnychung.lib.multiplatform.kotlite.model.StringNode
@@ -109,6 +111,7 @@ import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedWhenConditionV
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedWhenEntryV1
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedWhenV1
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedWhileV1
+import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.DeclarationKind
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.SourceSpan
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.SymbolVisibility
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.TOOLING_API_VERSION
@@ -130,9 +133,19 @@ internal object CheckedBodyExporter {
 
         private val idByTransformedRef = LinkedHashMap<String, String>()
         private val memberIdByOwnerAndRef = LinkedHashMap<String, String>()
+        private val interfaceFqns = HashSet<String>()
+        private val classFqns = HashSet<String>()
 
         fun run(): CheckedProgramGraphV1 {
             val view = SideTableCollector.collect(program)
+            for (decl in view.declarations) {
+                val fqn = if (decl.packageName.isEmpty()) decl.name else "${decl.packageName}.${decl.name}"
+                when (decl.kind) {
+                    DeclarationKind.INTERFACE -> interfaceFqns += fqn
+                    DeclarationKind.CLASS, DeclarationKind.OBJECT -> classFqns += fqn
+                    else -> {}
+                }
+            }
 
             when (val root = program.rootNode) {
                 is ScriptNode -> root.nodes.forEach { preindexNode(it, "<script>", "", null) }
@@ -423,7 +436,34 @@ internal object CheckedBodyExporter {
                 is CallableReferenceNode -> {
                     val lowered = node.lambda
                     if (lowered != null) {
-                        exportExpr(lowered)
+                        val lambdaExpr = exportExpr(lowered)
+                        val bound = node.boundReceiver
+                        val capturedRef = node.boundReceiverCapturedRef
+                        if (bound != null && capturedRef != null) {
+                            val boundExported = exportExpr(bound)
+                            CheckedBlockExprV1(
+                                block = CheckedBlockV1(
+                                    statements = listOf(
+                                        CheckedVarDeclV1(
+                                            name = capturedRef,
+                                            transformedRefName = capturedRef,
+                                            type = boundExported.type,
+                                            isMutable = false,
+                                            initialValue = boundExported,
+                                            span = spanOf(bound.position),
+                                        ),
+                                        CheckedExprStmtV1(lambdaExpr, sp),
+                                    ),
+                                    returnType = lambdaExpr.type,
+                                    isExpressionBody = true,
+                                    span = sp,
+                                ),
+                                type = lambdaExpr.type,
+                                span = sp,
+                            )
+                        } else {
+                            lambdaExpr
+                        }
                     } else {
                         CheckedUnsupportedExprV1("CallableReference", "${(node.receiver ?: node.resolvedUnboundReceiver)?.name.orEmpty()}::${node.name}", span = sp)
                     }
@@ -660,17 +700,70 @@ internal object CheckedBodyExporter {
 
         private fun exportClass(cls: ClassDeclarationNode, moduleId: String, pkg: String, isObject: Boolean): CheckedClassV1 {
             val id = classId(moduleId, pkg, cls)
-            val superClassFqn = cls.superInvocations?.firstNotNullOfOrNull { sup ->
+            val secondaryCtors = cls.declarations.filterIsInstance<SecondaryConstructorNode>()
+            var superClassFqn = cls.superInvocations?.firstNotNullOfOrNull { sup ->
                 (sup as? FunctionCallNode)?.let { (it.function as? TypeNode)?.let { t -> t.transformedRefName ?: t.name } }
             }
-            val superInterfaceFqns = cls.superInvocations?.mapNotNull { sup ->
-                (sup as? TypeNode)?.let { t -> t.transformedRefName ?: t.name }
-            }.orEmpty()
+            val delegatedSuperFromCtor = secondaryCtors.firstNotNullOfOrNull { sc ->
+                if (sc.delegationKind == ConstructorDelegationKind.SUPER || sc.delegationKind == ConstructorDelegationKind.NONE) {
+                    (sc.delegatedCall?.function as? TypeNode)?.let { it.transformedRefName ?: it.name }
+                } else null
+            }
+            val superInterfaceFqns = mutableListOf<String>()
+            cls.superInvocations?.filterIsInstance<TypeNode>()?.forEach { t ->
+                val fqn = t.transformedRefName ?: t.name
+                val isBareSuperClass = !cls.isInterface && superClassFqn == null && (
+                    fqn == delegatedSuperFromCtor ||
+                        (fqn !in interfaceFqns && (fqn in classFqns || env.builtinsForAnalysis?.table?.findClass(fqn)?.first?.isInterface == false))
+                    )
+                if (isBareSuperClass) {
+                    superClassFqn = fqn
+                } else {
+                    superInterfaceFqns += fqn
+                }
+            }
             val memberProps = cls.declarations.filterIsInstance<PropertyDeclarationNode>().map {
                 exportProperty(it, moduleId, pkg, cls.fullQualifiedName)
             }
             val memberFns = cls.declarations.filterIsInstance<FunctionDeclarationNode>().map {
                 exportFunction(it, moduleId, pkg, cls.fullQualifiedName)
+            } + secondaryCtors.mapIndexed { idx, sc ->
+                val params = sc.valueParameters.map { p ->
+                    CheckedParamV1(
+                        name = p.name,
+                        transformedRefName = p.transformedRefName ?: p.name,
+                        type = typeOf(runCatching { p.type }.getOrNull()),
+                        defaultValue = p.defaultValue?.let(::exportExpr),
+                        isVararg = FunctionValueParameterModifier.vararg in p.modifiers,
+                        span = spanOf(p.position),
+                    )
+                }
+                val paramSig = sc.valueParameters.joinToString(",") { canonicalTypeSig(runCatching { it.type }.getOrNull()) }
+                val ctorBodyStmts = buildList {
+                    sc.delegatedCall?.let { dc -> add(CheckedExprStmtV1(exportCall(dc), spanOf(dc.position))) }
+                    sc.body?.let { b -> addAll(b.statements.flatMap(::exportStmtList)) }
+                }
+                CheckedFunctionV1(
+                    id = "${declIdPrefix(moduleId, pkg)}${cls.fullQualifiedName}.<init>($paramSig)",
+                    transformedRefName = sc.transformedRefName ?: "${cls.fullQualifiedName}#ctor$idx",
+                    moduleId = moduleId,
+                    packageName = pkg,
+                    name = "<init>",
+                    receiverType = null,
+                    typeParameters = emptyList(),
+                    parameters = params,
+                    returnType = CheckedTypeV1(cls.fullQualifiedName, emptyList(), false),
+                    modifiers = setOf("constructor"),
+                    visibility = visOf(sc.visibility),
+                    isExpressionBody = false,
+                    body = CheckedBlockV1(
+                        statements = ctorBodyStmts,
+                        returnType = CheckedTypeV1.UNIT,
+                        isExpressionBody = false,
+                        span = spanOf(sc.position),
+                    ),
+                    span = spanOf(sc.position),
+                )
             }
             cls.declarations.filterIsInstance<ClassDeclarationNode>().filter { it.isCompanionObject }.forEach { comp ->
                 classes += exportClass(comp, moduleId, pkg, isObject = true)

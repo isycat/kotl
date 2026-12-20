@@ -4,6 +4,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.FunctionTypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.SourcePosition
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeParameterNode
+import com.sunnychung.lib.multiplatform.kotlite.model.TypeVariance
 
 fun TypeNode.resolveGenericParameterType(typeParameters: List<TypeParameterNode>): TypeNode {
     if (typeParameters.isEmpty()) return this
@@ -59,6 +60,7 @@ fun TypeNode.resolveGenericParameterTypeToUpperBound(typeParameters: List<TypePa
                         genericResolvedType.arguments/*?.map { resolve(it) }*/, // resolving generic type's argument may cause infinite loop, but it is not needed as there is no case 3
                         genericResolvedType.isNullable || type.isNullable,
                         transformedRefName = genericResolvedType.transformedRefName,
+                        variance = if (type.variance != TypeVariance.INVARIANT) type.variance else genericResolvedType.variance,
                     )
                 }
             } else { // case 2
@@ -68,6 +70,7 @@ fun TypeNode.resolveGenericParameterTypeToUpperBound(typeParameters: List<TypePa
                     type.arguments?.map { resolve(it) },
                     type.isNullable,
                     transformedRefName = type.transformedRefName,
+                    variance = type.variance,
                 )
             }
         }

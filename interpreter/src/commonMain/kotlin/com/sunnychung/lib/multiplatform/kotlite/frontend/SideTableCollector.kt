@@ -55,6 +55,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.PropertyDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyModifier
 import com.sunnychung.lib.multiplatform.kotlite.model.ReturnNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ScriptNode
+import com.sunnychung.lib.multiplatform.kotlite.model.SecondaryConstructorNode
 import com.sunnychung.lib.multiplatform.kotlite.model.SourcePosition
 import com.sunnychung.lib.multiplatform.kotlite.model.StringLiteralNode
 import com.sunnychung.lib.multiplatform.kotlite.model.StringNode
@@ -614,6 +615,23 @@ internal object SideTableCollector {
                     if (node.operator == "!!") {
                         addFeature(acc, moduleId, "checks.null-assertion")
                     }
+                    fun walkIndexAssignIfPresent() {
+                        node.indexAssignCall?.let { setCall ->
+                            addFeature(acc, moduleId, "calls.operator-overloading")
+                            val setRef = setCall.functionRefName ?: "set"
+                            val setTargetId = setCall.resolvedOwnerTypeName?.let { memberIdByOwnerAndRef["$it::$setRef"] }
+                                ?: idByTransformedRef[setRef]
+                                ?: env.findBuiltinApiId(setRef)
+                                ?: setRef
+                            implicitOps += ImplicitOpRecord(
+                                callerDeclarationId = callerId,
+                                kind = ImplicitOpKind.OPERATOR_CALL,
+                                targetId = setTargetId,
+                                span = spanOf(node.position),
+                            )
+                            walkExprOrStmt(setCall, acc, moduleId, callerId)
+                        }
+                    }
                     node.call?.let { opCall ->
                         addFeature(acc, moduleId, "calls.operator-overloading")
                         val targetRef = opCall.functionRefName ?: node.operator
@@ -628,9 +646,11 @@ internal object SideTableCollector {
                             span = spanOf(node.position),
                         )
                         walkExprOrStmt(opCall, acc, moduleId, callerId)
+                        walkIndexAssignIfPresent()
                         return
                     }
                     walkExprOrStmt(node.node, acc, moduleId, callerId)
+                    walkIndexAssignIfPresent()
                     recordTypeFeatures(node.type, acc, moduleId)
                 }
                 is IndexOpNode -> {
@@ -725,6 +745,14 @@ internal object SideTableCollector {
                             span = spanOf(node.position),
                         )
                         walkExprOrStmt(opCall, acc, moduleId, callerId)
+                        if (node.operator != "=") {
+                            (node.subject as? IndexOpNode)?.call?.let { getCall ->
+                                walkExprOrStmt(getCall, acc, moduleId, callerId)
+                            }
+                            if (!walkedSubjectAndValue) {
+                                walkExprOrStmt(node.value, acc, moduleId, callerId)
+                            }
+                        }
                         return
                     }
                     if (!walkedSubjectAndValue) {
@@ -883,6 +911,12 @@ internal object SideTableCollector {
                     }
                 }
                 is FunctionDeclarationNode -> {
+                    if (FunctionModifier.tailrec in node.modifiers) {
+                        addFeature(acc, moduleId, "calls.tailrec")
+                    }
+                    if (FunctionModifier.inline in node.modifiers) {
+                        addFeature(acc, moduleId, "calls.inline")
+                    }
                     node.valueParameters.forEach { vp ->
                         vp.transformedRefName?.let { mutabilityByRef[it] = false }
                         recordTypeFeatures(vp.declaredType ?: vp.inferredType, acc, moduleId)
@@ -899,10 +933,32 @@ internal object SideTableCollector {
                 is ClassDeclarationNode -> {
                     when {
                         node.isCompanionObject -> addFeature(acc, moduleId, "syntax.companion-object")
+                        node.isFunInterface -> addFeature(acc, moduleId, "syntax.fun-interface")
                         node.isInterface -> addFeature(acc, moduleId, "syntax.interface")
+                        node.isValue -> addFeature(acc, moduleId, "syntax.value-class")
                         else -> addFeature(acc, moduleId, "syntax.class")
                     }
                     node.declarations.forEach { walkExprOrStmt(it, acc, moduleId, callerId) }
+                }
+                is SecondaryConstructorNode -> {
+                    addFeature(acc, moduleId, "syntax.secondary-constructor")
+                    if (node.visibility != VisibilityModifier.PUBLIC) {
+                        addFeature(acc, moduleId, "syntax.visibility")
+                    }
+                    node.valueParameters.forEach { vp ->
+                        vp.transformedRefName?.let { mutabilityByRef[it] = false }
+                        recordTypeFeatures(vp.declaredType ?: vp.inferredType, acc, moduleId)
+                        if (vp.defaultValue != null) {
+                            addFeature(acc, moduleId, "syntax.default-arguments")
+                            walkExprOrStmt(vp.defaultValue, acc, moduleId, callerId)
+                        }
+                        if (FunctionValueParameterModifier.vararg in vp.modifiers) {
+                            addFeature(acc, moduleId, "syntax.vararg")
+                        }
+                    }
+                    node.delegatedCall?.let { walkExprOrStmt(it, acc, moduleId, callerId) }
+                        ?: node.delegationArguments.forEach { walkExprOrStmt(it.value, acc, moduleId, callerId) }
+                    walkExprOrStmt(node.body, acc, moduleId, callerId)
                 }
                 is DeclarationsNode -> node.nodes.forEach { walkExprOrStmt(it, acc, moduleId, callerId) }
                 is ClassInstanceInitializerNode -> walkExprOrStmt(node.block, acc, moduleId, callerId)
@@ -994,11 +1050,13 @@ internal object SideTableCollector {
                         node.isCompanionObject -> addFeature(acc, moduleId, "syntax.companion-object")
                         isObjectClass || node.isObject -> addFeature(acc, moduleId, "syntax.object")
                         node.isInterface -> {
-                            addFeature(acc, moduleId, "syntax.interface")
+                            if (node.isFunInterface) addFeature(acc, moduleId, "syntax.fun-interface")
+                            else addFeature(acc, moduleId, "syntax.interface")
                             if (node.isSealed) addFeature(acc, moduleId, "syntax.sealed-class")
                         }
                         ClassModifier.enum in node.modifiers -> addFeature(acc, moduleId, "syntax.enum-class")
                         node.isData -> addFeature(acc, moduleId, "syntax.data-class")
+                        node.isValue -> addFeature(acc, moduleId, "syntax.value-class")
                         node.isSealed -> addFeature(acc, moduleId, "syntax.sealed-class")
                         else -> addFeature(acc, moduleId, "syntax.class")
                     }
@@ -1095,6 +1153,12 @@ internal object SideTableCollector {
                     }
                     if (FunctionModifier.infix in node.modifiers) {
                         addFeature(acc, moduleId, "calls.infix")
+                    }
+                    if (FunctionModifier.tailrec in node.modifiers) {
+                        addFeature(acc, moduleId, "calls.tailrec")
+                    }
+                    if (FunctionModifier.inline in node.modifiers) {
+                        addFeature(acc, moduleId, "calls.inline")
                     }
                     node.valueParameters.forEach { vp ->
                         vp.transformedRefName?.let { mutabilityByRef[it] = false }

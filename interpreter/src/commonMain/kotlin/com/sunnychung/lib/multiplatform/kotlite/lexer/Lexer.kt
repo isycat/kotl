@@ -267,10 +267,35 @@ open class Lexer(val filename: String, val code: String, val isParseComment: Boo
             'l' -> throw ParseException(position = makeSourcePosition(), message = "Use uppercase `L` instead of `l` for Long literals.")
             'd', 'D' -> throw ParseException(position = makeSourcePosition(), message = "Suffix `$c` is not valid in Kotlin number literals.")
             else -> {
-                if (!allowFloat && c.isNumberSuffixTailChar()) {
-                    throw ParseException(position = makeSourcePosition(), message = "Invalid character `$c` in integer literal.")
+                if (!allowFloat) {
+                    if (c.isNumberSuffixTailChar()) {
+                        throw ParseException(position = makeSourcePosition(), message = "Invalid character `$c` in integer literal.")
+                    }
+                    ""
+                } else {
+                    when {
+                        c == '_' -> {
+                            var ahead = 0
+                            while (nextChar(ahead) == '_') ahead++
+                            val after = nextChar(ahead)
+                            if (after != null && (after.isLetterOrDigit() || after == '.')) {
+                                throw ParseException(position = makeSourcePosition(), message = "Invalid underscore in number literal.")
+                            }
+                            ""
+                        }
+                        c == 'e' || c == 'E' -> {
+                            val next = nextChar()
+                            if (next != null && (next.isNumberSuffixTailChar() || next == '+' || next == '-')) {
+                                throw ParseException(position = makeSourcePosition(), message = "Invalid exponent in number literal.")
+                            }
+                            ""
+                        }
+                        c.isNumberSuffixTailChar() -> {
+                            throw ParseException(position = makeSourcePosition(), message = "Invalid character `$c` in number literal.")
+                        }
+                        else -> ""
+                    }
                 }
-                ""
             }
         }
     }
@@ -347,6 +372,9 @@ open class Lexer(val filename: String, val code: String, val isParseComment: Boo
                     'L', 'l', 'u', 'U', 'd', 'D' ->
                         throw ParseException(position = makeSourcePosition(), message = "Invalid suffix `$c` on floating-point literal `$written`.")
                     else -> {
+                        if (c != null && c.isNumberSuffixTailChar()) {
+                            throw ParseException(position = makeSourcePosition(), message = "Invalid suffix `$c` on floating-point literal `$written`.")
+                        }
                         val value = written.toDoubleOrNull()?.takeIf { it.isFinite() }
                             ?: throw ParseException(position = makeSourcePosition(), message = "Double `$written` is out of range.")
                         return Token(TokenType.Double, value, position, makeSourcePosition())

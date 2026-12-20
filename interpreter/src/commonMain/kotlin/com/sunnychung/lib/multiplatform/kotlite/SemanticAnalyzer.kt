@@ -42,6 +42,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.ClassMemberReferenceNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ClassModifier
 import com.sunnychung.lib.multiplatform.kotlite.model.ClassParameterNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ClassPrimaryConstructorNode
+import com.sunnychung.lib.multiplatform.kotlite.model.ConstructorDelegationKind
 import com.sunnychung.lib.multiplatform.kotlite.model.ClassTypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ConstFoldedValue
 import com.sunnychung.lib.multiplatform.kotlite.model.ContinueNode
@@ -106,10 +107,12 @@ import com.sunnychung.lib.multiplatform.kotlite.model.ReturnNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ScopeType
 import com.sunnychung.lib.multiplatform.kotlite.model.ScopeType.Companion.isLoop
 import com.sunnychung.lib.multiplatform.kotlite.model.ScriptNode
+import com.sunnychung.lib.multiplatform.kotlite.model.SecondaryConstructorNode
 import com.sunnychung.lib.multiplatform.kotlite.model.SearchFunctionModifier
 import com.sunnychung.lib.multiplatform.kotlite.model.SemanticAnalyzerSymbolTable
 import com.sunnychung.lib.multiplatform.kotlite.model.SemanticDummyRuntimeValue
 import com.sunnychung.lib.multiplatform.kotlite.model.SourcePosition
+import com.sunnychung.lib.multiplatform.kotlite.model.StarType
 import com.sunnychung.lib.multiplatform.kotlite.model.StringFieldIdentifierNode
 import com.sunnychung.lib.multiplatform.kotlite.model.StringLiteralNode
 import com.sunnychung.lib.multiplatform.kotlite.model.StringNode
@@ -122,6 +125,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.TypeAliasDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeParameterNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeParameterType
+import com.sunnychung.lib.multiplatform.kotlite.model.TypeVariance
 import com.sunnychung.lib.multiplatform.kotlite.model.UnaryOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.UnitType
 import com.sunnychung.lib.multiplatform.kotlite.model.UserTypeAliasDefinition
@@ -175,6 +179,598 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     internal val preRegisteredTypeAliases = mutableSetOf<TypeAliasDeclarationNode>()
     private var forbidBackingFieldPropertyName: String? = null
     private val lambdaReturnTypesStack = ArrayDeque<MutableList<TypeNode>>()
+    private data class ClosureReturnFrame(val scope: SymbolTable, val label: String?, val allowCrossReturn: Boolean, val returnTypes: MutableList<TypeNode>)
+    private val closureReturnFrames = ArrayDeque<ClosureReturnFrame>()
+    private val pendingSealedSubtypesByParent = mutableMapOf<String, MutableList<String>>()
+    private val pendingSealedParentNames = mutableSetOf<String>()
+    private val activeReifiedTypeParams = mutableSetOf<String>()
+    private data class NonLocalReturnFrame(val returnAddress: String?, val returnType: DataType?, val allowed: Boolean)
+    private val nonLocalReturnStack = ArrayDeque<NonLocalReturnFrame>()
+
+    init {
+        val charger: () -> Unit = {
+            if (enforceFrontendBudget) {
+                frontendBudget?.chargeAnalysisWork(1L, SourcePosition.NONE)
+            }
+        }
+        builtinSymbolTable.analysisWorkCharger = charger
+        symbolTable.analysisWorkCharger = charger
+    }
+
+    private fun checkTailrecFunction(fn: FunctionDeclarationNode) {
+        if (FunctionModifier.abstract in fn.modifiers || fn.body == null) {
+            throw SemanticException(fn.position, "`tailrec` modifier is not applicable to abstract functions")
+        }
+        val enclosingClass = enclosingClassStack.lastOrNull()
+        val isEffectivelyOpen = FunctionModifier.open in fn.declaredModifiers ||
+            (FunctionModifier.open in fn.modifiers && (enclosingClass == null || ClassModifier.open in enclosingClass.modifiers))
+        if (isEffectivelyOpen) {
+            throw SemanticException(fn.position, "`tailrec` modifier is not applicable to `open` functions")
+        }
+        val selfRef = fn.transformedRefName ?: return
+        var tailCallCount = 0
+
+        fun isDirectSelfCall(call: FunctionCallNode): Boolean {
+            if (call.functionRefName != selfRef) return false
+            return when (val target = call.function) {
+                is VariableReferenceNode -> target.ownerRef == null || target.ownerRef!!.ownerRefName.startsWith("this")
+                is NavigationNode -> target.operator == "."
+                else -> false
+            }
+        }
+
+        fun walk(node: ASTNode?, inTailPos: Boolean, canReturnTail: Boolean) {
+            if (node == null) return
+            when (node) {
+                is BlockNode -> {
+                    node.statements.forEachIndexed { i, stmt ->
+                        walk(stmt, inTailPos && i == node.statements.lastIndex, canReturnTail)
+                    }
+                }
+                is ReturnNode -> {
+                    if (node.returnToLabel.isEmpty() && canReturnTail) {
+                        walk(node.value, inTailPos = true, canReturnTail = true)
+                    } else {
+                        walk(node.value, inTailPos = false, canReturnTail = false)
+                    }
+                }
+                is IfNode -> {
+                    walk(node.condition, inTailPos = false, canReturnTail = false)
+                    walk(node.trueBlock, inTailPos = inTailPos, canReturnTail = canReturnTail)
+                    walk(node.falseBlock, inTailPos = inTailPos, canReturnTail = canReturnTail)
+                }
+                is WhenNode -> {
+                    walk(node.subject?.value, inTailPos = false, canReturnTail = false)
+                    node.entries.forEach { entry ->
+                        entry.conditions.forEach { walk(it.expression, inTailPos = false, canReturnTail = false) }
+                        walk(entry.body, inTailPos = inTailPos, canReturnTail = canReturnTail)
+                    }
+                }
+                is TryNode -> {
+                    // Calls inside try/catch/finally are NEVER in tail position!
+                    walk(node.mainBlock, inTailPos = false, canReturnTail = false)
+                    node.catchBlocks.forEach { walk(it.block, inTailPos = false, canReturnTail = false) }
+                    walk(node.finallyBlock, inTailPos = false, canReturnTail = false)
+                }
+                is FunctionCallNode -> {
+                    node.arguments.forEach { walk(it.value, inTailPos = false, canReturnTail = false) }
+                    if (node.function is NavigationNode) {
+                        walk(node.function.subject, inTailPos = false, canReturnTail = false)
+                    } else if (node.function !is VariableReferenceNode && node.function !is TypeNode) {
+                        walk(node.function, inTailPos = false, canReturnTail = false)
+                    }
+                    if (node.operatorInvokeCall != null) {
+                        walk(node.operatorInvokeCall, inTailPos = false, canReturnTail = false)
+                    }
+                    if (isDirectSelfCall(node)) {
+                        if (!inTailPos) {
+                            throw SemanticException(node.position, "Recursive call to `tailrec` function `${fn.name}` is not in tail position")
+                        }
+                        node.isTailRecursiveCall = true
+                        tailCallCount++
+                    }
+                }
+                is BinaryOpNode -> {
+                    walk(node.node1, false, false)
+                    walk(node.node2, false, false)
+                }
+                is UnaryOpNode -> walk(node.node, false, false)
+                is ElvisOpNode -> {
+                    walk(node.primaryNode, false, false)
+                    walk(node.fallbackNode, false, false)
+                }
+                is AssignmentNode -> {
+                    walk(node.subject, false, false)
+                    walk(node.value, false, false)
+                }
+                is PropertyDeclarationNode -> {
+                    walk(node.initialValue, false, false)
+                    walk(node.delegate, false, false)
+                }
+                is DestructuringDeclarationNode -> walk(node.holder.initialValue, false, false)
+                is DeclarationsNode -> node.nodes.forEach { walk(it, false, false) }
+                is WhileNode -> {
+                    walk(node.condition, false, false)
+                    walk(node.body, false, canReturnTail)
+                }
+                is DoWhileNode -> {
+                    walk(node.body, false, canReturnTail)
+                    walk(node.condition, false, false)
+                }
+                is ForNode -> {
+                    walk(node.subject, false, false)
+                    walk(node.body, false, canReturnTail)
+                }
+                is NavigationNode -> walk(node.subject, false, false)
+                is IndexOpNode -> {
+                    walk(node.subject, false, false)
+                    node.arguments.forEach { walk(it, false, false) }
+                }
+                is InfixFunctionCallNode -> {
+                    walk(node.node1, false, false)
+                    walk(node.node2, false, false)
+                }
+                is AsOpNode -> walk(node.expression, false, false)
+                is ThrowNode -> walk(node.value, false, false)
+                is StringNode -> node.nodes.forEach { walk(it, false, false) }
+                is LambdaLiteralNode -> walk(node.body, false, false)
+                is FunctionDeclarationNode -> walk(node.body, false, false)
+                else -> {}
+            }
+        }
+
+        walk(fn.body, inTailPos = true, canReturnTail = true)
+        if (tailCallCount == 0) {
+            throw SemanticException(fn.position, "`tailrec` function `${fn.name}` contains no tail-recursive call")
+        }
+    }
+
+    private fun checkInlineParamNoEscape(fn: FunctionDeclarationNode) {
+        val inlineParamRefs = mutableMapOf<String, FunctionValueParameterNode>()
+        for (p in fn.valueParameters) {
+            val expanded = runCatching { currentScope.expandUserTypeAlias(p.type) }.getOrDefault(p.type)
+            if (expanded is FunctionTypeNode && FunctionValueParameterModifier.noinline !in p.modifiers) {
+                p.transformedRefName?.let { inlineParamRefs[it] = p }
+            }
+        }
+        if (inlineParamRefs.isEmpty()) return
+
+        fun checkNode(node: ASTNode?, insideNonInlineLambda: Boolean) {
+            if (node == null) return
+            when (node) {
+                is VariableReferenceNode -> {
+                    val param = node.transformedRefName?.let { inlineParamRefs[it] }
+                    if (param != null) {
+                        throw SemanticException(
+                            node.position,
+                            "Illegal usage of inline-parameter `${param.name}`. Add `noinline` modifier to the parameter declaration",
+                        )
+                    }
+                }
+                is FunctionCallNode -> {
+                    if (node.operatorInvokeCall != null) {
+                        checkNode(node.operatorInvokeCall, insideNonInlineLambda)
+                        return
+                    }
+                    // Direct call `p(...)` or `p.invoke(...)`: allowed if not inside a non-inline lambda (or if `p` is crossinline, allowed in any lambda!)
+                    val calleeRef = when (val f = node.function) {
+                        is VariableReferenceNode -> f
+                        is NavigationNode -> if (f.member.name == "invoke") f.subject as? VariableReferenceNode else null
+                        else -> null
+                    }
+                    val calleeRefName = when (node.function) {
+                        is NavigationNode -> calleeRef?.transformedRefName
+                        else -> node.functionRefName ?: calleeRef?.transformedRefName
+                    }
+                    val calleeParam = calleeRefName?.let { inlineParamRefs[it] }
+                    if (calleeParam != null) {
+                        if (insideNonInlineLambda && FunctionValueParameterModifier.crossinline !in calleeParam.modifiers) {
+                            throw SemanticException(
+                                calleeRef?.position ?: node.position,
+                                "Can't inline `${calleeParam.name}` here: it may contain non-local returns. Add `crossinline` modifier to parameter declaration `${calleeParam.name}`",
+                            )
+                        }
+                    } else {
+                        checkNode(node.function, insideNonInlineLambda)
+                    }
+
+                    // Check arguments: passing an inline param to another inline fun's non-noinline parameter is allowed!
+                    val targetFn = node.functionRefName?.let { ref ->
+                        val origName = when (val f = node.function) {
+                            is VariableReferenceNode -> f.variableName
+                            is NavigationNode -> f.member.name
+                            else -> null
+                        }
+                        var found: FunctionDeclarationNode? = origName?.let { name ->
+                            currentScope.findFunctionsByOriginalName(name).firstOrNull { it.first.transformedRefName == ref }?.first
+                        }
+                        var cur: SymbolTable? = currentScope
+                        while (cur != null && found == null) {
+                            found = cur.findFunction(ref)?.first
+                                ?: (cur as? SemanticAnalyzerSymbolTable)?.let { sast ->
+                                    origName?.let { name ->
+                                        sast.findFunctionsByOriginalName(name).firstOrNull { it.first.transformedRefName == ref }?.first
+                                    }
+                                }
+                                ?: cur.findExtensionFunction(ref)
+                            cur = cur.parentScope
+                        }
+                        if (found == null) {
+                            val ownerClazz = node.resolvedOwnerTypeName?.let { currentScope.findClass(it)?.first }
+                            found = ownerClazz?.findMemberFunctionByTransformedName(ref)
+                                ?: ownerClazz?.findMemberFunctionWithEnclosingTypeNameByTransformedNameLinearSearch(ref)?.first
+                        }
+                        if (found == null) {
+                            for (enc in enclosingClassStack) {
+                                val m = enc.findMemberFunctionByTransformedName(ref)
+                                    ?: enc.findMemberFunctionWithEnclosingTypeNameByTransformedNameLinearSearch(ref)?.first
+                                if (m != null) {
+                                    found = m
+                                    break
+                                }
+                            }
+                        }
+                        found
+                    }
+                    val isTargetInline = targetFn != null && FunctionModifier.inline in targetFn.modifiers
+                    node.arguments.forEachIndexed { idx, arg ->
+                        val argRef = arg.value as? VariableReferenceNode
+                        val argParam = argRef?.transformedRefName?.let { inlineParamRefs[it] }
+                        if (argParam != null && isTargetInline && targetFn != null) {
+                            val targetParam = if (arg.name != null) {
+                                targetFn.valueParameters.firstOrNull { it.name == arg.name }
+                            } else {
+                                targetFn.valueParameters.getOrNull(idx)
+                            }
+                            if (targetParam != null && FunctionValueParameterModifier.noinline !in targetParam.modifiers) {
+                                // Forwarding a non-crossinline inline param into a crossinline param (or from inside a non-inline lambda) is illegal because it may contain non-local returns!
+                                if ((insideNonInlineLambda || FunctionValueParameterModifier.crossinline in targetParam.modifiers) &&
+                                    FunctionValueParameterModifier.crossinline !in argParam.modifiers
+                                ) {
+                                    throw SemanticException(
+                                        argRef.position,
+                                        "Can't inline `${argParam.name}` here: it may contain non-local returns. Add `crossinline` modifier to parameter declaration `${argParam.name}`",
+                                    )
+                                }
+                                return@forEachIndexed
+                            }
+                        }
+                        val argInNonInlineLambda = if (arg.value is LambdaLiteralNode) {
+                            insideNonInlineLambda || !arg.value.allowNonLocalReturn
+                        } else {
+                            insideNonInlineLambda
+                        }
+                        checkNode(arg.value, argInNonInlineLambda)
+                    }
+                }
+                is LambdaLiteralNode -> {
+                    val nowNonInline = insideNonInlineLambda || !node.allowNonLocalReturn
+                    checkNode(node.body, nowNonInline)
+                }
+                is BlockNode -> node.statements.forEach { checkNode(it, insideNonInlineLambda) }
+                is ReturnNode -> checkNode(node.value, insideNonInlineLambda)
+                is IfNode -> {
+                    checkNode(node.condition, insideNonInlineLambda)
+                    checkNode(node.trueBlock, insideNonInlineLambda)
+                    checkNode(node.falseBlock, insideNonInlineLambda)
+                }
+                is WhenNode -> {
+                    checkNode(node.subject?.value, insideNonInlineLambda)
+                    node.entries.forEach { entry ->
+                        entry.conditions.forEach { checkNode(it.expression, insideNonInlineLambda) }
+                        checkNode(entry.body, insideNonInlineLambda)
+                    }
+                }
+                is WhileNode -> {
+                    checkNode(node.condition, insideNonInlineLambda)
+                    checkNode(node.body, insideNonInlineLambda)
+                }
+                is DoWhileNode -> {
+                    checkNode(node.body, insideNonInlineLambda)
+                    checkNode(node.condition, insideNonInlineLambda)
+                }
+                is ForNode -> {
+                    checkNode(node.subject, insideNonInlineLambda)
+                    checkNode(node.body, insideNonInlineLambda)
+                }
+                is TryNode -> {
+                    checkNode(node.mainBlock, insideNonInlineLambda)
+                    node.catchBlocks.forEach { checkNode(it.block, insideNonInlineLambda) }
+                    checkNode(node.finallyBlock, insideNonInlineLambda)
+                }
+                is BinaryOpNode -> {
+                    checkNode(node.node1, insideNonInlineLambda)
+                    checkNode(node.node2, insideNonInlineLambda)
+                }
+                is UnaryOpNode -> checkNode(node.node, insideNonInlineLambda)
+                is ElvisOpNode -> {
+                    checkNode(node.primaryNode, insideNonInlineLambda)
+                    checkNode(node.fallbackNode, insideNonInlineLambda)
+                }
+                is AssignmentNode -> {
+                    checkNode(node.subject, insideNonInlineLambda)
+                    checkNode(node.value, insideNonInlineLambda)
+                }
+                is PropertyDeclarationNode -> {
+                    checkNode(node.initialValue, insideNonInlineLambda)
+                    checkNode(node.delegate, insideNonInlineLambda)
+                    node.accessors?.getter?.let { checkNode(it.body, true) }
+                    node.accessors?.setter?.let { checkNode(it.body, true) }
+                }
+                is DestructuringDeclarationNode -> checkNode(node.holder.initialValue, insideNonInlineLambda)
+                is DeclarationsNode -> node.nodes.forEach { checkNode(it, insideNonInlineLambda) }
+                is NavigationNode -> checkNode(node.subject, insideNonInlineLambda)
+                is IndexOpNode -> {
+                    checkNode(node.subject, insideNonInlineLambda)
+                    node.arguments.forEach { checkNode(it, insideNonInlineLambda) }
+                }
+                is InfixFunctionCallNode -> {
+                    checkNode(node.node1, insideNonInlineLambda)
+                    checkNode(node.node2, insideNonInlineLambda)
+                }
+                is AsOpNode -> checkNode(node.expression, insideNonInlineLambda)
+                is ThrowNode -> checkNode(node.value, insideNonInlineLambda)
+                is StringNode -> node.nodes.forEach { checkNode(it, insideNonInlineLambda) }
+                is CallableReferenceNode -> checkNode(node.boundReceiver, insideNonInlineLambda)
+                is FunctionDeclarationNode -> {
+                    node.valueParameters.forEach { checkNode(it.defaultValue, true) }
+                    checkNode(node.body, true)
+                }
+                is ClassDeclarationNode -> {
+                    node.primaryConstructor?.parameters?.forEach { checkNode(it.parameter.defaultValue, true) }
+                    node.superInvocations?.forEach { checkNode(it, true) }
+                    node.enumEntries.forEach { entry -> entry.arguments.forEach { checkNode(it.value, true) } }
+                    node.declarations.forEach { checkNode(it, true) }
+                }
+                is ClassInstanceInitializerNode -> checkNode(node.block, true)
+                is SecondaryConstructorNode -> {
+                    node.valueParameters.forEach { checkNode(it.defaultValue, true) }
+                    node.delegationArguments.forEach { checkNode(it.value, true) }
+                    checkNode(node.body, true)
+                }
+                else -> {}
+            }
+        }
+
+        checkNode(fn.body, insideNonInlineLambda = false)
+    }
+
+    private fun flipVariance(v: TypeVariance): TypeVariance = when (v) {
+        TypeVariance.OUT -> TypeVariance.IN
+        TypeVariance.IN -> TypeVariance.OUT
+        TypeVariance.INVARIANT -> TypeVariance.INVARIANT
+    }
+
+    private fun composeVariance(outer: TypeVariance, inner: TypeVariance): TypeVariance = when {
+        outer == TypeVariance.INVARIANT || inner == TypeVariance.INVARIANT -> TypeVariance.INVARIANT
+        outer == inner -> TypeVariance.OUT
+        else -> TypeVariance.IN
+    }
+
+    private fun checkDeclarationSiteVariance(clazz: ClassDefinition) {
+        val declaredVarianceByName = clazz.typeParameters
+            .filter { it.variance != TypeVariance.INVARIANT }
+            .associate { it.name to it.variance }
+        if (declaredVarianceByName.isEmpty()) return
+
+        fun checkType(typeNode: TypeNode, pos: SourcePosition, positionVariance: TypeVariance, shadowed: Set<String> = emptySet()) {
+            val expanded = runCatching { currentScope.expandUserTypeAlias(typeNode) }.getOrDefault(typeNode)
+            if (expanded.name in shadowed) return
+            val tpVar = declaredVarianceByName[expanded.name]
+            if (tpVar != null) {
+                if (positionVariance == TypeVariance.INVARIANT || tpVar != positionVariance) {
+                    throw SemanticException(
+                        pos,
+                        "Type parameter `${expanded.name}` is declared as `${tpVar.name.lowercase()}` but occurs in `${positionVariance.name.lowercase()}` position",
+                    )
+                }
+                return
+            }
+            if (expanded is FunctionTypeNode) {
+                val flipped = flipVariance(positionVariance)
+                expanded.receiverType?.let { checkType(it, pos, flipped, shadowed) }
+                expanded.parameterTypes?.forEach { checkType(it, pos, flipped, shadowed) }
+                expanded.returnType?.let { checkType(it, pos, positionVariance, shadowed) }
+                return
+            }
+            val args = expanded.arguments ?: return
+            val targetCls = currentScope.findClass(expanded.transformedRefName ?: expanded.name)?.first
+            args.forEachIndexed { idx, arg ->
+                if (arg.name == "*") return@forEachIndexed
+                val declV = targetCls?.typeParameters?.getOrNull(idx)?.variance ?: TypeVariance.INVARIANT
+                val useV = arg.variance
+                val effV = if (useV != TypeVariance.INVARIANT) useV else declV
+                checkType(arg, pos, composeVariance(positionVariance, effV), shadowed)
+            }
+        }
+
+        // Check supertypes (always covariant position; never private)
+        clazz.superClassInvocation?.let { inv ->
+            val supCls = clazz.superClass
+            val supArgs = inv.typeArguments
+            if (supCls != null && supArgs.isNotEmpty()) {
+                val supType = TypeNode(inv.position, supCls.fullQualifiedName, supArgs, false)
+                checkType(supType, inv.position, TypeVariance.OUT)
+            }
+        }
+        clazz.delegatedSuperTypeNode?.let { supType ->
+            checkType(supType, supType.position, TypeVariance.OUT)
+        }
+        clazz.superInterfaceTypes.forEach { ifaceType ->
+            checkType(ifaceType, ifaceType.position, TypeVariance.OUT)
+        }
+
+        // Check non-private primary constructor properties
+        clazz.primaryConstructor?.parameters?.forEach { cp ->
+            if (!cp.isProperty || cp.visibility == VisibilityModifier.PRIVATE) return@forEach
+            val expectedPos = if (cp.isMutable) TypeVariance.INVARIANT else TypeVariance.OUT
+            checkType(cp.parameter.type, cp.position, expectedPos)
+        }
+        // Check non-private body properties (including member extension receivers)
+        clazz.declarations.filterIsInstance<PropertyDeclarationNode>().forEach { prop ->
+            if (prop.visibility == VisibilityModifier.PRIVATE) return@forEach
+            prop.receiver?.let { checkType(it, prop.position, TypeVariance.IN) }
+            val expectedPos = if (prop.isMutable) TypeVariance.INVARIANT else TypeVariance.OUT
+            checkType(prop.type, prop.position, expectedPos)
+        }
+        // Check non-private member functions (respecting shadowed method type parameters, checking bounds & extension receivers)
+        clazz.declarations.filterIsInstance<FunctionDeclarationNode>().forEach { fn ->
+            if (fn.visibility == VisibilityModifier.PRIVATE) return@forEach
+            val fnShadowed = fn.typeParameters.map { it.name }.toSet()
+            fn.typeParameters.forEach { tp ->
+                tp.typeUpperBound?.let { checkType(it, tp.position, TypeVariance.IN, fnShadowed) }
+            }
+            fn.receiver?.let { checkType(it, fn.position, TypeVariance.IN, fnShadowed) }
+            fn.valueParameters.forEach { vp ->
+                checkType(vp.type, vp.position, TypeVariance.IN, fnShadowed)
+            }
+            checkType(fn.returnType, fn.position, TypeVariance.OUT, fnShadowed)
+        }
+    }
+
+    private fun TypeNode.mentionsTypeParameterInPosition(
+        targetNames: Set<String>,
+        targetPosition: TypeVariance,
+        currentPosition: TypeVariance = TypeVariance.OUT,
+    ): Boolean {
+        val expanded = runCatching { currentScope.expandUserTypeAlias(this) }.getOrDefault(this)
+        if (expanded.name in targetNames) {
+            return currentPosition == targetPosition || currentPosition == TypeVariance.INVARIANT
+        }
+        if (expanded is FunctionTypeNode) {
+            val flipped = flipVariance(currentPosition)
+            if (expanded.receiverType?.mentionsTypeParameterInPosition(targetNames, targetPosition, flipped) == true) return true
+            if (expanded.parameterTypes?.any { it.mentionsTypeParameterInPosition(targetNames, targetPosition, flipped) } == true) return true
+            if (expanded.returnType?.mentionsTypeParameterInPosition(targetNames, targetPosition, currentPosition) == true) return true
+            return false
+        }
+        val args = expanded.arguments ?: return false
+        val targetCls = currentScope.findClass(expanded.transformedRefName ?: expanded.name)?.first
+        return args.withIndex().any { (idx, arg) ->
+            if (arg.name == "*") false
+            else {
+                val declV = targetCls?.typeParameters?.getOrNull(idx)?.variance ?: TypeVariance.INVARIANT
+                val effV = if (arg.variance != TypeVariance.INVARIANT) arg.variance else declV
+                arg.mentionsTypeParameterInPosition(targetNames, targetPosition, composeVariance(currentPosition, effV))
+            }
+        }
+    }
+
+    private fun checkUseSiteProjectionCall(position: SourcePosition, receiverDataType: DataType, fn: FunctionDeclarationNode) {
+        val objType = receiverDataType as? ObjectType ?: return
+        val outProjectedParams = objType.clazz.typeParameters.mapIndexedNotNull { idx, tp ->
+            if (objType.argumentVariances.getOrNull(idx) == TypeVariance.OUT) tp.name else null
+        }.toSet()
+        val starProjectedParams = objType.clazz.typeParameters.mapIndexedNotNull { idx, tp ->
+            if (objType.arguments.getOrNull(idx) == StarType) tp.name else null
+        }.toSet()
+        val inProjectedParams = objType.clazz.typeParameters.mapIndexedNotNull { idx, tp ->
+            if (objType.argumentVariances.getOrNull(idx) == TypeVariance.IN) tp.name else null
+        }.toSet()
+        if (outProjectedParams.isEmpty() && starProjectedParams.isEmpty() && inProjectedParams.isEmpty()) return
+        for (vp in fn.valueParameters) {
+            if (outProjectedParams.isNotEmpty() && vp.type.mentionsTypeParameterInPosition(outProjectedParams, TypeVariance.IN, TypeVariance.IN)) {
+                throw SemanticException(
+                    position,
+                    "Type projection `out` prohibits calling `${fn.name}` with parameter `${vp.name}: ${vp.type.descriptiveName()}`",
+                )
+            }
+            if (starProjectedParams.isNotEmpty() && vp.type.mentionsTypeParameterInPosition(starProjectedParams, TypeVariance.IN, TypeVariance.IN)) {
+                throw SemanticException(
+                    position,
+                    "Star projection `*` prohibits calling `${fn.name}` with parameter `${vp.name}: ${vp.type.descriptiveName()}`",
+                )
+            }
+            if (inProjectedParams.isNotEmpty() && vp.type.mentionsTypeParameterInPosition(inProjectedParams, TypeVariance.OUT, TypeVariance.IN)) {
+                throw SemanticException(
+                    position,
+                    "Type projection `in` prohibits calling `${fn.name}` with parameter `${vp.name}: ${vp.type.descriptiveName()}`",
+                )
+            }
+        }
+    }
+
+    private fun widenInProjectedType(
+        receiverDataType: DataType,
+        rawDeclaredType: TypeNode,
+        resolvedType: TypeNode,
+        shadowedTypeParams: Set<String> = emptySet(),
+    ): TypeNode {
+        val objType = receiverDataType as? ObjectType ?: return resolvedType
+        val widenMap = mutableMapOf<String, TypeNode>()
+        objType.clazz.typeParameters.forEachIndexed { idx, tp ->
+            if (tp.name in shadowedTypeParams) return@forEachIndexed
+            val v = objType.argumentVariances.getOrNull(idx) ?: TypeVariance.INVARIANT
+            val arg = objType.arguments.getOrNull(idx)
+            if (v == TypeVariance.IN) {
+                widenMap[tp.name] = typeRegistry["Any?"]!!
+            } else if (arg == StarType) {
+                widenMap[tp.name] = tp.typeUpperBound ?: typeRegistry["Any?"]!!
+            }
+        }
+        if (widenMap.isEmpty()) return resolvedType
+
+        fun widen(raw: TypeNode, res: TypeNode, pos: TypeVariance): TypeNode {
+            val rawExp = runCatching { currentScope.expandUserTypeAlias(raw) }.getOrDefault(raw)
+            val widenedTarget = widenMap[rawExp.name]
+            if (widenedTarget != null) {
+                return if (pos == TypeVariance.OUT) {
+                    if (rawExp.isNullable && !widenedTarget.isNullable) widenedTarget.copy(isNullable = true) else widenedTarget
+                } else {
+                    res
+                }
+            }
+            if (rawExp is FunctionTypeNode && res is FunctionTypeNode) {
+                val flipped = flipVariance(pos)
+                val newRecv = if (rawExp.receiverType != null && res.receiverType != null) widen(rawExp.receiverType, res.receiverType, flipped) else res.receiverType
+                val newParams = if (rawExp.parameterTypes != null && res.parameterTypes != null && rawExp.parameterTypes.size == res.parameterTypes.size) {
+                    rawExp.parameterTypes.indices.map { i -> widen(rawExp.parameterTypes[i], res.parameterTypes[i], flipped) }
+                } else res.parameterTypes
+                val newRet = if (rawExp.returnType != null && res.returnType != null) widen(rawExp.returnType, res.returnType, pos) else res.returnType
+                return FunctionTypeNode(
+                    position = res.position,
+                    receiverType = newRecv,
+                    parameterTypes = newParams,
+                    returnType = newRet,
+                    isNullable = res.isNullable,
+                    extensionFunctionRefName = res.extensionFunctionRefName,
+                    variance = res.variance,
+                )
+            }
+            val rawArgs = rawExp.arguments
+            val resArgs = res.arguments
+            if (rawArgs != null && resArgs != null && rawArgs.size == resArgs.size) {
+                val targetCls = currentScope.findClass(rawExp.transformedRefName ?: rawExp.name)?.first
+                val isReadOnlyCollectionCovariant = targetCls?.fullQualifiedName in setOf("List", "Iterable", "Collection", "Set", "Sequence")
+                val newArgs = rawArgs.indices.map { i ->
+                    val rArg = rawArgs[i]
+                    val sArg = resArgs[i]
+                    if (rArg.name == "*") sArg
+                    else {
+                        val declV = if (isReadOnlyCollectionCovariant && i == 0) {
+                            TypeVariance.OUT
+                        } else {
+                            targetCls?.typeParameters?.getOrNull(i)?.variance ?: TypeVariance.INVARIANT
+                        }
+                        val effV = if (rArg.variance != TypeVariance.INVARIANT) rArg.variance else declV
+                        val composed = composeVariance(pos, effV)
+                        val rArgExp = runCatching { currentScope.expandUserTypeAlias(rArg) }.getOrDefault(rArg)
+                        if (composed == TypeVariance.INVARIANT && pos == TypeVariance.OUT && widenMap.containsKey(rArgExp.name)) {
+                            val wt = widenMap[rArgExp.name]!!
+                            val widened = if (rArgExp.isNullable && !wt.isNullable) wt.copy(isNullable = true) else wt
+                            widened.withVariance(TypeVariance.OUT)
+                        } else {
+                            widen(rArg, sArg, composed)
+                        }
+                    }
+                }
+                return if (newArgs == resArgs) res else TypeNode(res.position, res.name, newArgs, res.isNullable, res.transformedRefName, variance = res.variance)
+            }
+            return res
+        }
+
+        return widen(rawDeclaredType, resolvedType, TypeVariance.OUT)
+    }
 
     private fun buildLexicalScopePath(): String {
         val parts = ArrayList<String>(4)
@@ -293,6 +889,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         val alias = currentScope.findUserTypeAlias(lookupName)?.first
             ?: if (typeNode.transformedRefName != null) currentScope.findUserTypeAlias(typeNode.name)?.first else null
         if (alias != null) {
+            if (typeNode.transformedRefName == null) {
+                typeNode.transformedRefName = alias.fullQualifiedName
+            }
             checkUserTypeAliasVisibility(typeNode.position, alias)
             recordNegativeLookup(LookupKind.TYPEALIAS, null, typeNode.name, alias.fullQualifiedName)
         }
@@ -546,13 +1145,26 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 recordConstantFoldLiteral(node.position, "ULong")
                 ConstFoldedValue.ConstULong(node.value)
             }
-            is BooleanNode -> ConstFoldedValue.ConstBoolean(node.value)
-            is CharNode -> ConstFoldedValue.ConstChar(node.value)
-            is StringLiteralNode -> ConstFoldedValue.ConstString(node.content)
+            is BooleanNode -> {
+                recordConstantFoldLiteral(node.position, "Boolean")
+                ConstFoldedValue.ConstBoolean(node.value)
+            }
+            is CharNode -> {
+                recordConstantFoldLiteral(node.position, "Char")
+                ConstFoldedValue.ConstChar(node.value)
+            }
+            is StringLiteralNode -> {
+                recordConstantFoldLiteral(node.position, "String")
+                ConstFoldedValue.ConstString(node.content)
+            }
             is StringNode -> {
+                if (node.nodes.isEmpty()) {
+                    recordConstantFoldLiteral(node.position, "String")
+                }
                 val sb = StringBuilder()
                 for (part in node.nodes) {
                     if (part is StringLiteralNode) {
+                        recordConstantFoldLiteral(part.position, "String")
                         sb.append(part.content)
                     } else {
                         sb.append(constValueToString(evaluateConstExpression(part, null)))
@@ -565,7 +1177,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 if (byRef != null) return byRef
                 val owner = node.ownerRef?.ownerRefName
                 if (owner != null) {
-                    val ownerFqn = owner.removePrefix("this/").removePrefix("companion/")
+                    val ownerFqn = owner.removePrefix("this/").removePrefix("companion/").removePrefix("companion-self/")
                     constValuesByMember[ownerFqn to node.variableName]?.let { return it }
                 }
                 notConst(node.position)
@@ -755,8 +1367,11 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     "==", "!=" -> {
                         val eq = when {
                             l is ConstFoldedValue.ConstDouble || r is ConstFoldedValue.ConstDouble ||
-                                l is ConstFoldedValue.ConstFloat || r is ConstFoldedValue.ConstFloat ->
-                                asSignedDouble(l) == asSignedDouble(r)
+                                l is ConstFoldedValue.ConstFloat || r is ConstFoldedValue.ConstFloat -> {
+                                val lv: Double = asSignedDouble(l) ?: notConst(node.position)
+                                val rv: Double = asSignedDouble(r) ?: notConst(node.position)
+                                lv == rv
+                            }
                             asSignedLong(l) != null && asSignedLong(r) != null -> asSignedLong(l) == asSignedLong(r)
                             asUnsignedULong(l) != null && asUnsignedULong(r) != null -> asUnsignedULong(l) == asUnsignedULong(r)
                             else -> l == r
@@ -1121,6 +1736,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             is WhileNode -> this.visit(modifier = modifier)
             is DoWhileNode -> this.visit(modifier = modifier)
             is ClassDeclarationNode -> this.visit(modifier = modifier)
+            is SecondaryConstructorNode -> throw SemanticException(position, "Secondary constructor can only be declared inside a class")
             is ClassInstanceInitializerNode -> this.visit(modifier = modifier)
             is ClassMemberReferenceNode -> { /* TODO */ }
             is ClassParameterNode -> this.visit(modifier = modifier)
@@ -1226,6 +1842,28 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             currentScope.declareUserTypeAlias(aliasNode.position, def)
             preRegisteredTypeAliases += aliasNode
         }
+        // Pre-index top-level sealed subclasses in script mode so `when` exhaustiveness sees subclasses declared later in the file.
+        val topLevelClasses = nodes.flatMap { n ->
+            when (n) {
+                is ClassDeclarationNode -> listOf(n)
+                is DeclarationsNode -> n.nodes.filterIsInstance<ClassDeclarationNode>()
+                else -> emptyList()
+            }
+        }
+        val sealedClassNames = topLevelClasses.filter { it.isSealed }.map { it.name }.toSet()
+        pendingSealedParentNames += sealedClassNames
+        for (cls in topLevelClasses) {
+            cls.superInvocations?.forEach { inv ->
+                val tn = when (inv) {
+                    is FunctionCallNode -> inv.function as? TypeNode
+                    is TypeNode -> inv
+                    else -> null
+                } ?: return@forEach
+                if (tn.name in sealedClassNames) {
+                    pendingSealedSubtypesByParent.getOrPut(tn.name) { mutableListOf() } += cls.name
+                }
+            }
+        }
         nodes.forEach { it.visit(modifier = modifier) }
     }
 
@@ -1248,6 +1886,12 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         }
         val seenParams = mutableSetOf<String>()
         typeParameters.forEach { tp ->
+            if (tp.variance != TypeVariance.INVARIANT) {
+                throw SemanticException(tp.position, "Variance annotations (`in`/`out`) are not allowed on `typealias` type parameter `${tp.name}`")
+            }
+            if (tp.isReified) {
+                throw SemanticException(tp.position, "`reified` modifier is only allowed on type parameters of `inline` functions")
+            }
             if (!seenParams.add(tp.name)) {
                 throw SemanticException(tp.position, "Duplicate type parameter `${tp.name}` in typealias `$name`")
             }
@@ -1272,6 +1916,23 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
     fun TypeNode.visit(modifier: Modifier = Modifier()) {
         checkTypeNodeAliasVisibility(this)
+        if (symbolRecorders.isNotEmpty()) {
+            val symbols = symbolRecorders.last()
+            fun recordTypeParams(t: TypeNode) {
+                if (t is FunctionTypeNode) {
+                    t.receiverType?.let { recordTypeParams(it) }
+                    t.parameterTypes?.forEach { recordTypeParams(it) }
+                    t.returnType?.let { recordTypeParams(it) }
+                    return
+                }
+                val found = currentScope.findTypeAlias(t.name)
+                if (found != null && isLocalAndNotCurrentScope(found.second.scopeLevel)) {
+                    symbols.typeAlias += t.name
+                }
+                t.arguments?.forEach { recordTypeParams(it) }
+            }
+            recordTypeParams(this)
+        }
         val resolved = toDataType()
         checkDataTypeVisibility(position, resolved)
         if (resolved is ObjectType) {
@@ -1497,7 +2158,6 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         }
         if (operator == "=" && subject is IndexOpNode) {
             subject.visit(modifier = modifier, isWriteOnly = true)
-            value.visit(modifier = modifier)
             assignFunctionCall = FunctionCallNode(
                 function = NavigationNode(
                     position,
@@ -1606,7 +2266,10 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
 
             if (operator == "+=" && subjectType isPrimitiveTypeOf PrimitiveTypeName.String) {
-                return // string can concat anything
+                return // string (including String?) can concat anything
+            }
+            if ((operator == "+=" || operator == "-=") && subjectType.`is`(PrimitiveTypeName.Char, isNullable = false) && valueType.`is`(PrimitiveTypeName.Int, isNullable = false)) {
+                return
             }
             if (subjectType.isNonNullUnsignedType()) {
                 if (!valueType.isNonNullUnsignedType()) {
@@ -1733,12 +2396,18 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             if (accessors != null) {
                 throw SemanticException(position, "`lateinit` property `$name` cannot have custom accessors")
             }
+            if (PropertyModifier.abstract in declaredModifiers || (isClassProperty && enclosingClassStack.lastOrNull()?.isInterface == true)) {
+                throw SemanticException(position, "`lateinit` modifier is not allowed on abstract properties")
+            }
             if (declaredType == null) {
                 throw SemanticException(position, "`lateinit` property `$name` must specify an explicit type")
             }
             val dt = declaredType.toDataType()
             if (dt.isNullable) {
                 throw SemanticException(position, "`lateinit` modifier is not allowed on properties of nullable types (`${dt.descriptiveName}`)")
+            }
+            if (dt is TypeParameterType && dt.upperBound.isNullable) {
+                throw SemanticException(position, "`lateinit` modifier is not allowed on properties of type parameter `${dt.name}` with nullable upper bound")
             }
             if ((dt is PrimitiveType && dt.typeName != PrimitiveTypeName.String) || dt is UnitType || dt is NothingType) {
                 throw SemanticException(position, "`lateinit` modifier is not allowed on properties of primitive type `${dt.descriptiveName}`")
@@ -1815,6 +2484,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     backingFieldTransformedName = "field/${++variableDefIndex}"
                 }
                 val backingName = backingFieldTransformedName!!
+                nonLocalReturnStack.addLast(NonLocalReturnFrame(null, null, allowed = false))
+                try {
                 accessors.getter?.let { getterFn ->
                     pushScope("<backing-field-get:$name>", ScopeType.ExtraWrap)
                     try {
@@ -1853,13 +2524,18 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                         popScope()
                     }
                 }
+                } finally {
+                    nonLocalReturnStack.removeLast()
+                }
             } else {
                 val prevForbid = forbidBackingFieldPropertyName
                 forbidBackingFieldPropertyName = name
+                nonLocalReturnStack.addLast(NonLocalReturnFrame(null, null, allowed = false))
                 try {
                     accessors.getter?.visit(modifier = modifier)
                     accessors.setter?.visit(modifier = modifier)
                 } finally {
+                    nonLocalReturnStack.removeLast()
                     forbidBackingFieldPropertyName = prevForbid
                 }
                 if (declaredType != null && accessors.getter != null) {
@@ -2152,18 +2828,32 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             if (directClass != null) {
                 if (directClass.isInstanceCreationByUserAllowed() && !directClass.isInterface && !directClass.isObject) {
                     checkClassVisibility(position, directClass)
-                    candidates += CallableCandidate(
-                        isConstructor = true,
-                        constructorClass = directClass,
-                        typeParameters = directClass.typeParameters,
-                        valueParameters = directClass.primaryConstructor?.parameters?.map { it.parameter }.orEmpty(),
-                        returnType = TypeNode(
-                            position,
-                            directClass.fullQualifiedName,
-                            directClass.typeParameters.map { TypeNode(it.position, it.name, null, false) }.emptyToNull(),
-                            false,
-                        ),
+                    val retType = TypeNode(
+                        position,
+                        directClass.fullQualifiedName,
+                        directClass.typeParameters.map { TypeNode(it.position, it.name, null, false) }.emptyToNull(),
+                        false,
                     )
+                    if (directClass.primaryConstructor != null || directClass.secondaryConstructors.isEmpty()) {
+                        candidates += CallableCandidate(
+                            isConstructor = true,
+                            constructorClass = directClass,
+                            typeParameters = directClass.typeParameters,
+                            valueParameters = directClass.primaryConstructor?.parameters?.map { it.parameter }.orEmpty(),
+                            returnType = retType,
+                        )
+                    }
+                    directClass.secondaryConstructors.forEach { sc ->
+                        if (isMemberVisibleFromCurrentContext(sc.visibility, directClass, directClass)) {
+                            candidates += CallableCandidate(
+                                isConstructor = true,
+                                constructorClass = directClass,
+                                typeParameters = directClass.typeParameters,
+                                valueParameters = sc.valueParameters,
+                                returnType = retType,
+                            )
+                        }
+                    }
                 } else if (candidates.isEmpty()) {
                     throw SemanticException(position, "Cannot create constructor reference to `${directClass.fullQualifiedName}`")
                 }
@@ -2177,18 +2867,35 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                         val argMap = if (targetClass.typeParameters.isNotEmpty() && targetType.arguments != null && targetType.arguments.size == targetClass.typeParameters.size) {
                             targetClass.typeParameters.mapIndexed { i, tp -> tp.name to targetType.arguments[i] }.toMap()
                         } else emptyMap()
-                        val substitutedParams = targetClass.primaryConstructor?.parameters?.map { cp ->
-                            val origParam = cp.parameter
-                            val subType = origParam.declaredType?.let { if (argMap.isNotEmpty()) it.resolveGenericParameterTypeArguments(argMap) else it }
-                            origParam.copy(declaredType = subType)
-                        }.orEmpty()
-                        candidates += CallableCandidate(
-                            isConstructor = true,
-                            constructorClass = targetClass,
-                            typeParameters = alias.typeParameters,
-                            valueParameters = substitutedParams,
-                            returnType = targetType,
-                        )
+                        if (targetClass.primaryConstructor != null || targetClass.secondaryConstructors.isEmpty()) {
+                            val substitutedParams = targetClass.primaryConstructor?.parameters?.map { cp ->
+                                val origParam = cp.parameter
+                                val subType = origParam.declaredType?.let { if (argMap.isNotEmpty()) it.resolveGenericParameterTypeArguments(argMap) else it }
+                                origParam.copy(declaredType = subType)
+                            }.orEmpty()
+                            candidates += CallableCandidate(
+                                isConstructor = true,
+                                constructorClass = targetClass,
+                                typeParameters = alias.typeParameters,
+                                valueParameters = substitutedParams,
+                                returnType = targetType,
+                            )
+                        }
+                        targetClass.secondaryConstructors.forEach { sc ->
+                            if (isMemberVisibleFromCurrentContext(sc.visibility, targetClass, targetClass)) {
+                                val substitutedParams = sc.valueParameters.map { origParam ->
+                                    val subType = origParam.declaredType?.let { if (argMap.isNotEmpty()) it.resolveGenericParameterTypeArguments(argMap) else it }
+                                    origParam.copy(declaredType = subType)
+                                }
+                                candidates += CallableCandidate(
+                                    isConstructor = true,
+                                    constructorClass = targetClass,
+                                    typeParameters = alias.typeParameters,
+                                    valueParameters = substitutedParams,
+                                    returnType = targetType,
+                                )
+                            }
+                        }
                     } else if (candidates.isEmpty()) {
                         throw SemanticException(position, "Cannot create constructor reference to typealias `$name`")
                     }
@@ -2502,6 +3209,48 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 throw SemanticException(position, "Infix function cannot contain a value parameter with default value")
             }
         }
+        typeParameters.forEach { tp ->
+            if (tp.variance != TypeVariance.INVARIANT) {
+                throw SemanticException(tp.position, "Variance annotations (`in`/`out`) are not allowed on function type parameter `${tp.name}`")
+            }
+        }
+        val isInlineFn = FunctionModifier.inline in modifiers
+        if (!isInlineFn) {
+            typeParameters.firstOrNull { it.isReified }?.let { tp ->
+                throw SemanticException(tp.position, "Only type parameters of `inline` functions can be `reified`")
+            }
+            valueParameters.forEach { vp ->
+                if (FunctionValueParameterModifier.crossinline in vp.modifiers) {
+                    throw SemanticException(vp.position, "`crossinline` modifier is only allowed for parameters of `inline` functions")
+                }
+                if (FunctionValueParameterModifier.noinline in vp.modifiers) {
+                    throw SemanticException(vp.position, "`noinline` modifier is only allowed for parameters of `inline` functions")
+                }
+            }
+        } else {
+            if (FunctionModifier.abstract in modifiers || body == null) {
+                throw SemanticException(position, "`inline` modifier is not applicable to abstract functions")
+            }
+            if (FunctionModifier.open in modifiers || FunctionModifier.override in modifiers) {
+                throw SemanticException(position, "`inline` modifier is not applicable to `open` or `override` functions")
+            }
+            valueParameters.forEach { vp ->
+                val isCross = FunctionValueParameterModifier.crossinline in vp.modifiers
+                val isNoInline = FunctionValueParameterModifier.noinline in vp.modifiers
+                if (isCross && isNoInline) {
+                    throw SemanticException(vp.position, "Parameter `${vp.name}` cannot be both `crossinline` and `noinline`")
+                }
+                val expanded = runCatching { currentScope.expandUserTypeAlias(vp.type) }.getOrDefault(vp.type)
+                if (isCross || isNoInline) {
+                    if (expanded !is FunctionTypeNode) {
+                        throw SemanticException(vp.position, "Illegal usage of `${if (isCross) "crossinline" else "noinline"}` on non-function parameter `${vp.name}`")
+                    }
+                }
+                if (expanded is FunctionTypeNode && expanded.isNullable && !isNoInline) {
+                    throw SemanticException(vp.position, "Inline parameter `${vp.name}` cannot have nullable function type. Add `noinline` modifier to the parameter declaration")
+                }
+            }
+        }
 
         pushScope(
             scopeName = name,
@@ -2626,11 +3375,23 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         }
 
         if (body != null) {
-            if (body.format == FunctionBodyFormat.Expression) {
-                expect(body.statements.singleOrNull(), declaredReturnType)
+            val prevReified = activeReifiedTypeParams.toSet()
+            if (isInlineFn) {
+                typeParameters.filter { it.isReified }.forEach { activeReifiedTypeParams += it.name }
             }
-            body.visit(modifier = modifier)
-            if (body.format == FunctionBodyFormat.Expression) requireValue(body.statements.lastOrNull())
+            val fnRetDataType = declaredReturnType?.resolveGenericParameterType(typeParameters)?.toDataType()
+            nonLocalReturnStack.addLast(NonLocalReturnFrame(transformedRefName, fnRetDataType, allowed = true))
+            try {
+                if (body.format == FunctionBodyFormat.Expression) {
+                    expect(body.statements.singleOrNull(), declaredReturnType)
+                }
+                body.visit(modifier = modifier)
+                if (body.format == FunctionBodyFormat.Expression) requireValue(body.statements.lastOrNull())
+            } finally {
+                nonLocalReturnStack.removeLast()
+                activeReifiedTypeParams.clear()
+                activeReifiedTypeParams.addAll(prevReified)
+            }
 
             // TODO check for return statement
 
@@ -2645,6 +3406,14 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     throw TypeMismatchException(returned ?: position, subjectType.nameWithNullable, valueType.nameWithNullable)
                 }
             }
+            if (FunctionModifier.tailrec in modifiers) {
+                checkTailrecFunction(this)
+            }
+            if (isInlineFn) {
+                checkInlineParamNoEscape(this)
+            }
+        } else if (FunctionModifier.tailrec in modifiers) {
+            throw SemanticException(position, "`tailrec` modifier is not applicable to abstract functions")
         }
 
         if (modifiers.contains(FunctionModifier.operator) && name in setOf("inc", "dec")) {
@@ -2907,6 +3676,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         typeArgumentsOf: (FindCallableResult) -> Map<String, TypeNode>,
     ): List<FindCallableResult> {
         if (candidates.size < 2 || arguments.any { it.name != null }) return candidates
+        if (enforceFrontendBudget) frontendBudget?.chargeAnalysisWork(candidates.size.toLong(), position)
         val at = arguments.indexOfLast { it.value is LambdaLiteralNode || it.value is CallableReferenceNode }
         if (at < 0) return candidates
         val declared = candidates.map { candidate ->
@@ -3065,6 +3835,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
         var extraTypeResolutions = emptyMap<String, TypeNode>()
         var resolvedAliasedTargetType: TypeNode? = null
+        var matchedInlineFunction: FunctionDeclarationNode? = null
 
         val functionArgumentAndReturnTypeDeclarations = when (function) {
             is VariableReferenceNode /* f(x) or constructor */, is TypeNode /* Superclass constructor */ -> {
@@ -3134,7 +3905,22 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     }
                     resolvedAliasedTargetType = resolution.aliasedTargetType
                     checkClassVisibility(position, clazz)
-                    if (!isSkipConstructionSecurityCheck) {
+                    if (resolution.isSamConversion) {
+                        isSamConversion = true
+                    } else if (resolution.secondaryConstructor != null) {
+                        resolvedSecondaryConstructor = resolution.secondaryConstructor
+                        if (resolution.secondaryConstructor.visibility != VisibilityModifier.PUBLIC) {
+                            checkMemberVisibility(position, clazz.name, resolution.secondaryConstructor.visibility, clazz, clazz)
+                        }
+                        if (!isSkipConstructionSecurityCheck) {
+                            if ((isSuperClassInvocation && !clazz.isInstanceCreationAllowed) || (!isSuperClassInvocation && !clazz.isInstanceCreationByUserAllowed())) {
+                                throw SemanticException(
+                                    position,
+                                    "Instances of class ${clazz.fullQualifiedName} cannot be created directly via constructor"
+                                )
+                            }
+                        }
+                    } else if (!isSkipConstructionSecurityCheck) {
                         if ((isSuperClassInvocation && !clazz.isInstanceCreationAllowed) || (!isSuperClassInvocation && !clazz.isInstanceCreationByUserAllowed())) {
                             throw SemanticException(
                                 position,
@@ -3142,14 +3928,20 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                             )
                         }
                     }
-                } else if (callableType == CallableType.ClassMemberFunction && resolution.definition is FunctionDeclarationNode) {
-                    val ownerClass = resolution.owner?.removePrefix("this/")?.removePrefix("companion/")?.let { currentScope.findClass(it)?.first }
-                        ?: enclosingClassStack.lastOrNull()
-                    if (ownerClass != null) {
-                        val declaringClass = ownerClass.findMemberFunctionDeclaringClass(resolution.transformedName)?.second ?: ownerClass
-                        resolvedOwnerTypeName = declaringClass.fullQualifiedName
-                        if (resolution.definition.visibility != VisibilityModifier.PUBLIC) {
-                            checkMemberVisibility(position, resolution.definition.name, resolution.definition.visibility, declaringClass, ownerClass)
+                } else {
+                    val fnDef = resolution.definition as? FunctionDeclarationNode
+                    if (fnDef != null && FunctionModifier.inline in fnDef.modifiers) {
+                        matchedInlineFunction = fnDef
+                    }
+                    if (callableType == CallableType.ClassMemberFunction && fnDef != null) {
+                        val ownerClass = resolution.owner?.removePrefix("this/")?.removePrefix("companion/")?.let { currentScope.findClass(it)?.first }
+                            ?: enclosingClassStack.lastOrNull()
+                        if (ownerClass != null) {
+                            val declaringClass = ownerClass.findMemberFunctionDeclaringClass(resolution.transformedName)?.second ?: ownerClass
+                            resolvedOwnerTypeName = declaringClass.fullQualifiedName
+                            if (fnDef.visibility != VisibilityModifier.PUBLIC) {
+                                checkMemberVisibility(position, fnDef.name, fnDef.visibility, declaringClass, ownerClass)
+                            }
                         }
                     }
                 }
@@ -3163,9 +3955,17 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 if (symbolRecorders.isNotEmpty() && isLocalAndNotCurrentScope(resolution.scope.scopeLevel)) {
                     val symbols = symbolRecorders.last()
                     when (resolution.type) {
-                        CallableType.Function, CallableType.Property -> {
+                        CallableType.Function -> {
                             if (resolution.owner == null) {
                                 symbols.functions += resolution.transformedName
+                            } else if (!resolution.owner.startsWith("companion/") && !resolution.owner.startsWith("companion-self/")) {
+                                symbols.properties += resolution.owner
+                            }
+                        }
+
+                        CallableType.Property -> {
+                            if (resolution.owner == null) {
+                                symbols.properties += resolution.transformedName
                             } else if (!resolution.owner.startsWith("companion/") && !resolution.owner.startsWith("companion-self/")) {
                                 symbols.properties += resolution.owner
                             }
@@ -3235,8 +4035,23 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                         }
                         resolvedAliasedTargetType = resolution.aliasedTargetType
                         checkClassVisibility(position, clazz)
-                        if (!isSkipConstructionSecurityCheck && !clazz.isInstanceCreationByUserAllowed()) {
-                            throw SemanticException(position, "Instances of class ${clazz.fullQualifiedName} cannot be created directly via constructor")
+                        if (resolution.isSamConversion) {
+                            isSamConversion = true
+                        } else {
+                            if (resolution.secondaryConstructor != null) {
+                                resolvedSecondaryConstructor = resolution.secondaryConstructor
+                                if (resolution.secondaryConstructor.visibility != VisibilityModifier.PUBLIC) {
+                                    checkMemberVisibility(position, clazz.name, resolution.secondaryConstructor.visibility, clazz, clazz)
+                                }
+                            }
+                            if (!isSkipConstructionSecurityCheck && !clazz.isInstanceCreationByUserAllowed()) {
+                                throw SemanticException(position, "Instances of class ${clazz.fullQualifiedName} cannot be created directly via constructor")
+                            }
+                        }
+                    } else {
+                        val fnDef = resolution.definition as? FunctionDeclarationNode
+                        if (fnDef != null && FunctionModifier.inline in fnDef.modifiers) {
+                            matchedInlineFunction = fnDef
                         }
                     }
                     recordNegativeLookup(
@@ -3264,6 +4079,35 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                         }
                     )
                 } else {
+                // Direct `.invoke(...)` / `?.invoke(...)` on a FunctionType value (e.g., `block.invoke()`, `b?.invoke()`)
+                var directLambdaInvokeInfo: FunctionInfo? = null
+                if (function.member.name == "invoke") {
+                    val invokeNav = function
+                    invokeNav.subject.visit(modifier = modifier)
+                    val rawSubjType = invokeNav.subject.type()
+                    val subjTypeNode = runCatching { currentScope.expandUserTypeAlias(rawSubjType) }.getOrDefault(rawSubjType)
+                    if (subjTypeNode is FunctionTypeNode) {
+                        if (subjTypeNode.isNullable && invokeNav.operator == ".") {
+                            throw SemanticException(invokeNav.position, "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type ${subjTypeNode.descriptiveName()}")
+                        }
+                        invokeNav.member.visit(modifier = modifier)
+                        invokeNav.memberType = NavigationNode.MemberType.Direct
+                        invokeNav.type = subjTypeNode
+                        callableType = CallableType.Property
+                        val ret = subjTypeNode.returnType!!.let { r ->
+                            if (invokeNav.operator == "?." && subjTypeNode.isNullable) r.copy(isNullable = true) else r
+                        }
+                        directLambdaInvokeInfo = FunctionInfo(
+                            valueParameters = listOfNotNull(subjTypeNode.receiverType) + subjTypeNode.parameterTypes.orEmpty(),
+                            typeParameters = emptyList(),
+                            receiverType = null,
+                            returnType = ret,
+                        )
+                    }
+                }
+                if (directLambdaInvokeInfo != null) {
+                    directLambdaInvokeInfo
+                } else {
                 // `box.f(x)`, `f` a property holding a lambda or an object with `operator fun invoke`:
                 val held = try {
                     /*val receiverType =*/ function.visit(modifier = modifier, IdentifierClassifier.Function)
@@ -3281,8 +4125,14 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 }
 //                val lookupReceiverTypes = listOf(receiverType)
                 val receiverType = function.subject.type().unboxClassTypeAsCompanion().toDataType()
-                val lookupReceiverTypes = if (!receiverType.isNullable || function.operator == ".") {
+                val receiverMayBeNull = receiverType.isNullable || (receiverType is TypeParameterType && receiverType.upperBound.isNullable)
+                val lookupReceiverTypes = if (!receiverMayBeNull || function.operator == ".") {
                     listOf(receiverType)
+                } else if (receiverType is TypeParameterType && !receiverType.isNullable) {
+                    listOf(
+                        receiverType.copy(upperBound = receiverType.upperBound.copyOf(isNullable = false)),
+                        receiverType,
+                    )
                 } else { // operator == "?." && receiverType.isNullable
                     listOf(
                         function.subject.type().copy(isNullable = false).toDataType(),
@@ -3292,9 +4142,14 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
                 // What the subject's type says the candidate's type parameters are, before its arguments are read.
                 fun receiverTypeArgumentsOf(resolution: FindCallableResult, isThroughSuperTypes: Boolean = false): MutableMap<String, TypeNode> {
-                    val subjectType = function.subject.type().toDataType() as? ObjectType ?: return mutableMapOf()
-                    val namedTypeArguments = subjectType.clazz.typeParameters.mapIndexed { index, it ->
-                        it.name to subjectType.arguments[index].toTypeNode()
+                    val subjectType = if (function.subject.type() is ClassTypeNode) {
+                        receiverType
+                    } else {
+                        function.subject.type().toDataType()
+                    } as? ObjectType ?: return mutableMapOf()
+                    val methodTypeParamNames = resolution.typeParameters.map { it.name }.toSet()
+                    val namedTypeArguments = subjectType.clazz.typeParameters.mapIndexedNotNull { index, it ->
+                        if (it.name in methodTypeParamNames) null else it.name to subjectType.arguments[index].toTypeNode()
                     }.toMap().toMutableMap()
 
                     // the subject value itself can be a type argument as well. it has a higher priority. try to resolve it.
@@ -3374,6 +4229,10 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 functionRefName = resolution.transformedName
                 callableType = resolution.type
                 isSpecialFunction = resolution.isSpecialFunction
+                val navFnDef = resolution.definition as? FunctionDeclarationNode
+                if (navFnDef != null && FunctionModifier.inline in navFnDef.modifiers) {
+                    matchedInlineFunction = navFnDef
+                }
                 if (callableType == CallableType.ClassMemberFunction) {
                     val nonNullRecv = receiverType.copyOf(isNullable = false).resolveTypeParameterAsUpperBound()
                     val recvClass = currentScope.findClass(nonNullRecv.nameWithNullable)?.first
@@ -3383,8 +4242,11 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     } else {
                         declaringClass?.fullQualifiedName ?: recvClass?.fullQualifiedName
                     }
-                    if (resolution.definition is FunctionDeclarationNode && resolution.definition.visibility != VisibilityModifier.PUBLIC && declaringClass != null) {
-                        checkMemberVisibility(function.member.position, resolution.definition.name, resolution.definition.visibility, declaringClass, recvClass)
+                    if (navFnDef != null && navFnDef.visibility != VisibilityModifier.PUBLIC && declaringClass != null) {
+                        checkMemberVisibility(function.member.position, navFnDef.name, navFnDef.visibility, declaringClass, recvClass)
+                    }
+                    if (navFnDef != null) {
+                        checkUseSiteProjectionCall(position, nonNullRecv, navFnDef)
                     }
                 }
                 recordNegativeLookup(
@@ -3401,12 +4263,16 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                  */
 
                 val returnType = resolution.returnType.let {
-                    var r = if (receiverType.isNullable && function.operator == "?.") {
+                    var r = if (receiverMayBeNull && function.operator == "?.") {
                         it.copy(isNullable = true)
                     } else {
                         it
                     }
-                    val subjectType = function.subject.type().toDataType()
+                    val subjectType = if (function.subject.type() is ClassTypeNode) {
+                        receiverType
+                    } else {
+                        function.subject.type().toDataType()
+                    }
                     log.v { "functionRefName=$functionRefName; subjectType=${subjectType::class.simpleName} ${subjectType.descriptiveName}; receiverType = ${receiverType.descriptiveName}" }
                     if (subjectType is ObjectType) {
                         // use the subject value to resolve type parameters of the subject type
@@ -3417,7 +4283,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                             r = it.resolveGenericParameterTypeArguments(namedTypeArguments).let {
                                 // TODO refactor this duplicate code
                                 // to make sure the return type of this expression is nullable if it should
-                                if (receiverType.isNullable && function.operator == "?.") {
+                                if (receiverMayBeNull && function.operator == "?.") {
                                     it.copy(isNullable = true)
                                 } else {
                                     it
@@ -3425,6 +4291,10 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                             }
                         }
                         log.v { "functionRefName=$functionRefName; r=${r.descriptiveName()}" }
+                        if (navFnDef != null) {
+                            val shadowed = navFnDef.typeParameters.map { it.name }.toSet()
+                            r = widenInProjectedType(subjectType, navFnDef.returnType, r, shadowed)
+                        }
                     }
                     r
                 }
@@ -3446,6 +4316,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     receiverType = resolution.receiverType,
                     returnType = returnType
                 )
+                }
                 }
                 }
             }
@@ -3562,7 +4433,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     if (t is ObjectType && t.name != tpUpperBounds[resolvedArgumentTypeName]!!.name) {
                         t = t.findSuperType(tpUpperBounds[resolvedArgumentTypeName]!!.name)
                     }
-                    if (t == null) {
+                    if (t !is ObjectType) {
                         return
                     }
                     (tpUpperBounds[resolvedArgumentTypeName] as? ObjectType)?.arguments?.forEachIndexed { i, it ->
@@ -3579,6 +4450,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
                 fun inferTypeArgumentFromOtherArgument(parameterType: TypeNode, argumentType: TypeNode) {
                     if (tpUpperBounds.containsKey(parameterType.name)) {
+                        if (isSkipGenerics && argumentType.name == "Nothing") {
+                            return
+                        }
                         val argumentType = if (parameterType.isNullable && argumentType.isNullable) {
                             argumentType.copy(isNullable = false)
                         } else {
@@ -3634,7 +4508,14 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                                 }
                             }
 
-                    var type = argumentType.toDataType() as? ObjectType
+                    var type = if (argumentType is ClassTypeNode) {
+                        val baseClass = currentScope.findClass(argumentType.clazz.transformedRefName ?: argumentType.clazz.name)?.first
+                        val compFqn = baseClass?.companionObject?.fullQualifiedName
+                            ?: "${baseClass?.fullQualifiedName ?: argumentType.clazz.name}.Companion"
+                        TypeNode(argumentType.position, compFqn, null, false).toDataType() as? ObjectType
+                    } else {
+                        argumentType.toDataType() as? ObjectType
+                    }
                     if (functionArgumentAndReturnTypeDeclarations.receiverType.name !in tpUpperBounds) { // not the case of `fun <T> T.f()`
                         if (type != null && type.name != parameterType.name) {
                             type = type.findSuperType(parameterType.name)
@@ -3720,6 +4601,15 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 }
                 lambdaArgument.returnTypeUpperBound = functionArgumentType.returnType.toTypeNode()
                 lambdaArgument.receiverType = functionArgumentType.receiverType?.toTypeNode()
+                if (matchedInlineFunction != null && callArgument.value is LambdaLiteralNode) {
+                    val paramNode = functionArgumentAndReturnTypeDeclarations.valueParameters[callArgumentMappedIndexes[i]] as? FunctionValueParameterNode
+                    if (paramNode != null &&
+                        FunctionValueParameterModifier.noinline !in paramNode.modifiers &&
+                        FunctionValueParameterModifier.crossinline !in paramNode.modifiers
+                    ) {
+                        callArgument.value.allowNonLocalReturn = true
+                    }
+                }
             }
         }
 
@@ -3896,18 +4786,41 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
     fun ReturnNode.visit(modifier: Modifier = Modifier()) {
         var s: SymbolTable = currentScope
-        while (s.scopeType != ScopeType.Function) {
+        var isNonLocalToNamedFunction = false
+        var matchedClosureFrame: ClosureReturnFrame? = null
+        while (s.scopeType != ScopeType.Function || (s.scopeName == "func" && s.returnType == null)) {
             if (s.scopeType == ScopeType.Script || s.parentScope == null) {
+                if (returnToLabel.isNotEmpty()) {
+                    throw SemanticException(position, "Return label `$returnToLabel` not found")
+                }
                 throw SemanticException(position, "`return` statement should be within a function")
+            }
+            if (s.scopeType == ScopeType.Function && s.scopeName == "func" && s.returnType == null) {
+                s = s.parentScope!!
+                continue
             }
             if (s.scopeType == ScopeType.Closure) {
                 if (returnToLabel.isEmpty()) {
-                    throw SemanticException(position, "Direct `return` statement cannot live inside a lambda")
-                } else {
-                    if (s.scopeName != "$returnToLabel@") {
-                        throw SemanticException(position, "Return label `$returnToLabel` does not match the enclosing lambda label")
+                    val frame = nonLocalReturnStack.lastOrNull()
+                    if (frame != null && frame.allowed && frame.returnAddress != null) {
+                        isNonLocalToNamedFunction = true
+                        this.returnToAddress = frame.returnAddress
+                        // continue walking up past Closure scopes to the enclosing named Function scope
+                    } else {
+                        throw SemanticException(position, "Direct `return` statement cannot live inside a lambda")
                     }
-                    break
+                } else {
+                    if (s.scopeName == "$returnToLabel@") {
+                        matchedClosureFrame = closureReturnFrames.lastOrNull { it.scope === s }
+                        break
+                    }
+                    val curClosure = closureReturnFrames.lastOrNull { it.scope === s }
+                    if (curClosure != null && curClosure.allowCrossReturn) {
+                        // Inner inline lambda: allow labeled return to propagate out to an enclosing labelled lambda
+                        s = s.parentScope!!
+                        continue
+                    }
+                    throw SemanticException(position, "Return label `$returnToLabel` does not match the enclosing lambda label")
                 }
             }
             s = s.parentScope!!
@@ -3917,10 +4830,15 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         }
         // TODO block return in lambda
         // s.scopeType == ScopeType.Function
-        val declaredReturnType = s.returnType
+        val declaredReturnType = if (isNonLocalToNamedFunction) {
+            nonLocalReturnStack.lastOrNull()?.returnType ?: s.returnType
+        } else {
+            s.returnType
+        }
         if (declaredReturnType is FunctionType && value is LambdaLiteralNode) {
             value.parameterTypesUpperBound = declaredReturnType.arguments.map { it.toTypeNode() }
             value.returnTypeUpperBound = declaredReturnType.returnType.toTypeNode()
+            value.receiverType = declaredReturnType.receiverType?.toTypeNode()
         }
         expect(value, declaredReturnType?.toTypeNode())
 
@@ -3928,10 +4846,10 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         requireValue(value)
         val valueType = value?.type()?.toDataType() ?: UnitType()
         if (declaredReturnType != null && !declaredReturnType.isAssignableFrom(valueType)) {
-            throw TypeMismatchException(value?.start() ?: position, s.returnType!!.descriptiveName, valueType.descriptiveName)
+            throw TypeMismatchException(value?.start() ?: position, declaredReturnType.descriptiveName, valueType.descriptiveName)
         }
         if (s.scopeType == ScopeType.Closure) {
-            lambdaReturnTypesStack.lastOrNull()?.add(value?.type() ?: typeRegistry["Unit"]!!)
+            (matchedClosureFrame?.returnTypes ?: lambdaReturnTypesStack.lastOrNull())?.add(value?.type() ?: typeRegistry["Unit"]!!)
         }
     }
 
@@ -3939,6 +4857,10 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         var s: SymbolTable = currentScope
         if (targetLabel.isEmpty()) {
             while (!s.scopeType.isLoop()) {
+                if (s.scopeType == ScopeType.Function && s.scopeName == "func" && s.returnType == null) {
+                    s = s.parentScope!!
+                    continue
+                }
                 if (s.scopeType in setOf(ScopeType.Script, ScopeType.Function, ScopeType.Closure) || s.parentScope == null) {
                     throw SemanticException(statement.position, "`$keyword` statement should be within a loop")
                 }
@@ -3949,6 +4871,10 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             while (true) {
                 if (s.scopeType.isLoop() && s.scopeName == expectedName) {
                     return
+                }
+                if (s.scopeType == ScopeType.Function && s.scopeName == "func" && s.returnType == null) {
+                    s = s.parentScope!!
+                    continue
                 }
                 if (s.scopeType in setOf(ScopeType.Script, ScopeType.Function, ScopeType.Closure) || s.parentScope == null) {
                     throw SemanticException(statement.position, "Loop label `@$targetLabel` does not match any enclosing loop")
@@ -4067,8 +4993,15 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         // find member
         val subjectType = rawSubjectType.unboxClassTypeAsCompanion().toDataType()
         log.v { "NavigationNode pos=${position} member=${member.name} subjectType = ${subjectType.descriptiveName} ${subjectType.nameWithNullable} ${subjectType.isNullable}" }
-        val subjectTypesToSearch = if (operator == "?." && subjectType.isNullable) {
-            listOf(subjectType.copyOf(isNullable = false), subjectType)
+        val subjectMayBeNull = subjectType.isNullable ||
+            (subjectType is TypeParameterType && subjectType.upperBound.isNullable)
+        val subjectTypesToSearch = if (operator == "?." && subjectMayBeNull) {
+            val nonNullSubject = when {
+                subjectType.isNullable -> subjectType.copyOf(isNullable = false)
+                subjectType is TypeParameterType -> subjectType.copy(upperBound = subjectType.upperBound.copyOf(isNullable = false))
+                else -> subjectType
+            }
+            listOf(nonNullSubject, subjectType)
         } else {
             listOf(subjectType)
         }
@@ -4099,6 +5032,21 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     if (isCheckWriteAccess && !property.isMutable) {
                         throw SemanticException(position, "`$memberName` is a `val`, which cannot be reassigned: declare it with `var`")
                     }
+                    if (isCheckWriteAccess && subjectType is ObjectType) {
+                        val outParams = subjectType.clazz.typeParameters.mapIndexedNotNull { idx, tp ->
+                            if (subjectType.argumentVariances.getOrNull(idx) == TypeVariance.OUT) tp.name else null
+                        }.toSet()
+                        val starParams = subjectType.clazz.typeParameters.mapIndexedNotNull { idx, tp ->
+                            if (subjectType.arguments.getOrNull(idx) == StarType) tp.name else null
+                        }.toSet()
+                        val propTypeNode = property.type.toTypeNode()
+                        if (outParams.isNotEmpty() && propTypeNode.mentionsTypeParameterInPosition(outParams, TypeVariance.IN, TypeVariance.INVARIANT)) {
+                            throw SemanticException(position, "Type projection `out` prohibits assigning to property `$memberName`")
+                        }
+                        if (starParams.isNotEmpty() && propTypeNode.mentionsTypeParameterInPosition(starParams, TypeVariance.IN, TypeVariance.INVARIANT)) {
+                            throw SemanticException(position, "Star projection `*` prohibits assigning to property `$memberName`")
+                        }
+                    }
                     memberType = NavigationNode.MemberType.Direct
                     recordNegativeLookup(LookupKind.PROPERTY, subjectType.descriptiveName, memberName, "${clazz.fullQualifiedName}.$memberName")
                     return subjectType
@@ -4120,6 +5068,21 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                         }
                         if (accessor.setter == null && !accessor.hasBackingField) {
                             throw SemanticException(position, "Setter for `$memberName` is not declared")
+                        }
+                        if (subjectType is ObjectType) {
+                            val outParams = subjectType.clazz.typeParameters.mapIndexedNotNull { idx, tp ->
+                                if (subjectType.argumentVariances.getOrNull(idx) == TypeVariance.OUT) tp.name else null
+                            }.toSet()
+                            val starParams = subjectType.clazz.typeParameters.mapIndexedNotNull { idx, tp ->
+                                if (subjectType.arguments.getOrNull(idx) == StarType) tp.name else null
+                            }.toSet()
+                            val propRaw = propType?.type?.toTypeNode()
+                            if (outParams.isNotEmpty() && propRaw != null && propRaw.mentionsTypeParameterInPosition(outParams, TypeVariance.IN, TypeVariance.INVARIANT)) {
+                                throw SemanticException(position, "Type projection `out` prohibits assigning to property `$memberName`")
+                            }
+                            if (starParams.isNotEmpty() && propRaw != null && propRaw.mentionsTypeParameterInPosition(starParams, TypeVariance.IN, TypeVariance.INVARIANT)) {
+                                throw SemanticException(position, "Star projection `*` prohibits assigning to property `$memberName`")
+                            }
                         }
                     } else if (accessor.getter == null && !accessor.hasBackingField) {
                         throw SemanticException(position, "Getter for `$memberName` is not declared")
@@ -4373,6 +5336,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         if (isCompanionObject && !isEnclosingCompanion) {
             throw SemanticException(position, "`companion object` is only allowed inside a class or interface")
         }
+        typeParameters.firstOrNull { it.isReified }?.let { tp ->
+            throw SemanticException(tp.position, "`reified` modifier is only allowed on type parameters of `inline` functions")
+        }
 
         val fullQualifiedClassName = fullQualifiedName
         val effectiveSimpleName = companionSimpleName ?: name
@@ -4406,6 +5372,30 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         if (ClassModifier.abstract in modifiers) {
             inferredModifiers += ClassModifier.open
         }
+        if (isValue) {
+            if (isInterface) {
+                throw SemanticException(position, "`value` modifier is not applicable to interfaces")
+            }
+            if (isObject || isCompanionObject) {
+                throw SemanticException(position, "`value` modifier is not applicable to objects")
+            }
+            if (isData || isSealed || ClassModifier.open in modifiers || ClassModifier.abstract in modifiers || ClassModifier.enum in modifiers) {
+                throw SemanticException(position, "`value class` cannot be combined with `open`, `abstract`, `enum`, `data`, or `sealed`")
+            }
+            val ctorParams = primaryConstructor?.parameters.orEmpty()
+            if (ctorParams.size != 1 || !ctorParams[0].isProperty || ctorParams[0].isMutable) {
+                throw SemanticException(position, "`value class` `$name` must have a primary constructor with exactly one `val` property")
+            }
+            if (FunctionValueParameterModifier.vararg in ctorParams[0].parameter.modifiers) {
+                throw SemanticException(ctorParams[0].position, "`value class` `$name` primary constructor parameter cannot be `vararg`")
+            }
+        }
+        primaryConstructor?.parameters?.firstOrNull { FunctionValueParameterModifier.vararg in it.parameter.modifiers }?.let { vp ->
+            throw SemanticException(vp.position, "`vararg` in class primary constructor is not supported")
+        }
+        if (isFunInterface && !isInterface) {
+            throw SemanticException(position, "`fun` modifier is only allowed on interfaces")
+        }
         if (isInterface) {
             val unsupportedModifiers = modifiers - setOf(ClassModifier.abstract, ClassModifier.open)
             if (unsupportedModifiers.isNotEmpty()) {
@@ -4435,6 +5425,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             isSealed = isSealed,
             isObject = isObject,
             isCompanionObject = isCompanionObject,
+            isValue = isValue,
+            isFunInterface = isFunInterface,
         ).also { it.attachToSemanticAnalyzer(this@SemanticAnalyzer) }
         if (allowReplacePredeclaredClass) {
             declarationScope.putClassAlias(nullableClassDef.fullQualifiedName, nullableClassDef)
@@ -4505,6 +5497,8 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
         }
 
+        nonLocalReturnStack.addLast(NonLocalReturnFrame(null, null, allowed = false))
+        try {
         pushScope(effectiveSimpleName, ScopeType.Class)
         // copy this class's type parameter to superclass scope, so that
         // generic types in superclass can be resolved when it returns to this class.
@@ -4513,6 +5507,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             currentScope.declareTypeAlias(it.position, it.name, it.typeUpperBound)
         }
 
+        val hasSecondaryConstructors = nonCompanionDeclarations.any { it is SecondaryConstructorNode }
+        var delegatedSuperClass: ClassDefinition? = null
+        var delegatedSuperTypeNode: TypeNode? = null
         val interfaceInvocations: List<TypeNode>
         val superClassInvocation: FunctionCallNode?
         if (isInterface) {
@@ -4527,13 +5524,41 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             if ((superClassInvocations?.size ?: 0) > 1) {
                 throw SemanticException(superClassInvocations!![1].position, "A class can only inherit at most one other class")
             }
-            interfaceInvocations = superInvocations?.filterIsInstance<TypeNode>() ?: emptyList()
             superClassInvocation = superClassInvocations?.firstOrNull()
+            val rawTypeNodes = superInvocations?.filterIsInstance<TypeNode>() ?: emptyList()
+            if (primaryConstructor == null && superClassInvocation == null && hasSecondaryConstructors) {
+                val remainingInterfaces = mutableListOf<TypeNode>()
+                for (tn in rawTypeNodes) {
+                    val expanded = runCatching { currentScope.expandUserTypeAlias(tn) }.getOrDefault(tn)
+                    val lookupName = expanded.transformedRefName ?: expanded.name
+                    val resolvedCls = (declarationScope.findClass(lookupName) ?: currentScope.findClass(lookupName))?.first
+                    if (resolvedCls != null && !resolvedCls.isInterface) {
+                        if (delegatedSuperClass != null) {
+                            throw SemanticException(tn.position, "A class can only inherit at most one other class")
+                        }
+                        checkTypeNodeAliasVisibility(tn)
+                        if (expanded.isNullable) {
+                            throw SemanticException(tn.position, "Super class `${tn.name}` cannot be nullable")
+                        }
+                        if (tn.transformedRefName == null) {
+                            tn.transformedRefName = resolvedCls.fullQualifiedName
+                        }
+                        checkClassVisibility(tn.position, resolvedCls)
+                        delegatedSuperClass = resolvedCls
+                        delegatedSuperTypeNode = expanded
+                    } else {
+                        remainingInterfaces += tn
+                    }
+                }
+                interfaceInvocations = remainingInterfaces
+            } else {
+                interfaceInvocations = rawTypeNodes
+            }
         }
 
         pushScope(effectiveSimpleName, ScopeType.Class)
         val superClassScope = currentScope
-        val superClass = (superClassInvocation?.function as? TypeNode)
+        val superClass = delegatedSuperClass ?: (superClassInvocation?.function as? TypeNode)
             ?.let { typeNode ->
                 checkTypeNodeAliasVisibility(typeNode)
                 val expanded = currentScope.expandUserTypeAlias(typeNode)
@@ -4552,8 +5577,11 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
             ?.first
             ?.also { if (it.isInterface) throw SemanticException(superClassInvocation!!.position, "Interface cannot be constructed") }
+        if (superClass != null && isValue) {
+            throw SemanticException((superClassInvocation ?: delegatedSuperTypeNode)!!.position, "`value class` `$name` cannot extend a superclass")
+        }
         if (superClass != null && ClassModifier.open !in superClass.modifiers) {
-            throw SemanticException(superClassInvocation!!.position, "A class can only extend from an open class")
+            throw SemanticException((superClassInvocation ?: delegatedSuperTypeNode)!!.position, "A class can only extend from an open class")
         }
         val resolvedInterfaceInvocations = mutableListOf<TypeNode>()
         val superInterfaces = interfaceInvocations.map { rawTypeNode ->
@@ -4632,12 +5660,12 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
             val currentClassScope = currentScope
 
-            if (superClassInvocation != null || superInterfaces.isNotEmpty()) {
+            if (superClassInvocation != null || delegatedSuperClass != null || superInterfaces.isNotEmpty()) {
                 popScope()
 
-                if (superClassInvocation != null) {
-                    val type = superClassInvocation.type()
-                    val superClassMemberResolver = ClassMemberResolver.create(superClassScope, superClass!!, type.arguments ?: emptyList())
+                if (superClassInvocation != null || delegatedSuperClass != null) {
+                    val superTypeArgs = superClassInvocation?.type()?.arguments ?: delegatedSuperTypeNode?.arguments ?: emptyList()
+                    val superClassMemberResolver = ClassMemberResolver.create(superClassScope, superClass!!, superTypeArgs)
                     superClassMemberResolver?.forEachSuperClassesFromRoot { index, clazz, typeResolutions, typeUpperBounds ->
                         pushScope(clazz.fullQualifiedName, ScopeType.Class)
                         ++numExtraSuperScopes
@@ -4854,8 +5882,11 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 isSealed = isSealed,
                 isObject = isObject,
                 isCompanionObject = isCompanionObject,
+                isValue = isValue,
+                isFunInterface = isFunInterface,
             )
             classDefinition.enclosingClassFqn = enclosingClassFqnForCompanion
+            classDefinition.delegatedSuperTypeNode = delegatedSuperTypeNode
             if (implicitCompanionClassDef != null) {
                 classDefinition.companionObject = implicitCompanionClassDef
                 classDefinition.companionObjectName = "Companion"
@@ -4967,8 +5998,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             currentScope.declareProperty(position, "this/${fullQualifiedClassName}", thisTypeNode, false)
             currentScope.registerTransformedSymbol(position, IdentifierClassifier.Property, "this/${fullQualifiedClassName}", "this")
 
-            classDefinition.superClassInvocation?.let { superClassInvocation ->
-                currentScope.declareProperty(position, "super", superClassInvocation.type(), false)
+            val superTypeForScope = classDefinition.superClassInvocation?.type() ?: delegatedSuperTypeNode
+            superTypeForScope?.let { st ->
+                currentScope.declareProperty(position, "super", st, false)
                 currentScope.registerTransformedSymbol(position, IdentifierClassifier.Property, "super", "super")
             }
 
@@ -5033,8 +6065,195 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     }
                 }
 
+            if (isValue) {
+                nonCompanionDeclarations.filterIsInstance<PropertyDeclarationNode>().forEach { prop ->
+                    if (prop.hasBackingField || prop.initialValue != null || prop.delegate != null || PropertyModifier.lateinit in prop.declaredModifiers || prop.accessors == null) {
+                        throw SemanticException(prop.position, "`value class` `$name` cannot have properties with backing fields (`${prop.name}`)")
+                    }
+                }
+            }
+
+            // Secondary constructors
+            val secondaryCtors = nonCompanionDeclarations.filterIsInstance<SecondaryConstructorNode>()
+            if (secondaryCtors.isNotEmpty()) {
+                if (isInterface) {
+                    throw SemanticException(secondaryCtors.first().position, "Interfaces cannot have constructors")
+                }
+                if (isObject || isCompanionObject) {
+                    throw SemanticException(secondaryCtors.first().position, "Objects cannot have constructors")
+                }
+                fun withSecondaryCtorNoInstanceScope(scopeName: String, block: () -> Unit) {
+                    temporarilySwitchToScopeAndRun(declarationScope) {
+                        pushScope(scopeName, ScopeType.ExtraWrap)
+                        try {
+                            typeParameters.forEach { tp ->
+                                currentScope.declareTypeAlias(tp.position, tp.name, tp.typeUpperBound)
+                            }
+                            val compDef = classDefinition.companionObject
+                            if (compDef != null && explicitCompanion != null) {
+                                val compFqn = compDef.fullQualifiedName
+                                compDef.getAllMemberProperties().forEach { (propName, propType) ->
+                                    val accessor = compDef.findMemberPropertyCustomAccessor(propName)
+                                    val isPropMutable = if (accessor != null) propType.isMutable && (accessor.setter != null || accessor.hasBackingField) else propType.isMutable
+                                    val transformedName = compDef.findMemberPropertyTransformedName(propName) ?: return@forEach
+                                    currentScope.declareProperty(position, propName, propType.type.toTypeNode(), isPropMutable)
+                                    currentScope.assign(propName, SemanticDummyRuntimeValue(propType.type))
+                                    currentScope.registerTransformedSymbol(position, IdentifierClassifier.Property, transformedName, propName)
+                                    currentScope.declarePropertyOwner(transformedName, "companion/$compFqn")
+                                }
+                                compDef.getAllMemberFunctions().forEach { (fnName, fnNode) ->
+                                    currentScope.declareFunction(position, fnName, fnNode)
+                                    currentScope.declareFunctionOwner(fnName, fnNode, "companion/$compFqn")
+                                }
+                            }
+                            block()
+                        } finally {
+                            popScope()
+                        }
+                    }
+                }
+                fun bindVisitedSecondaryCtorParams(params: List<FunctionValueParameterNode>) {
+                    params.forEach { vp ->
+                        currentScope.declareProperty(vp.position, vp.name, vp.type, false)
+                        currentScope.assign(vp.name, SemanticDummyRuntimeValue(vp.type.toDataType()))
+                        currentScope.registerTransformedSymbol(vp.position, IdentifierClassifier.Property, vp.transformedRefName!!, vp.name)
+                    }
+                }
+                secondaryCtors.forEachIndexed { idx, sc ->
+                    sc.transformedRefName = "$fullQualifiedClassName#ctor$idx"
+                    withSecondaryCtorNoInstanceScope("secondary-ctor-params-$idx") {
+                        pushScope("secondary-ctor-params-inner-$idx", ScopeType.FunctionParameters)
+                        try {
+                            sc.valueParameters.forEach { vp -> vp.visit(modifier = modifier, functionDeclarationNode = null) }
+                        } finally {
+                            popScope()
+                        }
+                    }
+                    classDefinition.secondaryConstructors += sc
+                }
+                secondaryCtors.forEachIndexed { idx, sc ->
+                    if (primaryConstructor != null && sc.delegationKind != ConstructorDelegationKind.THIS) {
+                        throw SemanticException(sc.position, "Primary constructor call expected: secondary constructor must delegate with `: this(...)`")
+                    }
+                    nonLocalReturnStack.addLast(NonLocalReturnFrame(null, null, allowed = false))
+                    try {
+                        withSecondaryCtorNoInstanceScope("secondary-ctor-delegation-$idx") {
+                            pushScope("secondary-ctor-delegation-params-$idx", ScopeType.FunctionParameters)
+                            try {
+                                bindVisitedSecondaryCtorParams(sc.valueParameters)
+                                if (primaryConstructor == null && sc.delegationKind == ConstructorDelegationKind.NONE && superClass != null && superClass.fullQualifiedName != "Any") {
+                                    val supTypeArgs = delegatedSuperTypeNode?.arguments ?: emptyList()
+                                    val implicitSuper = FunctionCallNode(
+                                        function = TypeNode(sc.position, superClass.fullQualifiedName, supTypeArgs.emptyToNull(), false),
+                                        arguments = emptyList(),
+                                        declaredTypeArguments = supTypeArgs,
+                                        position = sc.position,
+                                        isSuperclassConstruction = true,
+                                    )
+                                    implicitSuper.visit(modifier = modifier, isSuperClassInvocation = true)
+                                    sc.delegatedCall = implicitSuper
+                                }
+                                when (sc.delegationKind) {
+                                    ConstructorDelegationKind.THIS -> {
+                                        val call = FunctionCallNode(
+                                            function = TypeNode(sc.position, fullQualifiedClassName, typeParameters.map { TypeNode(it.position, it.name, null, false) }.emptyToNull(), false),
+                                            arguments = sc.delegationArguments,
+                                            declaredTypeArguments = typeParameters.map { TypeNode(it.position, it.name, null, false) },
+                                            position = sc.position,
+                                            isSuperclassConstruction = true,
+                                        )
+                                        call.visit(modifier = modifier, isSkipConstructionSecurityCheck = true, isSuperClassInvocation = true)
+                                        sc.delegatedCall = call
+                                    }
+                                    ConstructorDelegationKind.SUPER -> {
+                                        if (superClass == null || superClass.fullQualifiedName == "Any") {
+                                            if (sc.delegationArguments.isNotEmpty()) {
+                                                throw SemanticException(sc.position, "`Any` constructor takes no arguments")
+                                            }
+                                        } else {
+                                            val supTypeArgs = delegatedSuperTypeNode?.arguments ?: emptyList()
+                                            val superCall = FunctionCallNode(
+                                                function = TypeNode(sc.position, superClass.fullQualifiedName, supTypeArgs.emptyToNull(), false),
+                                                arguments = sc.delegationArguments,
+                                                declaredTypeArguments = supTypeArgs,
+                                                position = sc.position,
+                                                isSuperclassConstruction = true,
+                                            )
+                                            superCall.visit(modifier = modifier, isSuperClassInvocation = true)
+                                            sc.delegatedCall = superCall
+                                        }
+                                    }
+                                    ConstructorDelegationKind.NONE -> {}
+                                }
+                            } finally {
+                                popScope()
+                            }
+                        }
+                        pushScope("secondary-ctor-$idx", ScopeType.Function, returnType = typeRegistry["Unit"]!!.toDataType())
+                        try {
+                            bindVisitedSecondaryCtorParams(sc.valueParameters)
+                            sc.body?.visit(modifier = modifier)
+                        } finally {
+                            popScope()
+                        }
+                    } finally {
+                        nonLocalReturnStack.removeLast()
+                    }
+                }
+                // Cycle detection on `this(...)` delegation graph across secondary constructors
+                val state = mutableMapOf<SecondaryConstructorNode, Int>() // 0=unvisited, 1=visiting, 2=done
+                fun dfs(sc: SecondaryConstructorNode) {
+                    when (state[sc] ?: 0) {
+                        2 -> return
+                        1 -> throw SemanticException(sc.position, "Cyclic constructor delegation detected in class `$fullQualifiedClassName`")
+                    }
+                    state[sc] = 1
+                    val next = sc.delegatedCall?.resolvedSecondaryConstructor
+                    if (next != null) {
+                        dfs(next)
+                    }
+                    state[sc] = 2
+                }
+                secondaryCtors.forEach { if ((state[it] ?: 0) == 0) dfs(it) }
+            }
+
+            if (isFunInterface) {
+                val resolverForSam = ClassMemberResolver.create(currentScope, classDefinition, null)
+                val allIfacesForSam = listOf(classDefinition) + classDefinition.getAllSuperInterfaces()
+                val methodsBySig = linkedMapOf<String, MutableList<Pair<ClassDefinition, FunctionDeclarationNode>>>()
+                for (iface in allIfacesForSam) {
+                    for (fn in iface.getMemberFunctionsDeclaredInThisClass().values) {
+                        val resolved = resolverForSam?.resolveTypes(fn, iface.fullQualifiedName)
+                        val pSig = (resolved?.resolvedValueParameterTypes ?: fn.valueParameters).joinToString(",") { p ->
+                            (p.declaredType ?: p.type).descriptiveName()
+                        }
+                        methodsBySig.getOrPut("${fn.name}($pSig)") { mutableListOf() } += iface to fn
+                    }
+                }
+                val abstractMethods = mutableListOf<FunctionDeclarationNode>()
+                for ((_, list) in methodsBySig) {
+                    val maximal = list.filter { (o, _) ->
+                        list.none { (other, _) -> other.fullQualifiedName != o.fullQualifiedName && other.isSubclassOf(o) }
+                    }
+                    if (maximal.all { (_, fn) -> FunctionModifier.abstract in fn.modifiers || fn.body == null }) {
+                        abstractMethods += maximal.first().second
+                    }
+                }
+                val hasAbstractProps = allIfacesForSam.any { iface ->
+                    iface.getDeclaredMemberPropertyTypes().keys.any { iface.isAbstractProperty(it) }
+                }
+                if (hasAbstractProps) {
+                    throw SemanticException(position, "Functional interface `$name` cannot declare abstract properties")
+                }
+                if (abstractMethods.size != 1) {
+                    throw SemanticException(position, "Functional interface `$name` must have exactly one abstract method, found ${abstractMethods.size}")
+                }
+                classDefinition.samMethod = abstractMethods.single()
+            }
+
             ClassSemanticAnalyzer(symbolTable = currentScope, position = position, classDefinition = classDefinition)
                 .check()
+            checkDeclarationSiteVariance(classDefinition)
 
             // enum
             val knownEnumNames = mutableSetOf<String>()
@@ -5058,6 +6277,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         popScope()
         popScope()
         popScope()
+        } finally {
+            nonLocalReturnStack.removeLast()
+        }
 
         if (currentScope !== declarationScope) {
             throw RuntimeException("Original scope is not restored")
@@ -5073,7 +6295,12 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     }
 
     fun ClassInstanceInitializerNode.visit(modifier: Modifier = Modifier()) {
-        block.visit(modifier = modifier)
+        nonLocalReturnStack.addLast(NonLocalReturnFrame(null, null, allowed = false))
+        try {
+            block.visit(modifier = modifier)
+        } finally {
+            nonLocalReturnStack.removeLast()
+        }
     }
 
     fun ClassMemberReferenceNode.visit(modifier: Modifier = Modifier()) {
@@ -5100,12 +6327,22 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         type = null // typed anew under the expected types of this visit
 
         symbolRecorders += SymbolReferenceSet(scopeLevel = currentScope.scopeLevel)
-        lambdaReturnTypesStack.addLast(mutableListOf())
+        val lambdaRetList = mutableListOf<TypeNode>()
+        lambdaReturnTypesStack.addLast(lambdaRetList)
+        val outerNlr = nonLocalReturnStack.lastOrNull()
+        nonLocalReturnStack.addLast(
+            if (allowNonLocalReturn && outerNlr != null && outerNlr.allowed) {
+                outerNlr
+            } else {
+                NonLocalReturnFrame(null, null, allowed = false)
+            }
+        )
         pushScope(
             scopeName = labelName?.let { "$it@" } ?: "<lambda>",
             scopeType = ScopeType.Closure,
             returnType = returnTypeUpperBound?.toDataType() //type.returnType.toDataType(),
         )
+        closureReturnFrames.addLast(ClosureReturnFrame(currentScope, labelName, allowNonLocalReturn, lambdaRetList))
 
         val returnedFromLabel: List<TypeNode>
         try {
@@ -5145,7 +6382,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
             body.returnType = effectiveBodyType
         } finally {
+            closureReturnFrames.removeLast()
             returnedFromLabel = lambdaReturnTypesStack.removeLast()
+            nonLocalReturnStack.removeLast()
             popScope()
         }
         this.accessedRefs = symbolRecorders.removeLast()
@@ -5204,12 +6443,33 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         }
     }
 
+    private fun checkReifiedTypeTest(targetType: TypeNode) {
+        val expanded = runCatching { currentScope.expandUserTypeAlias(targetType) }.getOrDefault(targetType)
+        if (expanded.name == "*") return
+        if (currentScope.findTypeAlias(expanded.name) != null && expanded.name !in activeReifiedTypeParams) {
+            throw SemanticException(targetType.position, "Cannot check for instance of erased type `${expanded.name}` (use `inline fun <reified ${expanded.name}>`)")
+        }
+        if (expanded is FunctionTypeNode) {
+            expanded.receiverType?.let { checkReifiedTypeTest(it) }
+            expanded.parameterTypes?.forEach { checkReifiedTypeTest(it) }
+            expanded.returnType?.let { checkReifiedTypeTest(it) }
+            return
+        }
+        expanded.arguments?.forEach { checkReifiedTypeTest(it) }
+    }
+
     fun InfixFunctionCallNode.visit(modifier: Modifier = Modifier()) {
         this.node1.visit(modifier = modifier)
         this.node2.visit(modifier = modifier)
 
         when (functionName) {
-            in setOf("to", "is", "!is") -> {}
+            "to" -> {}
+            "is", "!is" -> {
+                val targetType = node2 as? TypeNode
+                if (targetType != null) {
+                    checkReifiedTypeTest(targetType)
+                }
+            }
             in setOf("in", "!in") -> {
                 call = assertInOperatorCall(modifier = modifier, position = position, subject = node1, iterable = node2)
             }
@@ -5336,8 +6596,11 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             }
         }
 
-        if (testType == WhenConditionNode.TestType.TypeTest && expression !is TypeNode) {
-            throw SemanticException(expression.position, "`is` must be followed by a type")
+        if (testType == WhenConditionNode.TestType.TypeTest) {
+            if (expression !is TypeNode) {
+                throw SemanticException(expression.position, "`is` must be followed by a type")
+            }
+            checkReifiedTypeTest(expression)
         }
 
         if (testType == WhenConditionNode.TestType.RangeTest) {
@@ -5441,9 +6704,13 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                                     }
                                 }
                                 is VariableReferenceNode -> {
-                                    val exprType = runCatching { expr.type().toDataType().copyOf(isNullable = false) }.getOrNull()
-                                    if (exprType is ObjectType && exprType.clazz.fullQualifiedName == enumClazz.fullQualifiedName && expr.variableName in requiredEntries) {
-                                        covered += expr.variableName
+                                    val compFqn = enumClazz.companionObject?.fullQualifiedName
+                                    val ownerName = expr.ownerRef?.ownerRefName
+                                    if (compFqn != null && (ownerName == "companion/$compFqn" || ownerName == "this/$compFqn") && expr.variableName in requiredEntries) {
+                                        val exprType = runCatching { expr.type().toDataType().copyOf(isNullable = false) }.getOrNull()
+                                        if (exprType is ObjectType && exprType.clazz.fullQualifiedName == enumClazz.fullQualifiedName) {
+                                            covered += expr.variableName
+                                        }
                                     }
                                 }
                                 else -> {}
@@ -5466,16 +6733,33 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     }
                 }
                 subjectDataType is ObjectType && subjectDataType.clazz.isSealed -> {
-                    fun collectLeafSubtypes(sealedClass: ClassDefinition, visited: MutableSet<String> = mutableSetOf()): List<ClassDefinition> {
-                        if (!visited.add(sealedClass.fullQualifiedName)) return emptyList()
+                    val visitedSealed = mutableSetOf<String>()
+                    val pendingMissingNames = mutableListOf<String>()
+                    fun collectPendingLeaves(parentName: String, seenPending: MutableSet<String> = mutableSetOf()) {
+                        if (!seenPending.add(parentName)) return
+                        for (subName in pendingSealedSubtypesByParent[parentName].orEmpty()) {
+                            if (subName in visitedSealed) continue
+                            if (subName in pendingSealedParentNames) {
+                                collectPendingLeaves(subName, seenPending)
+                            } else {
+                                pendingMissingNames += subName
+                            }
+                        }
+                    }
+                    fun collectLeafSubtypes(sealedClass: ClassDefinition): List<ClassDefinition> {
+                        if (!visitedSealed.add(sealedClass.fullQualifiedName)) return emptyList()
+                        visitedSealed += sealedClass.name
                         val leaves = mutableListOf<ClassDefinition>()
                         for (sub in sealedClass.directSealedSubtypes) {
                             if (sub.isSealed) {
-                                leaves += collectLeafSubtypes(sub, visited)
+                                leaves += collectLeafSubtypes(sub)
                             } else {
+                                visitedSealed += sub.fullQualifiedName
+                                visitedSealed += sub.name
                                 leaves += sub
                             }
                         }
+                        collectPendingLeaves(sealedClass.name)
                         return leaves
                     }
                     val requiredLeaves = collectLeafSubtypes(subjectDataType.clazz)
@@ -5504,9 +6788,11 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                             else -> {}
                         }
                     }
+                    val subjectFullyCovered = coveredClasses.any { cov -> subjectDataType.clazz.isSubclassOf(cov) }
+                    val missingPending = if (subjectFullyCovered) emptyList() else pendingMissingNames.distinct()
                     val missing = requiredLeaves.filter { leaf ->
                         coveredClasses.none { cov -> leaf.isSubclassOf(cov) }
-                    }.map { it.name } + if (subjectDataType.isNullable && !coversNull) listOf("null") else emptyList()
+                    }.map { it.name } + missingPending + if (subjectDataType.isNullable && !coversNull) listOf("null") else emptyList()
                     if (missing.isNotEmpty()) {
                         throw SemanticException(
                             position,
@@ -5626,6 +6912,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             is BlockNode -> this.type(modifier = modifier)
             is BreakNode -> typeRegistry["Unit"]!!
             is ClassDeclarationNode -> typeRegistry["Unit"]!!
+            is SecondaryConstructorNode -> typeRegistry["Unit"]!!
             is ClassInstanceInitializerNode -> TODO()
             is ClassMemberReferenceNode -> TODO()
             is ClassParameterNode -> TODO()
@@ -5796,6 +7083,12 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 }
 
                 "===", "!==" -> {
+                    val v1 = (t1 as? ObjectType)?.clazz?.takeIf { it.isValue }
+                    val v2 = (t2 as? ObjectType)?.clazz?.takeIf { it.isValue }
+                    val vc = v1 ?: v2
+                    if (vc != null) {
+                        throw SemanticException(position, "Identity equality cannot be applied to value class `${vc.fullQualifiedName}`")
+                    }
                     typeRegistry["Boolean"]!!
                 }
 
@@ -5858,10 +7151,13 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         } ?: return typeRegistry["Any"]!!
         val subjectType = runCatching { currentScope.expandUserTypeAlias(rawSubjectType) }.getOrDefault(rawSubjectType)
         var isNullCastNeeded: Boolean = false
+        val subjectDataType = subjectType.toDataType()
+        val subjectMayBeNull = subjectType.isNullable ||
+            (subjectDataType is TypeParameterType && subjectDataType.upperBound.isNullable)
         val clazz = currentScope.findClass(
-            subjectType.toDataType().resolveTypeParameterAsUpperBound()
+            subjectDataType.resolveTypeParameterAsUpperBound()
                 .let {
-                    if (operator == "?." && subjectType.isNullable) {
+                    if (operator == "?." && subjectMayBeNull) {
                         isNullCastNeeded = true
                         it.copyOf(isNullable = false)
                     } else {
@@ -5896,10 +7192,12 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                  * As of Kotlin 1.9, resolution order is Companion Property > Enum Entry
                  */
                 resolver?.findMemberPropertyCustomAccessorWithType(memberName)?.let {
-                    return it.second
+                    val rawDeclared = clazz.findMemberPropertyType(memberName)?.type?.toTypeNode()
+                    return if (rawDeclared != null) widenInProjectedType(subjectType.toDataType(), rawDeclared, it.second) else it.second
                 }
                 resolver?.findMemberPropertyWithoutAccessorWithType(memberName)?.let {
-                    return it.second
+                    val rawDeclared = clazz.findMemberPropertyType(memberName)?.type?.toTypeNode()
+                    return if (rawDeclared != null) widenInProjectedType(subjectType.toDataType(), rawDeclared, it.second) else it.second
                 }
                 val enumOwnerName = clazz.enclosingClassFqn ?: clazz.fullQualifiedName.takeIf { it.endsWith(".Companion") }?.removeSuffix(".Companion")
                 if (enumOwnerName != null && !subjectType.isNullable) {
@@ -5997,7 +7295,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
         if (modifier.isSkipGenerics) return FunctionTypeNode(position = position, parameterTypes = null, returnType = null, isNullable = false)
         type?.let { return it }
         val returnType = if (isCoercedToUnit()) returnTypeUpperBound else body.type()
-        return FunctionTypeNode(position = position, parameterTypes = valueParameters.map { it.type(modifier = modifier) }, returnType = returnType, isNullable = false)
+        return FunctionTypeNode(position = position, receiverType = receiverType, parameterTypes = valueParameters.map { it.type(modifier = modifier) }, returnType = returnType, isNullable = false)
             .also { type = it }
     }
 

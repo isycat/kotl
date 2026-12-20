@@ -119,6 +119,9 @@ private class PrimitiveArraySpec<S : Any>(
     val elementString: (S, Int) -> String,
     val sortAsc: ((S) -> Unit)? = null,
     val sortDesc: ((S) -> Unit)? = null,
+    val sortExtraAllocBytesPerElem: Long = 0L,
+    val maxCharsPerElement: Long = 12L,
+    val elementEquals: ((S, Int, RuntimeValue) -> Boolean)? = null,
     val sumTypeName: String? = null,
     val sumOf: ((S, SymbolTable) -> RuntimeValue)? = null,
     val averageOf: ((S) -> Double)? = null,
@@ -253,13 +256,16 @@ private class PrimitiveArraySpec<S : Any>(
             val arr = unwrap(recv!!)
             val st = interpreter.symbolTable()
             val len = sizeOf(arr)
+            val checkHandle = interpreter.captureActiveRunGuard()
             val it = object : Iterator<RuntimeValue> {
                 var idx = 0
                 override fun hasNext(): Boolean {
+                    checkHandle()
                     interpreter.checkExecutionAllowed()
                     return idx < len
                 }
                 override fun next(): RuntimeValue {
+                    checkHandle()
                     if (idx >= len) throw NoSuchElementException()
                     interpreter.chargeHostWork(1L)
                     return getBoxed(arr, idx++, st)
@@ -280,7 +286,8 @@ private class PrimitiveArraySpec<S : Any>(
             val st = interpreter.symbolTable()
             var found = false
             for (i in 0 until len) {
-                if (getBoxed(arr, i, st) == target) {
+                val matched = elementEquals?.invoke(arr, i, target) ?: (getBoxed(arr, i, st) == target)
+                if (matched) {
                     found = true
                     break
                 }
@@ -351,7 +358,7 @@ private class PrimitiveArraySpec<S : Any>(
             if (arr == null) return@fn StringValue("null", st)
             val len = sizeOf(arr)
             MeteredOps.prechargeLinearWork(interpreter, len)
-            MeteredOps.prechargeStringChars(interpreter, len.toLong() * 6L + 2L)
+            MeteredOps.prechargeStringChars(interpreter, len.toLong() * maxCharsPerElement + 2L)
             val sb = StringBuilder()
             sb.append('[')
             for (i in 0 until len) {
@@ -478,7 +485,11 @@ private class PrimitiveArraySpec<S : Any>(
         if (sortAsc != null) {
             add(fn(name = "sort", returnType = "Unit") { interpreter, recv, _, _ ->
                 val arr = unwrap(recv!!)
-                MeteredOps.prechargeSortWork(interpreter, sizeOf(arr))
+                val len = sizeOf(arr)
+                MeteredOps.prechargeSortWork(interpreter, len)
+                if (sortExtraAllocBytesPerElem > 0L && len > 0) {
+                    interpreter.chargeAllocation(len.toLong(), sortExtraAllocBytesPerElem, 48L)
+                }
                 sortAsc(arr)
                 UnitValue
             })
@@ -487,6 +498,9 @@ private class PrimitiveArraySpec<S : Any>(
                 val len = sizeOf(arr)
                 MeteredOps.prechargeSortWork(interpreter, len)
                 prechargeArrayInt(interpreter, arrayTypeName, len, elemBytes)
+                if (sortExtraAllocBytesPerElem > 0L && len > 0) {
+                    interpreter.chargeAllocation(len.toLong(), sortExtraAllocBytesPerElem, 48L)
+                }
                 val out = copyOf(arr, len)
                 sortAsc(out)
                 wrapArray(out, interpreter.symbolTable())
@@ -495,7 +509,11 @@ private class PrimitiveArraySpec<S : Any>(
         if (sortDesc != null) {
             add(fn(name = "sortDescending", returnType = "Unit") { interpreter, recv, _, _ ->
                 val arr = unwrap(recv!!)
-                MeteredOps.prechargeSortWork(interpreter, sizeOf(arr))
+                val len = sizeOf(arr)
+                MeteredOps.prechargeSortWork(interpreter, len)
+                if (sortExtraAllocBytesPerElem > 0L && len > 0) {
+                    interpreter.chargeAllocation(len.toLong(), sortExtraAllocBytesPerElem, 48L)
+                }
                 sortDesc(arr)
                 UnitValue
             })
@@ -504,6 +522,9 @@ private class PrimitiveArraySpec<S : Any>(
                 val len = sizeOf(arr)
                 MeteredOps.prechargeSortWork(interpreter, len)
                 prechargeArrayInt(interpreter, arrayTypeName, len, elemBytes)
+                if (sortExtraAllocBytesPerElem > 0L && len > 0) {
+                    interpreter.chargeAllocation(len.toLong(), sortExtraAllocBytesPerElem, 48L)
+                }
                 val out = copyOf(arr, len)
                 sortDesc(out)
                 wrapArray(out, interpreter.symbolTable())
@@ -514,11 +535,16 @@ private class PrimitiveArraySpec<S : Any>(
             val arr = unwrap(recv!!)
             val st = interpreter.symbolTable()
             val len = sizeOf(arr)
+            val checkHandle = interpreter.captureActiveRunGuard()
             val seq = Sequence {
                 object : Iterator<RuntimeValue> {
                     var idx = 0
-                    override fun hasNext(): Boolean = idx < len
+                    override fun hasNext(): Boolean {
+                        checkHandle()
+                        return idx < len
+                    }
                     override fun next(): RuntimeValue {
+                        checkHandle()
                         if (idx >= len) throw NoSuchElementException()
                         return getBoxed(arr, idx++, st)
                     }
@@ -567,7 +593,8 @@ private class PrimitiveArraySpec<S : Any>(
             val target = args[0]
             var found = -1
             for (i in 0 until len) {
-                if (getBoxed(arr, i, st) == target) {
+                val matched = elementEquals?.invoke(arr, i, target) ?: (getBoxed(arr, i, st) == target)
+                if (matched) {
                     found = i
                     break
                 }
@@ -857,6 +884,7 @@ class ArrayLibModule : LibraryModule("Array") {
             elementString = { a, i -> a[i].toString() },
             sortAsc = IntArray::sort,
             sortDesc = IntArray::sortDescending,
+            maxCharsPerElement = 12L,
             sumTypeName = "Int",
             sumOf = { a, st -> IntValue(a.sum(), st) },
             averageOf = IntArray::average,
@@ -880,6 +908,7 @@ class ArrayLibModule : LibraryModule("Array") {
             elementString = { a, i -> a[i].toString() },
             sortAsc = ShortArray::sort,
             sortDesc = ShortArray::sortDescending,
+            maxCharsPerElement = 8L,
             sumTypeName = "Int",
             sumOf = { a, st -> IntValue(a.sum(), st) },
             averageOf = ShortArray::average,
@@ -903,6 +932,7 @@ class ArrayLibModule : LibraryModule("Array") {
             elementString = { a, i -> a[i].toString() },
             sortAsc = LongArray::sort,
             sortDesc = LongArray::sortDescending,
+            maxCharsPerElement = 24L,
             sumTypeName = "Long",
             sumOf = { a, st -> LongValue(a.sum(), st) },
             averageOf = LongArray::average,
@@ -926,6 +956,8 @@ class ArrayLibModule : LibraryModule("Array") {
             elementString = { a, i -> a[i].toString() },
             sortAsc = FloatArray::sort,
             sortDesc = FloatArray::sortDescending,
+            maxCharsPerElement = 16L,
+            elementEquals = { a, i, target -> target is FloatValue && a[i] == target.value },
             sumTypeName = "Float",
             sumOf = { a, st -> FloatValue(a.sum(), st) },
             averageOf = FloatArray::average,
@@ -949,6 +981,8 @@ class ArrayLibModule : LibraryModule("Array") {
             elementString = { a, i -> a[i].toString() },
             sortAsc = DoubleArray::sort,
             sortDesc = DoubleArray::sortDescending,
+            maxCharsPerElement = 24L,
+            elementEquals = { a, i, target -> target is DoubleValue && a[i] == target.value },
             sumTypeName = "Double",
             sumOf = { a, st -> DoubleValue(a.sum(), st) },
             averageOf = DoubleArray::average,
@@ -970,6 +1004,7 @@ class ArrayLibModule : LibraryModule("Array") {
             contentEquals = BooleanArray::contentEquals,
             contentHashCode = BooleanArray::contentHashCode,
             elementString = { a, i -> a[i].toString() },
+            maxCharsPerElement = 8L,
         ),
         PrimitiveArraySpec(
             arrayTypeName = "CharArray",
@@ -990,6 +1025,7 @@ class ArrayLibModule : LibraryModule("Array") {
             elementString = { a, i -> a[i].toString() },
             sortAsc = CharArray::sort,
             sortDesc = CharArray::sortDescending,
+            maxCharsPerElement = 4L,
         ),
         PrimitiveArraySpec(
             arrayTypeName = "UByteArray",
@@ -1016,6 +1052,8 @@ class ArrayLibModule : LibraryModule("Array") {
                 val sorted = s.data.map { it.toUByte() }.sortedDescending()
                 for (i in sorted.indices) s.data[i] = sorted[i].toByte()
             },
+            sortExtraAllocBytesPerElem = 32L,
+            maxCharsPerElement = 6L,
             sumTypeName = "UInt",
             sumOf = { a, st ->
                 var acc = 0u
@@ -1048,6 +1086,8 @@ class ArrayLibModule : LibraryModule("Array") {
                 val sorted = s.data.map { it.toUShort() }.sortedDescending()
                 for (i in sorted.indices) s.data[i] = sorted[i].toShort()
             },
+            sortExtraAllocBytesPerElem = 32L,
+            maxCharsPerElement = 8L,
             sumTypeName = "UInt",
             sumOf = { a, st ->
                 var acc = 0u
@@ -1080,6 +1120,8 @@ class ArrayLibModule : LibraryModule("Array") {
                 val sorted = s.data.map { it.toUInt() }.sortedDescending()
                 for (i in sorted.indices) s.data[i] = sorted[i].toInt()
             },
+            sortExtraAllocBytesPerElem = 32L,
+            maxCharsPerElement = 12L,
             sumTypeName = "UInt",
             sumOf = { a, st ->
                 var acc = 0u
@@ -1112,6 +1154,8 @@ class ArrayLibModule : LibraryModule("Array") {
                 val sorted = s.data.map { it.toULong() }.sortedDescending()
                 for (i in sorted.indices) s.data[i] = sorted[i].toLong()
             },
+            sortExtraAllocBytesPerElem = 32L,
+            maxCharsPerElement = 24L,
             sumTypeName = "ULong",
             sumOf = { a, st ->
                 var acc = 0uL
@@ -1256,13 +1300,16 @@ class ArrayLibModule : LibraryModule("Array") {
         ) { interpreter, recv, _, typeArgs ->
             val arr = unwrapGeneric(recv!!)
             val st = interpreter.symbolTable()
+            val checkHandle = interpreter.captureActiveRunGuard()
             val it = object : Iterator<RuntimeValue> {
                 var idx = 0
                 override fun hasNext(): Boolean {
+                    checkHandle()
                     interpreter.checkExecutionAllowed()
                     return idx < arr.size
                 }
                 override fun next(): RuntimeValue {
+                    checkHandle()
                     if (idx >= arr.size) throw NoSuchElementException()
                     interpreter.chargeHostWork(1L)
                     return arr[idx++]
@@ -1328,7 +1375,10 @@ class ArrayLibModule : LibraryModule("Array") {
             interpreter.chargeAllocation(0L, 2L, 40L)
             sb.append('[')
             for (i in arr.indices) {
-                if (i > 0) sb.append(", ")
+                if (i > 0) {
+                    interpreter.chargeAllocationWithLength(sb.length.toLong() + 2L, 2L, 2L, 0L)
+                    sb.append(", ")
+                }
                 val part = arr[i].convertToString()
                 if (part.isNotEmpty()) {
                     interpreter.chargeAllocationWithLength(sb.length.toLong() + part.length.toLong(), part.length.toLong(), 2L, 0L)
@@ -1439,11 +1489,16 @@ class ArrayLibModule : LibraryModule("Array") {
         genericFn(name = "asSequence", returnType = "Sequence<T>") { interpreter, recv, _, typeArgs ->
             val arr = unwrapGeneric(recv!!)
             val st = interpreter.symbolTable()
+            val checkHandle = interpreter.captureActiveRunGuard()
             val seq = Sequence {
                 object : Iterator<RuntimeValue> {
                     var idx = 0
-                    override fun hasNext(): Boolean = idx < arr.size
+                    override fun hasNext(): Boolean {
+                        checkHandle()
+                        return idx < arr.size
+                    }
                     override fun next(): RuntimeValue {
+                        checkHandle()
                         if (idx >= arr.size) throw NoSuchElementException()
                         return arr[idx++]
                     }
@@ -1696,11 +1751,16 @@ class ArrayLibModule : LibraryModule("Array") {
             executable = { interpreter, recv, _, _ ->
                 val arr = (recv as KotlinValueHolder<*>).value as ByteArray
                 val st = interpreter.symbolTable()
+                val checkHandle = interpreter.captureActiveRunGuard()
                 val seq = Sequence {
                     object : Iterator<RuntimeValue> {
                         var idx = 0
-                        override fun hasNext(): Boolean = idx < arr.size
+                        override fun hasNext(): Boolean {
+                            checkHandle()
+                            return idx < arr.size
+                        }
                         override fun next(): RuntimeValue {
+                            checkHandle()
                             if (idx >= arr.size) throw NoSuchElementException()
                             return ByteValue(arr[idx++], st)
                         }

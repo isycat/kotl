@@ -18,7 +18,7 @@ fun <T> MutableCollection<T>.addAll(elements: Iterable<T>): Boolean
 fun <T> Iterable<T>.all(predicate: (T) -> Boolean): Boolean
 fun <T> Iterable<T>.any(predicate: (T) -> Boolean): Boolean
 fun <T> List<T>.asReversed(): List<T>
-fun <T : Comparable<T>> List<T?>.binarySearch(
+nullaware fun <T : Comparable<T>> List<T?>.binarySearch(
     element: T?,
     fromIndex: Int = 0,
     toIndex: Int = size,
@@ -28,7 +28,7 @@ fun <T> List<T>.binarySearch(
     toIndex: Int = size,
     comparison: (T) -> Int
 ): Int
-fun <T, K : Comparable<K>> List<T>.binarySearchBy(
+nullaware fun <T, K : Comparable<K>> List<T>.binarySearchBy(
     key: K?,
     fromIndex: Int = 0,
     toIndex: Int = size,
@@ -186,12 +186,12 @@ fun <T> Iterable<T>.singleOrNull(): T?
 fun <T> Iterable<T>.singleOrNull(predicate: (T) -> Boolean): T?
 //fun <T> List<T>.slice(indices: Iterable<Int>): List<T>
 fun <T : Comparable<T>> MutableList<T>.sort()
-fun <T, R : Comparable<R>> MutableList<T>.sortBy(selector: (T) -> R?)
-fun <T, R : Comparable<R>> MutableList<T>.sortByDescending(selector: (T) -> R?)
+nullaware fun <T, R : Comparable<R>> MutableList<T>.sortBy(selector: (T) -> R?)
+nullaware fun <T, R : Comparable<R>> MutableList<T>.sortByDescending(selector: (T) -> R?)
 fun <T : Comparable<T>> MutableList<T>.sortDescending()
 fun <T : Comparable<T>> Iterable<T>.sorted(): List<T>
-fun <T, R : Comparable<R>> Iterable<T>.sortedBy(selector: (T) -> R?): List<T>
-fun <T, R : Comparable<R>> Iterable<T>.sortedByDescending(selector: (T) -> R?): List<T>
+nullaware fun <T, R : Comparable<R>> Iterable<T>.sortedBy(selector: (T) -> R?): List<T>
+nullaware fun <T, R : Comparable<R>> Iterable<T>.sortedByDescending(selector: (T) -> R?): List<T>
 fun <T> Iterable<T>.sumOf(selector: (T) -> Int): Int
 fun <T> Iterable<T>.sumOf(selector: (T) -> Long): Long
 fun <T> Iterable<T>.sumOf(selector: (T) -> Double): Double
@@ -489,8 +489,8 @@ fun <T> PrimitiveIterable<T>.single(predicate: (T) -> Boolean): T
 fun <T> PrimitiveIterable<T>.singleOrNull(): T?
 fun <T> PrimitiveIterable<T>.singleOrNull(predicate: (T) -> Boolean): T?
 fun <T : Comparable<T>> PrimitiveIterable<T>.sorted(): List<T>
-fun <T, R : Comparable<R>> PrimitiveIterable<T>.sortedBy(selector: (T) -> R?): List<T>
-fun <T, R : Comparable<R>> PrimitiveIterable<T>.sortedByDescending(selector: (T) -> R?): List<T>
+nullaware fun <T, R : Comparable<R>> PrimitiveIterable<T>.sortedBy(selector: (T) -> R?): List<T>
+nullaware fun <T, R : Comparable<R>> PrimitiveIterable<T>.sortedByDescending(selector: (T) -> R?): List<T>
 fun <T> PrimitiveIterable<T>.sumOf(selector: (T) -> Int): Int
 fun <T> PrimitiveIterable<T>.sumOf(selector: (T) -> Long): Long
 fun <T> PrimitiveIterable<T>.sumOf(selector: (T) -> Double): Double

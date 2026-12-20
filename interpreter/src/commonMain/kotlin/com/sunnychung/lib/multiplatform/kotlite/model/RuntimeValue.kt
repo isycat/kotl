@@ -206,8 +206,8 @@ class CharValue(override val value: Char, symbolTable: SymbolTable) : Comparable
     }
 }
 
-class LambdaValue(val value: LambdaLiteralNode, private val resolvedType: FunctionType, val symbolRefs: SymbolTable, private val interpreter: Interpreter) : RuntimeValue {
-    private val runHandle: RunHandle = interpreter.runHandle
+class LambdaValue(val value: LambdaLiteralNode, private val resolvedType: FunctionType, val symbolRefs: SymbolTable, internal val interpreter: Interpreter) : RuntimeValue {
+    internal val runHandle: RunHandle = interpreter.runHandle
 
     override fun type() = resolvedType
 
@@ -222,6 +222,7 @@ class LambdaValue(val value: LambdaLiteralNode, private val resolvedType: Functi
                 functionNode = value,
                 extraScopeParameters = emptyMap(),
                 extraTypeResolutions = emptyList(),
+                extraSymbols = symbolRefs,
             ).result
         }
 
@@ -233,6 +234,7 @@ class LambdaValue(val value: LambdaLiteralNode, private val resolvedType: Functi
                 function = value,
                 arguments = arguments,
                 typeArguments = emptyArray(),
+                extraSymbols = symbolRefs,
             )
         }
 }

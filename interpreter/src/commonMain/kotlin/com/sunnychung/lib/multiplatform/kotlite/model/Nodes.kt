@@ -108,12 +108,25 @@ data class ScriptNode(override val position: SourcePosition, val nodes: List<AST
     }
 }
 
+enum class TypeVariance {
+    INVARIANT,
+    OUT,
+    IN,
+}
+
 /**
  *
  * @param position This value is only useful when the type is invalid and error detail is needed.
  * Most of the time it can be set to `SourcePosition.NONE`.
  */
-open class TypeNode(override val position: SourcePosition, val name: String, val arguments: List<TypeNode>?, val isNullable: Boolean, @ModifyByAnalyzer var transformedRefName: String? = null) : ASTNode {
+open class TypeNode(
+    override val position: SourcePosition,
+    val name: String,
+    val arguments: List<TypeNode>?,
+    val isNullable: Boolean,
+    @ModifyByAnalyzer var transformedRefName: String? = null,
+    val variance: TypeVariance = TypeVariance.INVARIANT,
+) : ASTNode {
     init {
         if (arguments?.isEmpty() == true) {
             throw IllegalArgumentException("empty argument")
@@ -125,7 +138,14 @@ open class TypeNode(override val position: SourcePosition, val name: String, val
 
     val nameWithNullable: String get() = "$name${if (isNullable) "?" else ""}"
 
-    open fun descriptiveName(): String = "$name${arguments?.let { "<${it.joinToString(", ") { it.descriptiveName() }}>" } ?: ""}${if (isNullable) "?" else ""}"
+    open fun descriptiveName(): String {
+        val varPrefix = when (variance) {
+            TypeVariance.OUT -> "out "
+            TypeVariance.IN -> "in "
+            TypeVariance.INVARIANT -> ""
+        }
+        return "$varPrefix$name${arguments?.let { "<${it.joinToString(", ") { it.descriptiveName() }}>" } ?: ""}${if (isNullable) "?" else ""}"
+    }
 
     override fun toMermaid(): String {
         val self = "${generateId()}[\"Type $name${if (isNullable) " ?" else ""}\"]"
@@ -138,7 +158,21 @@ open class TypeNode(override val position: SourcePosition, val name: String, val
         arguments = arguments,
         isNullable = isNullable,
         transformedRefName = transformedRefName,
+        variance = variance,
     )
+
+    open fun withVariance(variance: TypeVariance): TypeNode = if (this.variance == variance) {
+        this
+    } else {
+        TypeNode(
+            position = position,
+            name = name,
+            arguments = arguments,
+            isNullable = isNullable,
+            transformedRefName = transformedRefName,
+            variance = variance,
+        )
+    }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -149,6 +183,7 @@ open class TypeNode(override val position: SourcePosition, val name: String, val
         if (myName != otherName) return false
         if (arguments != other.arguments) return false
         if (isNullable != other.isNullable) return false
+        if (variance != other.variance) return false
 
         return true
     }
@@ -157,6 +192,7 @@ open class TypeNode(override val position: SourcePosition, val name: String, val
         var result = (transformedRefName ?: name).hashCode()
         result = 31 * result + (arguments?.hashCode() ?: 0)
         result = 31 * result + isNullable.hashCode()
+        result = 31 * result + variance.hashCode()
         return result
     }
 
@@ -339,11 +375,11 @@ open class VariableReferenceNode(
  * Member names are the exact identifiers in Kotlin code
  */
 enum class FunctionModifier {
-    operator, open, override, abstract, infix, nullaware
+    operator, open, override, abstract, infix, nullaware, tailrec, inline
 }
 
 enum class FunctionValueParameterModifier {
-    vararg
+    vararg, crossinline, noinline
 }
 
 enum class ClassModifier {
@@ -509,6 +545,12 @@ data class FunctionCallNode(
     @ModifyByAnalyzer var operatorInvokeCall: FunctionCallNode? = null
     /** Expanded target class type arguments when constructing a generic class via a `typealias`. */
     @ModifyByAnalyzer var resolvedClassTypeArguments: List<TypeNode>? = null
+    /** True when this call is a direct tail-recursive call inside a `tailrec fun`. */
+    @ModifyByAnalyzer var isTailRecursiveCall: Boolean = false
+    /** True when this call is a `fun interface` SAM conversion (`Name { ... }`). */
+    @ModifyByAnalyzer var isSamConversion: Boolean = false
+    /** Target `SecondaryConstructorNode` when calling a secondary constructor. */
+    @ModifyByAnalyzer var resolvedSecondaryConstructor: SecondaryConstructorNode? = null
     val typeArguments: List<TypeNode>
         get() = declaredTypeArguments.emptyToNull() ?: inferredTypeArguments?.let { args ->
             val nonNullArgs = args.filterNotNull()
@@ -602,6 +644,31 @@ data class ClassPrimaryConstructorNode(override val position: SourcePosition, va
     }
 }
 
+enum class ConstructorDelegationKind {
+    NONE,
+    THIS,
+    SUPER,
+}
+
+data class SecondaryConstructorNode(
+    override val position: SourcePosition,
+    val valueParameters: List<FunctionValueParameterNode>,
+    val delegationKind: ConstructorDelegationKind,
+    val delegationArguments: List<FunctionCallArgumentNode>,
+    val body: BlockNode?,
+    val visibility: VisibilityModifier = VisibilityModifier.PUBLIC,
+) : ASTNode {
+    @ModifyByAnalyzer var transformedRefName: String? = null
+    @ModifyByAnalyzer var delegatedCall: FunctionCallNode? = null
+
+    override fun toMermaid(): String {
+        val self = "${generateId()}[\"Secondary Constructor Node\"]"
+        return "$self\n" +
+            valueParameters.joinToString("") { "$self-- param -->${it.toMermaid()}\n" } +
+            (body?.let { "$self-- body -->${it.toMermaid()}\n" } ?: "")
+    }
+}
+
 data class ClassInstanceInitializerNode(override val position: SourcePosition, val block: BlockNode) : ASTNode {
     override fun toMermaid(): String {
         return "${generateId()}[\"Class Init Node\"]-->${block.toMermaid()}\n"
@@ -624,6 +691,8 @@ data class ClassDeclarationNode(
     val isSealed: Boolean = false,
     val isObject: Boolean = false,
     val isCompanionObject: Boolean = false,
+    val isValue: Boolean = false,
+    val isFunInterface: Boolean = false,
 ) : ASTNode {
     @ModifyByAnalyzer val inferredModifiers: MutableSet<ClassModifier> = mutableSetOf()
     val modifiers: Set<ClassModifier>
@@ -711,6 +780,7 @@ data class LambdaLiteralNode(
 ) : ASTNode, CallableNode {
     @ModifyByAnalyzer var valueParameterIt: FunctionValueParameterNode? = null
     @ModifyByAnalyzer var implicitLabel: String? = null
+    @ModifyByAnalyzer var allowNonLocalReturn: Boolean = false
 
     override val labelName: String?
         get() = label?.label ?: implicitLabel
@@ -756,12 +826,18 @@ class FunctionTypeNode(
     val returnType: TypeNode?,
     isNullable: Boolean,
     @ModifyByAnalyzer var extensionFunctionRefName: String? = null,
-) : TypeNode(position, "Function", parameterTypes?.let { p -> returnType?.let { r -> p + r } }, isNullable) {
+    variance: TypeVariance = TypeVariance.INVARIANT,
+) : TypeNode(position, "Function", parameterTypes?.let { p -> returnType?.let { r -> p + r } }, isNullable, variance = variance) {
 
     override fun descriptiveName(): String {
         var s = "(${parameterTypes?.joinToString(", ") { it.descriptiveName() } ?: "?"}) -> ${returnType?.descriptiveName() ?: "?"}"
         if (isNullable) s = "($s)?"
-        return s
+        val varPrefix = when (variance) {
+            TypeVariance.OUT -> "out "
+            TypeVariance.IN -> "in "
+            TypeVariance.INVARIANT -> ""
+        }
+        return "$varPrefix$s"
     }
 
     override fun copy(isNullable: Boolean): FunctionTypeNode {
@@ -771,6 +847,22 @@ class FunctionTypeNode(
             parameterTypes = parameterTypes,
             returnType = returnType,
             isNullable = isNullable,
+            extensionFunctionRefName = extensionFunctionRefName,
+            variance = variance,
+        )
+    }
+
+    override fun withVariance(variance: TypeVariance): FunctionTypeNode = if (this.variance == variance) {
+        this
+    } else {
+        FunctionTypeNode(
+            position = position,
+            receiverType = receiverType,
+            parameterTypes = parameterTypes,
+            returnType = returnType,
+            isNullable = isNullable,
+            extensionFunctionRefName = extensionFunctionRefName,
+            variance = variance,
         )
     }
 
@@ -797,7 +889,13 @@ class AsOpNode(override val position: SourcePosition, val isNullable: Boolean, v
     }
 }
 
-class TypeParameterNode(override val position: SourcePosition, val name: String, val typeUpperBound: TypeNode?): ASTNode {
+class TypeParameterNode(
+    override val position: SourcePosition,
+    val name: String,
+    val typeUpperBound: TypeNode?,
+    val variance: TypeVariance = TypeVariance.INVARIANT,
+    val isReified: Boolean = false,
+) : ASTNode {
     override fun toMermaid(): String = "${generateId()}[\"Type Parameter Node `$name`\"]" +
         (typeUpperBound?.let { "--type upper bound -->${it.toMermaid()}" } ?: "")
 }

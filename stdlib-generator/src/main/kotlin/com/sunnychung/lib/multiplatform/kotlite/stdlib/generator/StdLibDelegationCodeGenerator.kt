@@ -538,10 +538,10 @@ internal class ScopedDelegationCodeGenerator(
                 } else it
             }
         } else if (type.name == "Comparable") {
-            "$variableName as ComparableRuntimeValue<Comparable<Any>, Any>".let {
-                if (isNullAware && type.isNullable) {
-                    "($it)$unwrapNullable"
-                } else it
+            if (isNullAware && type.isNullable) {
+                "(if ($variableName === NullValue) null else $variableName as ComparableRuntimeValue<Comparable<Any>, Any>)"
+            } else {
+                "$variableName as ComparableRuntimeValue<Comparable<Any>, Any>"
             }
         } else {
             if (type.isPrimitive()) {

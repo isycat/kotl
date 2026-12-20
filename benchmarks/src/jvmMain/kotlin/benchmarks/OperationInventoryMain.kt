@@ -30,6 +30,8 @@ import com.sunnychung.lib.multiplatform.kotlite.stdlib.MathLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.NumbersLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.RangeLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.RegexLibModule
+import com.sunnychung.lib.multiplatform.kotlite.stdlib.ResultLibModule
+import com.sunnychung.lib.multiplatform.kotlite.stdlib.StringBuilderLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.TextLibModule
 import java.io.File
 
@@ -365,6 +367,8 @@ object OperationInventoryGenerator {
             ByteLibModule() to object : AbstractByteLibModule() {},
             RangeLibModule() to object : AbstractRangeLibModule() {},
             ArrayLibModule() to null,
+            StringBuilderLibModule() to null,
+            ResultLibModule() to null,
         )
 
         modulePairs.forEach { (module, generatedBase) ->
@@ -376,27 +380,44 @@ object OperationInventoryGenerator {
                 if (clazz.isInstanceCreationAllowed) {
                     val ctorParams = clazz.primaryConstructor?.parameters?.joinToString(", ") { it.parameter.type.descriptiveName() }.orEmpty()
                     val ctorSig = "${clazz.fullQualifiedName}($ctorParams): ${clazz.fullQualifiedName}"
+                    val isRegexCtor = clazz.fullQualifiedName == "Regex"
+                    val isSbCtor = clazz.fullQualifiedName == "StringBuilder"
                     entries += InventoryEntry(
                         id = "${module.name}#ctor:$ctorSig",
                         module = module.name,
                         origin = "handwritten",
                         kind = "constructor",
                         signature = ctorSig,
-                        externalEffects = if (clazz.fullQualifiedName == "Regex") listOf("host-regex-engine") else listOf("none"),
-                        allocation = "linear-input",
+                        externalEffects = if (isRegexCtor) listOf("host-regex-engine") else listOf("none"),
+                        allocation = if (isSbCtor) "precharged-or-metered" else "linear-input",
                         output = "none",
                         callbacks = listOf("none"),
-                        retainedState = if (clazz.fullQualifiedName == "Regex") "compiled-regex" else "none",
-                        uninterruptibleWork = "linear",
-                        currentMetering = if (clazz.fullQualifiedName == "Regex") "denied-by-policy" else "call-depth-and-filter-checked",
-                        sandboxStatus = if (clazz.fullQualifiedName == "Regex") "denied-by-default-sandbox" else "safe-bounded",
-                        knownIssues = if (clazz.fullQualifiedName == "Regex") listOf("host-regex-compilation-and-ReDoS-risk") else emptyList(),
+                        retainedState = when {
+                            isRegexCtor -> "compiled-regex"
+                            isSbCtor -> "mutable-buffer"
+                            else -> "none"
+                        },
+                        uninterruptibleWork = if (isSbCtor) "none" else "linear",
+                        currentMetering = when {
+                            isRegexCtor -> "denied-by-policy"
+                            isSbCtor -> "allocation-precharged-and-metered"
+                            else -> "call-depth-and-filter-checked"
+                        },
+                        sandboxStatus = when {
+                            isRegexCtor -> "denied-by-default-sandbox"
+                            isSbCtor -> "precharged-and-reviewed"
+                            else -> "safe-bounded"
+                        },
+                        knownIssues = if (isRegexCtor) listOf("host-regex-compilation-and-ReDoS-risk") else emptyList(),
                     )
                 }
                 // Introspect any ProvidedClassDefinition member functions if declared
                 fullStdlibScope.findClass(clazz.fullQualifiedName)?.first
                     ?.getMemberFunctionsDeclaredInThisClass()?.values?.forEach { fnNode ->
                         val sig = fnNodeSig(clazz.fullQualifiedName, fnNode)
+                        val isSbToString = clazz.fullQualifiedName == "StringBuilder" && fnNode.name == "toString"
+                        val isResultToString = clazz.fullQualifiedName == "Result" && fnNode.name == "toString"
+                        val isResultEqOrHash = clazz.fullQualifiedName == "Result" && fnNode.name in setOf("equals", "hashCode")
                         entries += InventoryEntry(
                             id = "${module.name}#member:$sig",
                             module = module.name,
@@ -404,13 +425,17 @@ object OperationInventoryGenerator {
                             kind = "member-function",
                             signature = sig,
                             externalEffects = listOf("none"),
-                            allocation = "o1",
-                            output = "none",
-                            callbacks = listOf("none"),
+                            allocation = if (isSbToString || isResultToString) "linear-input" else "o1",
+                            output = if (isSbToString || isResultToString) "string-bounded" else "none",
+                            callbacks = when {
+                                isResultToString -> listOf("object-protocol-toString")
+                                isResultEqOrHash -> listOf("object-protocol-equals-hash")
+                                else -> listOf("none")
+                            },
                             retainedState = "none",
-                            uninterruptibleWork = "none",
-                            currentMetering = "filter-checked",
-                            sandboxStatus = "metered-and-reviewed",
+                            uninterruptibleWork = if (isSbToString || isResultToString) "linear" else "none",
+                            currentMetering = if (isSbToString || isResultToString) "allocation-precharged-and-metered" else "filter-checked",
+                            sandboxStatus = if (isSbToString || isResultToString) "precharged-and-reviewed" else "metered-and-reviewed",
                             knownIssues = emptyList(),
                         )
                     }
@@ -463,12 +488,12 @@ object OperationInventoryGenerator {
             "MutableCollection", "MutableList", "MutableMap", "MutableSet", "MapEntry" -> "mutable-collection"
             "ByteArray", "ShortArray", "IntArray", "LongArray", "FloatArray", "DoubleArray", "BooleanArray", "CharArray",
             "UByteArray", "UShortArray", "UIntArray", "ULongArray", "Array" -> "mutable-array"
+            "StringBuilder" -> "mutable-buffer"
             "Sequence", "Lazy", "Comparator" -> "pinned-interpreter-closure"
             "Regex" -> "compiled-regex"
             else -> "none"
         }
         val issues = mutableListOf<String>()
-        if (name == "IntRange" || name == "LongRange") issues += "ClosedRange-OpenEndRange-superinterface-cast-crash"
         if (name == "Regex") issues += "host-regex-compilation-and-ReDoS-risk"
         return InventoryEntry(
             id = "$module#class:$name",
@@ -501,9 +526,6 @@ object OperationInventoryGenerator {
         val callbacks = if (isLazyValue) listOf("deferred-lambda") else listOf("none")
         val alloc = if (isMapView) "linear-input" else "o1"
         val issues = mutableListOf<String>()
-        if (recv.startsWith("ClosedRange<") || recv.startsWith("OpenEndRange<")) {
-            issues += "crashes-on-IntRange-LongRange-receiver"
-        }
         return InventoryEntry(
             id = "$module#ext-prop:$sig",
             module = module,
@@ -571,11 +593,13 @@ object OperationInventoryGenerator {
         val isBuilder = module == "Collections" && name in setOf("buildList", "buildSet", "buildMap")
         val isSequenceBuffering = isSequenceRecv && name in setOf("sorted", "sortedBy")
 
+        val isSbAppend = module == "StringBuilder" && name in setOf("append", "appendLine")
+        val isSbCtor = module == "StringBuilder" && name == "StringBuilder"
         val effects = mutableListOf<String>()
         if (module == "IO") effects += "console-output"
         if (name in randomNames) effects += "host-random"
         if (module == "Regex") effects += "host-regex-engine"
-        if (name in mutatingCollectionOps || (module in setOf("Byte", "Array") && name in setOf("set", "fill", "reverse", "sort", "sortDescending"))) {
+        if (name in mutatingCollectionOps || isSbAppend || (module in setOf("Byte", "Array") && name in setOf("set", "fill", "reverse", "sort", "sortDescending"))) {
             effects += "host-mutation"
         }
         if (effects.isEmpty()) effects += "none"
@@ -603,6 +627,7 @@ object OperationInventoryGenerator {
         }
         val invokesToString = when {
             module == "IO" && fn.parameterTypes.isNotEmpty() -> true
+            isSbAppend && fn.parameterTypes.isNotEmpty() -> true
             module == "Core" && name == "error" -> true
             module == "Core" && name in setOf("check", "require", "checkNotNull", "requireNotNull") && hasLambdaParam -> true
             name == "joinToString" && !hasLambdaParam -> true
@@ -616,6 +641,8 @@ object OperationInventoryGenerator {
         val allocation = when {
             isO1ProgressionReversed || isO1PairToList || isO1CharCase || isO1RangeContains || isO1SequenceWrapper -> "o1"
             isAggregate -> "o1-streaming"
+            isSbCtor -> if (fn.parameterTypes.any { it.type == "Int" }) "precharged-param" else if (fn.parameterTypes.any { it.type == "String" }) "linear-input" else "precharged-or-metered"
+            isSbAppend -> "precharged-or-metered"
             name in setOf("List", "MutableList", "ByteArray", "ShortArray", "IntArray", "LongArray", "FloatArray", "DoubleArray", "BooleanArray", "CharArray", "UByteArray", "UShortArray", "UIntArray", "ULongArray", "Array", "arrayOfNulls", "repeat", "padStart", "padEnd", "copyOf") && fn.parameterTypes.any { it.type == "Int" } -> "precharged-param"
             name in setOf("windowed", "replace", "replaceFirst", "prependIndent", "joinToString", "flatMap", "flatMapIndexed") -> "precharged-or-metered"
             isSequenceBuffering || isBuilder || isMutableAddAll || isByteArraySliceOrCopy || isStringLinearAlloc -> "linear-input"
@@ -641,6 +668,7 @@ object OperationInventoryGenerator {
 
         val output = when {
             module == "IO" -> "console-capped"
+            isSbAppend -> "string-bounded"
             isO1CharCase || isO1PairToList || isO1ProgressionReversed || isO1SequenceWrapper -> "none"
             fn.returnType == "String" && allocation in setOf("precharged-param", "precharged-or-metered", "linear-input") -> "string-bounded"
             allocation in setOf("precharged-param", "precharged-or-metered", "linear-input") &&
@@ -654,6 +682,7 @@ object OperationInventoryGenerator {
         val retained = when {
             fn.returnType.startsWith("Sequence") || name == "lazy" || name == "withDefault" || fn.returnType.startsWith("Comparator") -> "run-scoped-closure"
             fn.returnType == "Regex" -> "compiled-regex"
+            fn.returnType == "StringBuilder" -> "mutable-buffer"
             fn.returnType.startsWith("Mutable") -> "mutable-collection"
             fn.returnType == "ByteArray" || fn.returnType.endsWith("Array") || fn.returnType.startsWith("Array<") -> "mutable-array"
             fn.returnType.startsWith("Iterator") -> "mutable-iterator"
@@ -701,13 +730,8 @@ object OperationInventoryGenerator {
         }
 
         val issues = mutableListOf<String>()
-        if (recv == "C" && name == "onEach") issues += "crashes-on-PrimitiveIterable-IntRange"
-        if (name in setOf("binarySearch", "binarySearchBy", "sortedBy", "sortedByDescending", "sortBy", "sortByDescending") && module == "Collections" && origin == "generated") {
-            issues += "missing-nullaware-for-nullable-Comparable"
-        }
         if (isSequenceRecv && name in setOf("sortedBy", "maxBy", "minBy")) issues += "selector-invoked-twice-per-comparison"
         if (module == "Byte" && name == "asList") issues += "eagerly-boxes-all-bytes-not-a-view"
-        if (recv.startsWith("ClosedRange") || recv.startsWith("OpenEndRange")) issues += "crashes-on-IntRange-LongRange-receiver"
 
         return InventoryEntry(
             id = "$module#fn:$sig",

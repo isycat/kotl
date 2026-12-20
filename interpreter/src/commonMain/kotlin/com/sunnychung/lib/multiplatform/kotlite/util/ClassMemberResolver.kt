@@ -133,14 +133,14 @@ class ClassMemberResolver private constructor(symbolTable: SymbolTable, private 
         var clazz = clazz
         while (clazz.superClass != null) {
             val superClass = clazz.superClass!!
-            val typeArguments = clazz.superClassInvocation!!.typeArguments
+            val typeArguments = clazz.superClassInvocation?.typeArguments ?: clazz.delegatedSuperTypeNode?.arguments ?: emptyList()
             val typeArgumentMap = superClass.typeParameters.mapIndexed { index, tp ->
-                tp.name to typeArguments[index].resolveGenericParameterTypeArguments(genericResolutionsByTypeName[clazz.fullQualifiedName]!!)
+                tp.name to (typeArguments.getOrNull(index) ?: TypeNode(tp.position, "Any", null, true)).resolveGenericParameterTypeArguments(genericResolutionsByTypeName[clazz.fullQualifiedName]!!)
             }.toMap()
             genericResolutions += superClass to typeArgumentMap
             checkAndPutResolution(superClass, typeArgumentMap, genericResolutionsByTypeName)
             val upperBoundMap = superClass.typeParameters.mapIndexed { index, tp ->
-                tp.name to typeArguments[index].resolveGenericParameterTypeArguments(genericUpperBoundsByTypeName[clazz.fullQualifiedName]!!)
+                tp.name to (typeArguments.getOrNull(index) ?: TypeNode(tp.position, "Any", null, true)).resolveGenericParameterTypeArguments(genericUpperBoundsByTypeName[clazz.fullQualifiedName]!!)
             }.toMap()
             checkAndPutResolution(superClass, upperBoundMap, genericUpperBoundsByTypeName)
             visitInterface(superClass)
@@ -163,9 +163,9 @@ class ClassMemberResolver private constructor(symbolTable: SymbolTable, private 
         var clazz = clazz
         while (clazz.superClass != null) {
             val superClass = clazz.superClass!!
-            val typeArguments = clazz.superClassInvocation!!.typeArguments
+            val typeArguments = clazz.superClassInvocation?.typeArguments ?: clazz.delegatedSuperTypeNode?.arguments ?: emptyList()
             genericUpperBounds += superClass to superClass.typeParameters.mapIndexed { index, tp ->
-                tp.name to typeArguments[index].resolveGenericParameterTypeArguments(genericUpperBounds.last().second)
+                tp.name to (typeArguments.getOrNull(index) ?: TypeNode(tp.position, "Any", null, true)).resolveGenericParameterTypeArguments(genericUpperBounds.last().second)
             }.toMap()
 
             clazz = superClass

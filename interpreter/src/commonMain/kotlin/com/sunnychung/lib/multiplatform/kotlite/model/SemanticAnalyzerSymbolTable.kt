@@ -1,6 +1,7 @@
 package com.sunnychung.lib.multiplatform.kotlite.model
 
 import com.sunnychung.lib.multiplatform.kotlite.error.IdentifierClassifier
+import com.sunnychung.lib.multiplatform.kotlite.extension.emptyToNull
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeArguments
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeToUpperBound
 import com.sunnychung.lib.multiplatform.kotlite.log
@@ -19,6 +20,8 @@ open class SemanticAnalyzerSymbolTable(
     parentScope = parentScope,
     returnType = returnType
 ) {
+    internal var analysisWorkCharger: (() -> Unit)? = (parentScope as? SemanticAnalyzerSymbolTable)?.analysisWorkCharger
+
     /**
      * For resolving type parameters in function declarations only
      */
@@ -86,21 +89,71 @@ open class SemanticAnalyzerSymbolTable(
                     scope = this
                 )
             }.let { thisScopeCandidates += it }
-            findClass(originalName, isThisScopeOnly = true)?.let {
-                thisScopeCandidates += FindCallableResult(
-                    transformedName = it.first.fullQualifiedName,
-                    originalName = it.first.name,
-                    owner = null,
-                    type = CallableType.Constructor,
-                    isVararg = false,
-                    arguments = it.first.primaryConstructor?.parameters?.map { it.parameter } ?: emptyList(),
-                    typeParameters = it.first.typeParameters,
-                    receiverType = null,
-                    returnType = TypeNode(SourcePosition.NONE, it.first.fullQualifiedName, null, false),
-                    signature = it.first.fullQualifiedName,
-                    definition = it.first,
-                    scope = this
-                )
+            findClass(originalName, isThisScopeOnly = true)?.let { (clazz, _) ->
+                if (clazz.isFunInterface && clazz.samMethod != null) {
+                    val sam = clazz.samMethod!!
+                    val samFnType = FunctionTypeNode(
+                        position = SourcePosition.NONE,
+                        receiverType = sam.receiver,
+                        parameterTypes = sam.valueParameters.map { it.type },
+                        returnType = sam.returnType,
+                        isNullable = false,
+                    )
+                    thisScopeCandidates += FindCallableResult(
+                        transformedName = clazz.fullQualifiedName,
+                        originalName = clazz.name,
+                        owner = null,
+                        type = CallableType.Constructor,
+                        isVararg = false,
+                        arguments = listOf(FunctionValueParameterNode(SourcePosition.NONE, "function", samFnType, null, emptySet())),
+                        typeParameters = clazz.typeParameters,
+                        receiverType = null,
+                        returnType = TypeNode(
+                            SourcePosition.NONE,
+                            clazz.fullQualifiedName,
+                            clazz.typeParameters.map { TypeNode(it.position, it.name, null, false) }.emptyToNull(),
+                            false,
+                        ),
+                        signature = "${clazz.fullQualifiedName}(SAM)",
+                        definition = clazz,
+                        scope = this,
+                        isSamConversion = true,
+                    )
+                } else {
+                    if (clazz.primaryConstructor != null || clazz.secondaryConstructors.isEmpty()) {
+                        thisScopeCandidates += FindCallableResult(
+                            transformedName = clazz.fullQualifiedName,
+                            originalName = clazz.name,
+                            owner = null,
+                            type = CallableType.Constructor,
+                            isVararg = false,
+                            arguments = clazz.primaryConstructor?.parameters?.map { it.parameter } ?: emptyList(),
+                            typeParameters = clazz.typeParameters,
+                            receiverType = null,
+                            returnType = TypeNode(SourcePosition.NONE, clazz.fullQualifiedName, null, false),
+                            signature = clazz.fullQualifiedName,
+                            definition = clazz,
+                            scope = this
+                        )
+                    }
+                    clazz.secondaryConstructors.forEachIndexed { idx, secCtor ->
+                        thisScopeCandidates += FindCallableResult(
+                            transformedName = clazz.fullQualifiedName,
+                            originalName = clazz.name,
+                            owner = null,
+                            type = CallableType.Constructor,
+                            isVararg = secCtor.valueParameters.any { FunctionValueParameterModifier.vararg in it.modifiers },
+                            arguments = secCtor.valueParameters,
+                            typeParameters = clazz.typeParameters,
+                            receiverType = null,
+                            returnType = TypeNode(SourcePosition.NONE, clazz.fullQualifiedName, null, false),
+                            signature = "${clazz.fullQualifiedName}#ctor$idx(${secCtor.valueParameters.joinToString(",") { it.type.descriptiveName() }})",
+                            definition = clazz,
+                            scope = this,
+                            secondaryConstructor = secCtor,
+                        )
+                    }
+                }
             } ?: findUserTypeAlias(originalName, isThisScopeOnly = true)?.let { (alias, _) ->
                 expandUserTypeAliasForConstructor(alias)?.let { (targetClass, expandedTarget) ->
                     val classParamMap = if (
@@ -112,27 +165,84 @@ open class SemanticAnalyzerSymbolTable(
                     } else {
                         emptyMap()
                     }
-                    val ctorParams = targetClass.primaryConstructor?.parameters?.map { cp ->
-                        val p = cp.parameter
-                        if (classParamMap.isEmpty()) p
-                        else p.copy(declaredType = p.declaredType?.resolveGenericParameterTypeArguments(classParamMap))
-                    } ?: emptyList()
-                    thisScopeCandidates += FindCallableResult(
-                        transformedName = targetClass.fullQualifiedName,
-                        originalName = alias.name,
-                        owner = null,
-                        type = CallableType.Constructor,
-                        isVararg = false,
-                        arguments = ctorParams,
-                        typeParameters = alias.typeParameters,
-                        receiverType = null,
-                        returnType = expandedTarget,
-                        signature = "${alias.fullQualifiedName}=>${targetClass.fullQualifiedName}",
-                        definition = targetClass,
-                        scope = this,
-                        aliasedTargetType = expandedTarget,
-                        aliasedTypeAlias = alias,
-                    )
+                    if (targetClass.isFunInterface && targetClass.samMethod != null) {
+                        val sam = targetClass.samMethod!!
+                        val subParams = sam.valueParameters.map { p ->
+                            if (classParamMap.isEmpty()) p.type else p.type.resolveGenericParameterTypeArguments(classParamMap)
+                        }
+                        val subRet = if (classParamMap.isEmpty()) sam.returnType else sam.returnType.resolveGenericParameterTypeArguments(classParamMap)
+                        val samFnType = FunctionTypeNode(
+                            position = SourcePosition.NONE,
+                            receiverType = sam.receiver?.let { if (classParamMap.isEmpty()) it else it.resolveGenericParameterTypeArguments(classParamMap) },
+                            parameterTypes = subParams,
+                            returnType = subRet,
+                            isNullable = false,
+                        )
+                        thisScopeCandidates += FindCallableResult(
+                            transformedName = targetClass.fullQualifiedName,
+                            originalName = alias.name,
+                            owner = null,
+                            type = CallableType.Constructor,
+                            isVararg = false,
+                            arguments = listOf(FunctionValueParameterNode(SourcePosition.NONE, "function", samFnType, null, emptySet())),
+                            typeParameters = alias.typeParameters,
+                            receiverType = null,
+                            returnType = expandedTarget,
+                            signature = "${alias.fullQualifiedName}=>${targetClass.fullQualifiedName}(SAM)",
+                            definition = targetClass,
+                            scope = this,
+                            aliasedTargetType = expandedTarget,
+                            aliasedTypeAlias = alias,
+                            isSamConversion = true,
+                        )
+                    } else {
+                        if (targetClass.primaryConstructor != null || targetClass.secondaryConstructors.isEmpty()) {
+                            val ctorParams = targetClass.primaryConstructor?.parameters?.map { cp ->
+                                val p = cp.parameter
+                                if (classParamMap.isEmpty()) p
+                                else p.copy(declaredType = p.declaredType?.resolveGenericParameterTypeArguments(classParamMap))
+                            } ?: emptyList()
+                            thisScopeCandidates += FindCallableResult(
+                                transformedName = targetClass.fullQualifiedName,
+                                originalName = alias.name,
+                                owner = null,
+                                type = CallableType.Constructor,
+                                isVararg = false,
+                                arguments = ctorParams,
+                                typeParameters = alias.typeParameters,
+                                receiverType = null,
+                                returnType = expandedTarget,
+                                signature = "${alias.fullQualifiedName}=>${targetClass.fullQualifiedName}",
+                                definition = targetClass,
+                                scope = this,
+                                aliasedTargetType = expandedTarget,
+                                aliasedTypeAlias = alias,
+                            )
+                        }
+                        targetClass.secondaryConstructors.forEachIndexed { idx, secCtor ->
+                            val ctorParams = secCtor.valueParameters.map { p ->
+                                if (classParamMap.isEmpty()) p
+                                else p.copy(declaredType = p.declaredType?.resolveGenericParameterTypeArguments(classParamMap))
+                            }
+                            thisScopeCandidates += FindCallableResult(
+                                transformedName = targetClass.fullQualifiedName,
+                                originalName = alias.name,
+                                owner = null,
+                                type = CallableType.Constructor,
+                                isVararg = secCtor.valueParameters.any { FunctionValueParameterModifier.vararg in it.modifiers },
+                                arguments = ctorParams,
+                                typeParameters = alias.typeParameters,
+                                receiverType = null,
+                                returnType = expandedTarget,
+                                signature = "${alias.fullQualifiedName}=>${targetClass.fullQualifiedName}#ctor$idx",
+                                definition = targetClass,
+                                scope = this,
+                                aliasedTargetType = expandedTarget,
+                                aliasedTypeAlias = alias,
+                                secondaryConstructor = secCtor,
+                            )
+                        }
+                    }
                 }
             }
             if (modifierFilter != SearchFunctionModifier.ConstructorOnly) getPropertyTypeOrNull(originalName, isThisScopeOnly = true)?.let {
@@ -246,6 +356,7 @@ open class SemanticAnalyzerSymbolTable(
                 }
             }
             .filter { callable ->
+                analysisWorkCharger?.invoke()
                 if (arguments == null) return@filter true
                 declareTempTypeAlias(callable.typeParameters.map {
                     it.name to it.typeUpperBoundOrAny()
@@ -353,7 +464,7 @@ open class SemanticAnalyzerSymbolTable(
             ?.let { if (it is TypeParameterType) it.upperBound else it }
             ?.let { (findClass(it.nameWithNullable) ?: throw RuntimeException("Class ${it.nameWithNullable} not found")).first }
         return findAllMatchingCallables(currentSymbolTable, originalName, receiverClass, receiverType, arguments, modifierFilter)
-            .distinctBy { it.definition }
+            .distinctBy { it.secondaryConstructor ?: it.definition }
             .let { result -> // prioritize extension function first if they are special functions (toString/hashCode/equals)
                 val biasedResult = mutableListOf<FindCallableResult>()
                 val otherCandidates = mutableListOf<FindCallableResult>()
@@ -400,7 +511,7 @@ open class SemanticAnalyzerSymbolTable(
                         // Functions / constructors take precedence over lambda-typed properties in the same scope
                         val nonProperty = atMax.filter { it.type != CallableType.Property }
                         val winners = if (nonProperty.isNotEmpty()) nonProperty else atMax
-                        winners.distinctBy { it.transformedName }.forEach { add(it) }
+                        winners.distinctBy { it.secondaryConstructor ?: it.transformedName }.forEach { add(it) }
                     }
                 }
             }

@@ -30,6 +30,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.FunctionBodyFormat
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionCallArgumentInfo
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionCallNode
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionDeclarationNode
+import com.sunnychung.lib.multiplatform.kotlite.model.FunctionModifier
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionTypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.IfNode
 import com.sunnychung.lib.multiplatform.kotlite.model.IndexOpNode
@@ -42,6 +43,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.ObjectType
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyModifier
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyType
+import com.sunnychung.lib.multiplatform.kotlite.model.SecondaryConstructorNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ReturnNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ScopeType
 import com.sunnychung.lib.multiplatform.kotlite.model.SearchFunctionModifier
@@ -832,7 +834,15 @@ internal object ModuleCompiler {
                 declaringFile = ce.file.path,
                 isSealed = ce.node.isSealed,
                 isObject = ce.isObjectClass,
-            )
+                isValue = ce.node.isValue,
+                isFunInterface = ce.node.isFunInterface,
+            ).also { cd ->
+                cd.secondaryConstructors += ce.node.declarations.filterIsInstance<SecondaryConstructorNode>()
+                if (ce.node.isFunInterface) {
+                    val absFns = ce.node.declarations.filterIsInstance<FunctionDeclarationNode>().filter { it.receiver == null && it.body == null }
+                    if (absFns.size == 1) cd.samMethod = absFns.single()
+                }
+            }
             ce.nullableDefinition = ClassDefinition(
                 currentScope = analyzer.builtinSymbolTable,
                 name = "${ce.node.name}?",
@@ -851,6 +861,8 @@ internal object ModuleCompiler {
                 declaringFile = ce.file.path,
                 isSealed = ce.node.isSealed,
                 isObject = ce.isObjectClass,
+                isValue = ce.node.isValue,
+                isFunInterface = ce.node.isFunInterface,
             )
             ce.companionDefinition = ClassDefinition(
                 currentScope = analyzer.builtinSymbolTable,
@@ -1214,6 +1226,9 @@ internal object ModuleCompiler {
                                 member.valueParameters.forEach { stampTypeNode(it.declaredType, ce.file.scope, fnTp) }
                                 stampTypeNode(member.declaredReturnType, ce.file.scope, fnTp)
                             }
+                            is SecondaryConstructorNode -> {
+                                member.valueParameters.forEach { stampTypeNode(it.declaredType, ce.file.scope, tpNames) }
+                            }
                             is ClassDeclarationNode -> if (member.isCompanionObject) {
                                 member.superInvocations?.forEach { inv ->
                                     when (inv) {
@@ -1320,6 +1335,45 @@ internal object ModuleCompiler {
                     if (parentDef.directSealedSubtypes.none { it.fullQualifiedName == subCe.canonicalFqn }) {
                         parentDef.directSealedSubtypes += subCe.classDefinition
                     }
+                }
+            }
+
+            // Pre-resolve shell `samMethod` for `fun interface` including inherited superinterface abstract methods
+            for (ce in classEntries) {
+                if (!ce.node.isFunInterface || ce.classDefinition.samMethod != null) continue
+                val visitedIfaces = linkedSetOf<ClassEntry>()
+                val queue = ArrayDeque<ClassEntry>()
+                queue.addLast(ce)
+                while (queue.isNotEmpty()) {
+                    val cur = queue.removeFirst()
+                    if (!visitedIfaces.add(cur)) continue
+                    cur.node.superInvocations?.forEach { inv ->
+                        val tn = (inv as? TypeNode) ?: return@forEach
+                        val expanded = runCatching { cur.file.scope.expandUserTypeAlias(tn) }.getOrDefault(tn)
+                        val resolved = cur.file.scope.findClass(expanded.transformedRefName ?: expanded.name)?.first ?: return@forEach
+                        val supEntry = classEntryByFqn[resolved.fullQualifiedName] ?: return@forEach
+                        if (supEntry.node.isInterface) queue.addLast(supEntry)
+                    }
+                }
+                val methodsBySig = linkedMapOf<String, MutableList<Pair<ClassEntry, FunctionDeclarationNode>>>()
+                for (ifaceEntry in visitedIfaces) {
+                    for (fn in ifaceEntry.node.declarations.filterIsInstance<FunctionDeclarationNode>()) {
+                        if (fn.receiver != null) continue
+                        val pSig = fn.valueParameters.joinToString(",") { p ->
+                            (p.declaredType ?: runCatching { p.type }.getOrNull())?.descriptiveName().orEmpty()
+                        }
+                        methodsBySig.getOrPut("${fn.name}($pSig)") { mutableListOf() } += ifaceEntry to fn
+                    }
+                }
+                val absMethods = mutableListOf<FunctionDeclarationNode>()
+                for ((_, list) in methodsBySig) {
+                    val hasConcrete = list.any { (_, fn) -> FunctionModifier.abstract !in fn.modifiers && fn.body != null }
+                    if (!hasConcrete) {
+                        absMethods += list.first().second
+                    }
+                }
+                if (absMethods.size == 1) {
+                    ce.classDefinition.samMethod = absMethods.single()
                 }
             }
 
@@ -1940,6 +1994,12 @@ internal object ModuleCompiler {
                 when (member) {
                     is PropertyDeclarationNode -> collectRefs(member.initialValue, ctorReads, ctorCalls, skipDirectLambdaRoot = true)
                     is ClassInstanceInitializerNode -> collectRefs(member.block, ctorReads, ctorCalls)
+                    is SecondaryConstructorNode -> {
+                        member.valueParameters.forEach { collectRefs(it.defaultValue, ctorReads, ctorCalls) }
+                        member.delegatedCall?.let { collectRefs(it, ctorReads, ctorCalls) }
+                            ?: member.delegationArguments.forEach { collectRefs(it.value, ctorReads, ctorCalls) }
+                        collectRefs(member.body, ctorReads, ctorCalls)
+                    }
                     is FunctionDeclarationNode -> {
                         val mReads = mutableSetOf<String>()
                         val mCalls = mutableSetOf<String>()

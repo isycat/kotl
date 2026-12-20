@@ -2,7 +2,7 @@
 format: 1
 inventoryVersion: "phase1-sandbox-1"
 summary:
-  totalOperations: 1677
+  totalOperations: 1706
   byModule:
     "Array": 635
     "Base": 79
@@ -14,25 +14,27 @@ summary:
     "Numbers": 173
     "Range": 51
     "Regex": 6
+    "Result": 17
+    "StringBuilder": 12
     "Text": 98
   byOrigin:
     "base-library": 79
     "generated": 644
-    "handwritten": 954
+    "handwritten": 983
   byKind:
-    "class": 62
-    "constructor": 7
-    "extension-property": 122
-    "function": 1463
+    "class": 64
+    "constructor": 8
+    "extension-property": 125
+    "function": 1482
     "global-property": 2
     "intrinsic": 4
-    "member-function": 17
+    "member-function": 21
   bySandboxStatus:
     "denied-by-default-sandbox": 19
-    "metered-and-reviewed": 978
+    "metered-and-reviewed": 986
     "output-capped-and-reviewed": 3
-    "precharged-and-reviewed": 85
-    "safe-bounded": 591
+    "precharged-and-reviewed": 92
+    "safe-bounded": 605
     "sanitized-and-reviewed": 1
   unknowns:
     - "host-custom-bindings: must declare explicit BindingContract when registered in sandboxed environments"
@@ -12190,7 +12192,7 @@ operations:
     uninterruptibleWork: "none"
     currentMetering: "callback-and-invocation-metered"
     sandboxStatus: "metered-and-reviewed"
-    knownIssues: ["crashes-on-PrimitiveIterable-IntRange"]
+    knownIssues: []
   - id: "Collections#fn:<T, K, V> Iterable<T>.associate((T) -> Pair<K, V>): Map<K, V>"
     module: "Collections"
     origin: "generated"
@@ -12260,7 +12262,7 @@ operations:
     uninterruptibleWork: "none"
     currentMetering: "host-work-and-allocation-metered"
     sandboxStatus: "metered-and-reviewed"
-    knownIssues: ["missing-nullaware-for-nullable-Comparable"]
+    knownIssues: []
   - id: "Collections#fn:<T, K> Iterable<T>.associateBy((T) -> K): Map<K, T>"
     module: "Collections"
     origin: "generated"
@@ -12638,7 +12640,7 @@ operations:
     uninterruptibleWork: "n-log-n"
     currentMetering: "host-work-and-allocation-metered"
     sandboxStatus: "metered-and-reviewed"
-    knownIssues: ["missing-nullaware-for-nullable-Comparable"]
+    knownIssues: []
   - id: "Collections#fn:<T, R:Comparable<R>> Iterable<T>.sortedByDescending((T) -> R?): List<T>"
     module: "Collections"
     origin: "generated"
@@ -12652,7 +12654,7 @@ operations:
     uninterruptibleWork: "n-log-n"
     currentMetering: "host-work-and-allocation-metered"
     sandboxStatus: "metered-and-reviewed"
-    knownIssues: ["missing-nullaware-for-nullable-Comparable"]
+    knownIssues: []
   - id: "Collections#fn:<T, R:Comparable<R>> MutableList<T>.sortBy((T) -> R?): Unit"
     module: "Collections"
     origin: "generated"
@@ -12666,7 +12668,7 @@ operations:
     uninterruptibleWork: "n-log-n"
     currentMetering: "host-work-and-allocation-metered"
     sandboxStatus: "metered-and-reviewed"
-    knownIssues: ["missing-nullaware-for-nullable-Comparable"]
+    knownIssues: []
   - id: "Collections#fn:<T, R:Comparable<R>> MutableList<T>.sortByDescending((T) -> R?): Unit"
     module: "Collections"
     origin: "generated"
@@ -12680,7 +12682,7 @@ operations:
     uninterruptibleWork: "n-log-n"
     currentMetering: "host-work-and-allocation-metered"
     sandboxStatus: "metered-and-reviewed"
-    knownIssues: ["missing-nullaware-for-nullable-Comparable"]
+    knownIssues: []
   - id: "Collections#fn:<T, R:Comparable<R>> PrimitiveIterable<T>.maxBy((T) -> R): T"
     module: "Collections"
     origin: "generated"
@@ -12806,7 +12808,7 @@ operations:
     uninterruptibleWork: "n-log-n"
     currentMetering: "host-work-and-allocation-metered"
     sandboxStatus: "metered-and-reviewed"
-    knownIssues: ["missing-nullaware-for-nullable-Comparable"]
+    knownIssues: []
   - id: "Collections#fn:<T, R:Comparable<R>> PrimitiveIterable<T>.sortedByDescending((T) -> R?): List<T>"
     module: "Collections"
     origin: "generated"
@@ -12820,7 +12822,7 @@ operations:
     uninterruptibleWork: "n-log-n"
     currentMetering: "host-work-and-allocation-metered"
     sandboxStatus: "metered-and-reviewed"
-    knownIssues: ["missing-nullaware-for-nullable-Comparable"]
+    knownIssues: []
   - id: "Collections#fn:<T, R:Comparable<R>> Sequence<T>.maxBy((T) -> R): T"
     module: "Collections"
     origin: "handwritten"
@@ -13576,7 +13578,7 @@ operations:
     uninterruptibleWork: "none"
     currentMetering: "host-work-and-allocation-metered"
     sandboxStatus: "metered-and-reviewed"
-    knownIssues: ["missing-nullaware-for-nullable-Comparable"]
+    knownIssues: []
   - id: "Collections#fn:<T:Comparable<T>> MutableList<T>.sort(): Unit"
     module: "Collections"
     origin: "generated"
@@ -14906,7 +14908,7 @@ operations:
     uninterruptibleWork: "none"
     currentMetering: "host-work-and-allocation-metered"
     sandboxStatus: "metered-and-reviewed"
-    knownIssues: ["missing-nullaware-for-nullable-Comparable"]
+    knownIssues: []
   - id: "Collections#fn:<T> List<T>.component1(): T"
     module: "Collections"
     origin: "generated"
@@ -21388,7 +21390,7 @@ operations:
     uninterruptibleWork: "none"
     currentMetering: "run-handle-revoked-on-reset"
     sandboxStatus: "safe-bounded"
-    knownIssues: ["ClosedRange-OpenEndRange-superinterface-cast-crash"]
+    knownIssues: []
   - id: "Range#class:LongProgression"
     module: "Range"
     origin: "handwritten"
@@ -21416,7 +21418,7 @@ operations:
     uninterruptibleWork: "none"
     currentMetering: "run-handle-revoked-on-reset"
     sandboxStatus: "safe-bounded"
-    knownIssues: ["ClosedRange-OpenEndRange-superinterface-cast-crash"]
+    knownIssues: []
   - id: "Range#class:OpenEndRange"
     module: "Range"
     origin: "handwritten"
@@ -21444,7 +21446,7 @@ operations:
     uninterruptibleWork: "none"
     currentMetering: "o1-zero-copy"
     sandboxStatus: "safe-bounded"
-    knownIssues: ["crashes-on-IntRange-LongRange-receiver"]
+    knownIssues: []
   - id: "Range#ext-prop:val ClosedRange<T>.start: T"
     module: "Range"
     origin: "generated"
@@ -21458,7 +21460,7 @@ operations:
     uninterruptibleWork: "none"
     currentMetering: "o1-zero-copy"
     sandboxStatus: "safe-bounded"
-    knownIssues: ["crashes-on-IntRange-LongRange-receiver"]
+    knownIssues: []
   - id: "Range#ext-prop:val IntProgression.first: Int"
     module: "Range"
     origin: "generated"
@@ -21570,7 +21572,7 @@ operations:
     uninterruptibleWork: "none"
     currentMetering: "o1-zero-copy"
     sandboxStatus: "safe-bounded"
-    knownIssues: ["crashes-on-IntRange-LongRange-receiver"]
+    knownIssues: []
   - id: "Range#ext-prop:val OpenEndRange<T>.start: T"
     module: "Range"
     origin: "generated"
@@ -21584,7 +21586,7 @@ operations:
     uninterruptibleWork: "none"
     currentMetering: "o1-zero-copy"
     sandboxStatus: "safe-bounded"
-    knownIssues: ["crashes-on-IntRange-LongRange-receiver"]
+    knownIssues: []
   - id: "Range#fn:<T:Comparable<T>> ClosedRange<T>.contains(T): Boolean"
     module: "Range"
     origin: "generated"
@@ -21598,7 +21600,7 @@ operations:
     uninterruptibleWork: "linear"
     currentMetering: "ast-steps"
     sandboxStatus: "metered-and-reviewed"
-    knownIssues: ["crashes-on-IntRange-LongRange-receiver"]
+    knownIssues: []
   - id: "Range#fn:<T:Comparable<T>> ClosedRange<T>.isEmpty(): Boolean"
     module: "Range"
     origin: "generated"
@@ -21612,7 +21614,7 @@ operations:
     uninterruptibleWork: "none"
     currentMetering: "ast-steps"
     sandboxStatus: "metered-and-reviewed"
-    knownIssues: ["crashes-on-IntRange-LongRange-receiver"]
+    knownIssues: []
   - id: "Range#fn:<T:Comparable<T>> OpenEndRange<T>.contains(T): Boolean"
     module: "Range"
     origin: "generated"
@@ -21626,7 +21628,7 @@ operations:
     uninterruptibleWork: "linear"
     currentMetering: "ast-steps"
     sandboxStatus: "metered-and-reviewed"
-    knownIssues: ["crashes-on-IntRange-LongRange-receiver"]
+    knownIssues: []
   - id: "Range#fn:<T:Comparable<T>> OpenEndRange<T>.isEmpty(): Boolean"
     module: "Range"
     origin: "generated"
@@ -21640,7 +21642,7 @@ operations:
     uninterruptibleWork: "none"
     currentMetering: "ast-steps"
     sandboxStatus: "metered-and-reviewed"
-    knownIssues: ["crashes-on-IntRange-LongRange-receiver"]
+    knownIssues: []
   - id: "Range#fn:<T:Comparable<T>> T.rangeTo(T): ClosedRange<T>"
     module: "Range"
     origin: "generated"
@@ -22144,6 +22146,412 @@ operations:
     uninterruptibleWork: "none"
     currentMetering: "denied-by-policy"
     sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Result#class:Result"
+    module: "Result"
+    origin: "handwritten"
+    kind: "class"
+    signature: "class Result<T>"
+    externalEffects: ["none"]
+    allocation: "none"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "run-handle-revoked-on-reset"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Result#ext-prop:val Result<T>.isFailure: Boolean"
+    module: "Result"
+    origin: "handwritten"
+    kind: "extension-property"
+    signature: "val Result<T>.isFailure: Boolean"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "o1-zero-copy"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Result#ext-prop:val Result<T>.isSuccess: Boolean"
+    module: "Result"
+    origin: "handwritten"
+    kind: "extension-property"
+    signature: "val Result<T>.isSuccess: Boolean"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "o1-zero-copy"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Result#fn:<R> runCatching(() -> R): Result<R>"
+    module: "Result"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<R> runCatching(() -> R): Result<R>"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["direct-lambda"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "callback-and-invocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Result#fn:<T, R> Result<T>.fold((T) -> R, (Throwable) -> R): R"
+    module: "Result"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T, R> Result<T>.fold((T) -> R, (Throwable) -> R): R"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["direct-lambda"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "callback-and-invocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Result#fn:<T, R> Result<T>.map((T) -> R): Result<R>"
+    module: "Result"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T, R> Result<T>.map((T) -> R): Result<R>"
+    externalEffects: ["none"]
+    allocation: "linear-input"
+    output: "none"
+    callbacks: ["direct-lambda"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "callback-and-invocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Result#fn:<T, R> T.runCatching(T.() -> R): Result<R>"
+    module: "Result"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T, R> T.runCatching(T.() -> R): Result<R>"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["direct-lambda"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "callback-and-invocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Result#fn:<T> Result.Companion.failure(Throwable): Result<T>"
+    module: "Result"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T> Result.Companion.failure(Throwable): Result<T>"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Result#fn:<T> Result.Companion.success(T): Result<T>"
+    module: "Result"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T> Result.Companion.success(T): Result<T>"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Result#fn:<T> Result<T>.exceptionOrNull(): Throwable?"
+    module: "Result"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T> Result<T>.exceptionOrNull(): Throwable?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Result#fn:<T> Result<T>.getOrDefault(T): T"
+    module: "Result"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T> Result<T>.getOrDefault(T): T"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Result#fn:<T> Result<T>.getOrElse((Throwable) -> T): T"
+    module: "Result"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T> Result<T>.getOrElse((Throwable) -> T): T"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["direct-lambda"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "callback-and-invocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Result#fn:<T> Result<T>.getOrNull(): T?"
+    module: "Result"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T> Result<T>.getOrNull(): T?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Result#fn:<T> Result<T>.getOrThrow(): T"
+    module: "Result"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T> Result<T>.getOrThrow(): T"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Result#member:Result.equals(Any?): Boolean"
+    module: "Result"
+    origin: "handwritten"
+    kind: "member-function"
+    signature: "Result.equals(Any?): Boolean"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["object-protocol-equals-hash"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "filter-checked"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Result#member:Result.hashCode(): Int"
+    module: "Result"
+    origin: "handwritten"
+    kind: "member-function"
+    signature: "Result.hashCode(): Int"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["object-protocol-equals-hash"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "filter-checked"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Result#member:Result.toString(): String"
+    module: "Result"
+    origin: "handwritten"
+    kind: "member-function"
+    signature: "Result.toString(): String"
+    externalEffects: ["none"]
+    allocation: "linear-input"
+    output: "string-bounded"
+    callbacks: ["object-protocol-toString"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "allocation-precharged-and-metered"
+    sandboxStatus: "precharged-and-reviewed"
+    knownIssues: []
+  - id: "StringBuilder#class:StringBuilder"
+    module: "StringBuilder"
+    origin: "handwritten"
+    kind: "class"
+    signature: "class StringBuilder [constructible]"
+    externalEffects: ["none"]
+    allocation: "linear-input"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "mutable-buffer"
+    uninterruptibleWork: "none"
+    currentMetering: "run-handle-revoked-on-reset"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "StringBuilder#ctor:StringBuilder(): StringBuilder"
+    module: "StringBuilder"
+    origin: "handwritten"
+    kind: "constructor"
+    signature: "StringBuilder(): StringBuilder"
+    externalEffects: ["none"]
+    allocation: "precharged-or-metered"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "mutable-buffer"
+    uninterruptibleWork: "none"
+    currentMetering: "allocation-precharged-and-metered"
+    sandboxStatus: "precharged-and-reviewed"
+    knownIssues: []
+  - id: "StringBuilder#ext-prop:val StringBuilder.length: Int"
+    module: "StringBuilder"
+    origin: "handwritten"
+    kind: "extension-property"
+    signature: "val StringBuilder.length: Int"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "o1-zero-copy"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "StringBuilder#fn:StringBuilder(Int): StringBuilder"
+    module: "StringBuilder"
+    origin: "handwritten"
+    kind: "function"
+    signature: "StringBuilder(Int): StringBuilder"
+    externalEffects: ["none"]
+    allocation: "precharged-param"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "mutable-buffer"
+    uninterruptibleWork: "linear"
+    currentMetering: "allocation-precharged-and-metered"
+    sandboxStatus: "precharged-and-reviewed"
+    knownIssues: []
+  - id: "StringBuilder#fn:StringBuilder(String): StringBuilder"
+    module: "StringBuilder"
+    origin: "handwritten"
+    kind: "function"
+    signature: "StringBuilder(String): StringBuilder"
+    externalEffects: ["none"]
+    allocation: "linear-input"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "mutable-buffer"
+    uninterruptibleWork: "linear"
+    currentMetering: "ast-steps"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "StringBuilder#fn:StringBuilder.append(Any?): StringBuilder"
+    module: "StringBuilder"
+    origin: "handwritten"
+    kind: "function"
+    signature: "StringBuilder.append(Any?): StringBuilder"
+    externalEffects: ["host-mutation"]
+    allocation: "precharged-or-metered"
+    output: "string-bounded"
+    callbacks: ["object-protocol-toString"]
+    retainedState: "mutable-buffer"
+    uninterruptibleWork: "linear"
+    currentMetering: "allocation-precharged-and-metered"
+    sandboxStatus: "precharged-and-reviewed"
+    knownIssues: []
+  - id: "StringBuilder#fn:StringBuilder.appendLine(): StringBuilder"
+    module: "StringBuilder"
+    origin: "handwritten"
+    kind: "function"
+    signature: "StringBuilder.appendLine(): StringBuilder"
+    externalEffects: ["host-mutation"]
+    allocation: "precharged-or-metered"
+    output: "string-bounded"
+    callbacks: ["none"]
+    retainedState: "mutable-buffer"
+    uninterruptibleWork: "linear"
+    currentMetering: "allocation-precharged-and-metered"
+    sandboxStatus: "precharged-and-reviewed"
+    knownIssues: []
+  - id: "StringBuilder#fn:StringBuilder.appendLine(Any?): StringBuilder"
+    module: "StringBuilder"
+    origin: "handwritten"
+    kind: "function"
+    signature: "StringBuilder.appendLine(Any?): StringBuilder"
+    externalEffects: ["host-mutation"]
+    allocation: "precharged-or-metered"
+    output: "string-bounded"
+    callbacks: ["object-protocol-toString"]
+    retainedState: "mutable-buffer"
+    uninterruptibleWork: "linear"
+    currentMetering: "allocation-precharged-and-metered"
+    sandboxStatus: "precharged-and-reviewed"
+    knownIssues: []
+  - id: "StringBuilder#fn:StringBuilder.clear(): StringBuilder"
+    module: "StringBuilder"
+    origin: "handwritten"
+    kind: "function"
+    signature: "StringBuilder.clear(): StringBuilder"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "mutable-buffer"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "StringBuilder#fn:StringBuilder.isEmpty(): Boolean"
+    module: "StringBuilder"
+    origin: "handwritten"
+    kind: "function"
+    signature: "StringBuilder.isEmpty(): Boolean"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "StringBuilder#fn:StringBuilder.isNotEmpty(): Boolean"
+    module: "StringBuilder"
+    origin: "handwritten"
+    kind: "function"
+    signature: "StringBuilder.isNotEmpty(): Boolean"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "StringBuilder#member:StringBuilder.toString(): String"
+    module: "StringBuilder"
+    origin: "handwritten"
+    kind: "member-function"
+    signature: "StringBuilder.toString(): String"
+    externalEffects: ["none"]
+    allocation: "linear-input"
+    output: "string-bounded"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "allocation-precharged-and-metered"
+    sandboxStatus: "precharged-and-reviewed"
     knownIssues: []
   - id: "Text#ext-prop:val String.lastIndex: Int"
     module: "Text"
