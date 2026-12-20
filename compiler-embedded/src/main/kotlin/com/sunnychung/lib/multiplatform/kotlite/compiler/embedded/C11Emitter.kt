@@ -16,6 +16,7 @@ import com.sunnychung.lib.multiplatform.kotlite.compiler.IrTerminator
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrType
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrUnaryOp
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrVerifier
+import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StorageFingerprints
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.SourceSpan
 
 data class C11EmitOptions(
@@ -64,6 +65,8 @@ data class EmittedC11Unit(
     val faultSites: List<FaultSiteRecord>,
     val sourceMapYaml: String,
     val symbolManifestYaml: String,
+    val irFingerprintSha256: String = "",
+    val cSourceSha256: String = "",
 )
 
 /**
@@ -139,11 +142,12 @@ object C11Emitter {
             val sourceMapYaml = buildSourceMapYaml()
             val symbolManifestYaml = buildSymbolManifestYaml(entryFn, entryCSymbol)
 
+            val cSrc = cOut.toString()
             return EmittedC11Unit(
                 unitName = options.unitName,
                 cFileName = cFileName,
                 headerFileName = headerFileName,
-                cSource = cOut.toString(),
+                cSource = cSrc,
                 headerSource = header,
                 entryCSymbol = entryCSymbol,
                 entryReturnType = entryFn.returnType,
@@ -154,6 +158,8 @@ object C11Emitter {
                 faultSites = faultSites.toList(),
                 sourceMapYaml = sourceMapYaml,
                 symbolManifestYaml = symbolManifestYaml,
+                irFingerprintSha256 = StorageFingerprints.irFingerprintSha256(module),
+                cSourceSha256 = StorageFingerprints.sha256Hex(cSrc),
             )
         }
 

@@ -1,7 +1,9 @@
 package com.sunnychung.lib.multiplatform.kotlite.board.pico
 
+import com.sunnychung.lib.multiplatform.kotlite.compiler.CompiledIrResult
 import com.sunnychung.lib.multiplatform.kotlite.compiler.KotlCompilerPipeline
 import com.sunnychung.lib.multiplatform.kotlite.compiler.LoweringConfig
+import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StorageFingerprints
 import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.C11EmitOptions
 import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.C11Emitter
 import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.DifferentialTester
@@ -50,6 +52,8 @@ data class PicoFirmwareBuildResult(
     val tier2: Tier2BuildStatus,
     val toolchainStatusYaml: String,
     val buildReportYaml: String,
+    val compiledIr: CompiledIrResult? = null,
+    val actualClangFlags: List<String> = Rp2040BoardProfile.clangThumbV6mFlags,
 )
 
 /**
@@ -100,7 +104,9 @@ void kotl_main(void) {
         baselineCSource: String? = null,
         executeTier2IfAvailable: Boolean = false,
         toolchains: DiscoveredToolchains = ToolchainDiscovery.discover(),
+        clangFlagsOverride: List<String>? = null,
     ): PicoFirmwareBuildResult {
+        val effectiveClangFlags = clangFlagsOverride ?: Rp2040BoardProfile.clangThumbV6mFlags
         Files.createDirectories(outputDir)
 
         // 1. Export CheckedProgramGraphV1 via public KotlFrontendV1 API, lower, prune, verify, emit C11
@@ -132,7 +138,8 @@ void kotl_main(void) {
         val cmakeListsPath = outputDir.resolve("CMakeLists.txt")
         val picoImportPath = outputDir.resolve("pico_sdk_import.cmake")
 
-        writeUtf8(runtimeCPath, generatePicoRuntimeC(emitted))
+        val flagsFp = StorageFingerprints.compilerFlagsFingerprint(effectiveClangFlags)
+        writeUtf8(runtimeCPath, generatePicoRuntimeC(emitted, flagsFp))
         writeUtf8(linkerScriptPath, RP2040_TIER1_LINKER_SCRIPT)
 
         val baselineCPath = baselineCSource?.let { src ->
@@ -150,6 +157,7 @@ void kotl_main(void) {
                 baselineCPath = baselineCPath,
                 linkerScriptPath = linkerScriptPath,
                 toolchains = toolchains,
+                clangFlags = effectiveClangFlags,
             )
         } else null
 
@@ -173,6 +181,8 @@ void kotl_main(void) {
             tier2 = tier2,
             toolchainStatusYaml = toolchainStatusYaml,
             buildReportYaml = buildReportYaml,
+            compiledIr = compiled,
+            actualClangFlags = effectiveClangFlags,
         )
     }
 
@@ -183,13 +193,14 @@ void kotl_main(void) {
         baselineCPath: Path?,
         linkerScriptPath: Path,
         toolchains: DiscoveredToolchains,
+        clangFlags: List<String>,
     ): Tier1BuildEvidence {
         val clang = toolchains.clang!!
         val lld = toolchains.ldLld!!
 
         fun compileThumb(src: Path, obj: Path) {
             val cmd = listOf(clang.path.toString()) +
-                Rp2040BoardProfile.clangThumbV6mFlags +
+                clangFlags +
                 listOf("-I", outputDir.toString(), "-c", src.toString(), "-o", obj.toString())
             val res = ToolchainDiscovery.runProcess(cmd, workingDir = outputDir, prependPathDirs = clang.extraPathDirs)
             if (res.exitCode != 0) {
@@ -430,7 +441,7 @@ void kotl_main(void) {
         return Yaml12Writer.emit(root)
     }
 
-    private fun generatePicoRuntimeC(emitted: EmittedC11Unit): String {
+    private fun generatePicoRuntimeC(emitted: EmittedC11Unit, compilerFlagsFingerprint: String): String {
         val callMain = when (emitted.entryReturnType) {
             com.sunnychung.lib.multiplatform.kotlite.compiler.IrType.UNIT,
             com.sunnychung.lib.multiplatform.kotlite.compiler.IrType.VOID,
@@ -609,6 +620,14 @@ $callMain    for (;;) {
         __asm volatile("wfi");
     }
 }
+
+#if defined(__ELF__)
+__asm__(
+    ".pushsection .note.kotl.build,\"\",%progbits\n"
+    ".ascii \"ir=${emitted.irFingerprintSha256};flags=${compilerFlagsFingerprint};c=${emitted.cSourceSha256}\\0\"\n"
+    ".popsection\n"
+);
+#endif
 #endif
 """
     }
@@ -720,6 +739,11 @@ SECTIONS
     .stack_sizes 0 :
     {
         *(.stack_sizes*)
+    }
+
+    .note.kotl.build 0 :
+    {
+        KEEP(*(.note.kotl.build*))
     }
 }
 """

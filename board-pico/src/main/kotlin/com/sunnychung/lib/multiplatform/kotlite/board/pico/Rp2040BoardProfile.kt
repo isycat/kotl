@@ -50,6 +50,14 @@ object Rp2040BoardProfile {
         "calloc",
         "realloc",
         "free",
+        "aligned_alloc",
+        "strdup",
+        "_sbrk",
+        "sbrk",
+        "_malloc_r",
+        "_calloc_r",
+        "_realloc_r",
+        "_free_r",
         "printf",
         "sprintf",
         "snprintf",
@@ -57,6 +65,8 @@ object Rp2040BoardProfile {
         "vfprintf",
         "puts",
     )
+
+    val forbiddenHeapSymbols: Set<String> = forbiddenNoFloatHeapSymbols
 
     val forbiddenNoFloatPrefixes: List<String> = listOf(
         "__aeabi_f",

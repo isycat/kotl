@@ -16,6 +16,7 @@ data class ElfSectionInfo(
     val size: Long,
     val link: Int,
     val info: Int,
+    val addrAlign: Long = 1L,
 )
 
 data class ElfProgramSegment(
@@ -46,6 +47,18 @@ data class ElfStackFrameInfo(
     val functionName: String,
     val functionAddress: Long,
     val stackBytes: Long,
+    val resolvedSymbol: Boolean = true,
+)
+
+/**
+ * Cryptographic build metadata parsed from the non-allocatable `.note.kotl.build` ELF section
+ * (`ir=<sha256>;flags=<sha256>;c=<sha256>`).
+ */
+data class ElfKotlBuildMetadata(
+    val irSha256: String,
+    val flagsSha256: String,
+    val cSourceSha256: String,
+    val isAllocatable: Boolean,
 )
 
 data class ThumbV6mElfAnalysis(
@@ -64,6 +77,9 @@ data class ThumbV6mElfAnalysis(
     val definedSymbols: List<ElfSymbolInfo>,
     val undefinedSymbols: List<ElfSymbolInfo>,
     val stackFrames: List<ElfStackFrameInfo>,
+    val kotlBuildMetadata: ElfKotlBuildMetadata? = null,
+    val ramFuncBytes: Long = 0L,
+    val unrecognizedAllocSections: List<ElfSectionInfo> = emptyList(),
 ) {
     fun findForbiddenSymbols(
         exactNames: Set<String> = Rp2040BoardProfile.forbiddenNoFloatHeapSymbols,
@@ -167,6 +183,7 @@ object ThumbV6mElfAnalyzer {
             val size: Long,
             val link: Int,
             val info: Int,
+            val addrAlign: Long,
             val entsize: Long,
         )
 
@@ -192,6 +209,7 @@ object ThumbV6mElfAnalyzer {
                     size = shSize,
                     link = buf.getInt(off + 24),
                     info = buf.getInt(off + 28),
+                    addrAlign = u32(buf, off + 32),
                     entsize = u32(buf, off + 36),
                 )
             }
@@ -215,24 +233,59 @@ object ThumbV6mElfAnalyzer {
                 size = s.size,
                 link = s.link,
                 info = s.info,
+                addrAlign = s.addrAlign,
             )
         }
 
-        // Compute section category sizes (strictly allocatable sections, including INIT/FINI/PREINIT_ARRAY & ARM_EXIDX)
+        // Compute section category sizes (strictly accounting ALL SHF_ALLOC sections; dual-account SHF_WRITE|SHF_EXECINSTR!)
         var textBytes = 0L
         var rodataBytes = 0L
         var dataBytes = 0L
         var bssBytes = 0L
+        var ramFuncBytes = 0L
+        val unrecognizedAllocSections = mutableListOf<ElfSectionInfo>()
         for (sec in sections) {
             if ((sec.flags and SHF_ALLOC) == 0L) continue
             when {
                 sec.type == SHT_NOBITS -> bssBytes += sec.size
+                (sec.flags and SHF_EXECINSTR) != 0L && (sec.flags and SHF_WRITE) != 0L -> {
+                    // H4: RAM-resident executable code resides in Flash LMA AND RAM VMA
+                    dataBytes += sec.size
+                    ramFuncBytes += sec.size
+                }
                 (sec.flags and SHF_EXECINSTR) != 0L -> textBytes += sec.size
                 sec.type == SHT_INIT_ARRAY || sec.type == SHT_FINI_ARRAY || sec.type == SHT_PREINIT_ARRAY -> {
                     if ((sec.flags and SHF_WRITE) != 0L) dataBytes += sec.size else rodataBytes += sec.size
                 }
                 (sec.flags and SHF_WRITE) != 0L && sec.type == SHT_PROGBITS -> dataBytes += sec.size
                 sec.type == SHT_PROGBITS || sec.type == SHT_ARM_EXIDX -> rodataBytes += sec.size
+                else -> unrecognizedAllocSections += sec
+            }
+        }
+
+        // C3: Parse non-allocatable `.note.kotl.build` cryptographic metadata section if present
+        var kotlBuildMetadata: ElfKotlBuildMetadata? = null
+        for (sec in sections) {
+            if (sec.name == ".note.kotl.build" && sec.size > 0L) {
+                checkRange(sec.offset, sec.size, totalSize, "note '.note.kotl.build'")
+                val raw = String(bytes, sec.offset.toInt(), sec.size.toInt(), StandardCharsets.UTF_8)
+                    .trimEnd('\u0000', '\n', '\r', ' ')
+                val kv = LinkedHashMap<String, String>()
+                for (part in raw.split(';')) {
+                    val eq = part.indexOf('=')
+                    if (eq > 0) kv[part.substring(0, eq)] = part.substring(eq + 1)
+                }
+                val irHash = kv["ir"]
+                val flagsHash = kv["flags"]
+                val cHash = kv["c"]
+                if (irHash != null && flagsHash != null && cHash != null) {
+                    kotlBuildMetadata = ElfKotlBuildMetadata(
+                        irSha256 = irHash,
+                        flagsSha256 = flagsHash,
+                        cSourceSha256 = cHash,
+                        isAllocatable = (sec.flags and SHF_ALLOC) != 0L,
+                    )
+                }
             }
         }
 
@@ -308,13 +361,14 @@ object ThumbV6mElfAnalyzer {
             }
         }
 
-        val funcByAddr = HashMap<Long, String>()
+        // H4: Map addresses to Lists of symbol names (preserving aliased symbols) and avoid section fallback in ET_EXEC!
+        val funcNamesByAddr = HashMap<Long, MutableList<String>>()
         val funcBySectionAndAddr = HashMap<Pair<Int, Long>, String>()
         val funcBySectionIdx = HashMap<Int, String>()
         for (sym in definedSymbols) {
-            if (sym.isFunction) {
+            if (sym.isFunction && sym.name.isNotEmpty() && !sym.name.startsWith("$")) {
                 val clearedAddr = sym.value and 0xFFFF_FFFEL
-                funcByAddr[clearedAddr] = sym.name
+                funcNamesByAddr.getOrPut(clearedAddr) { mutableListOf() }.add(sym.name)
                 funcBySectionAndAddr[sym.sectionIndex to clearedAddr] = sym.name
                 funcBySectionIdx[sym.sectionIndex] = sym.name
             }
@@ -340,31 +394,37 @@ object ThumbV6mElfAnalyzer {
                     val relSym = relMap[recordRelOffset]
                     val resolvedAddr: Long
                     val fnName: String
+                    val resolved: Boolean
                     if (relSym != null) {
                         if (relSym.isSection) {
                             resolvedAddr = rawAddr and 0xFFFF_FFFEL
-                            fnName = funcBySectionAndAddr[relSym.sectionIndex to resolvedAddr]
+                            val found = funcBySectionAndAddr[relSym.sectionIndex to resolvedAddr]
                                 ?: funcBySectionIdx[relSym.sectionIndex]
                                 ?: sections.getOrNull(relSym.sectionIndex)?.name?.removePrefix(".text.")
-                                ?: "sec_${relSym.sectionIndex}_0x${resolvedAddr.toString(16)}"
+                            resolved = found != null
+                            fnName = found ?: "sec_${relSym.sectionIndex}_0x${resolvedAddr.toString(16)}"
                         } else {
                             resolvedAddr = (relSym.value + rawAddr) and 0xFFFF_FFFEL
+                            resolved = relSym.name.isNotEmpty()
                             fnName = relSym.name.ifEmpty { "sym_0x${resolvedAddr.toString(16)}" }
                         }
                     } else {
                         resolvedAddr = rawAddr and 0xFFFF_FFFEL
-                        fnName = if (sec.link in sections.indices && sec.link != 0) {
+                        val found = if (sec.link in sections.indices && sec.link != 0) {
                             funcBySectionAndAddr[sec.link to resolvedAddr]
                                 ?: funcBySectionIdx[sec.link]
                                 ?: sections[sec.link].name.removePrefix(".text.")
                         } else {
-                            funcByAddr[resolvedAddr] ?: "func_0x${resolvedAddr.toString(16)}"
+                            funcNamesByAddr[resolvedAddr]?.firstOrNull()
                         }
+                        resolved = found != null
+                        fnName = found ?: "func_0x${resolvedAddr.toString(16)}"
                     }
                     stackFrames += ElfStackFrameInfo(
                         functionName = fnName,
                         functionAddress = resolvedAddr,
                         stackBytes = frameSize,
+                        resolvedSymbol = resolved,
                     )
                 } else {
                     // H2: Filter out linker GC tombstones (0x0 / 0xFFFFFFFF / 0xFFFFFFFE) in linked ELFs.
@@ -372,14 +432,25 @@ object ThumbV6mElfAnalyzer {
                         continue
                     }
                     val clearedAddr = rawAddr and 0xFFFF_FFFEL
-                    val fnName = funcByAddr[clearedAddr]
-                        ?: funcBySectionIdx[sec.link]
-                        ?: "func_0x${clearedAddr.toString(16)}"
-                    stackFrames += ElfStackFrameInfo(
-                        functionName = fnName,
-                        functionAddress = clearedAddr,
-                        stackBytes = frameSize,
-                    )
+                    val matchedNames = funcNamesByAddr[clearedAddr].orEmpty()
+                    if (matchedNames.isNotEmpty()) {
+                        for (fnName in matchedNames) {
+                            stackFrames += ElfStackFrameInfo(
+                                functionName = fnName,
+                                functionAddress = clearedAddr,
+                                stackBytes = frameSize,
+                                resolvedSymbol = true,
+                            )
+                        }
+                    } else {
+                        // H4: No unsafe funcBySectionIdx fallback in ET_EXEC; mark unresolved so verifier fails closed!
+                        stackFrames += ElfStackFrameInfo(
+                            functionName = "func_0x${clearedAddr.toString(16)}",
+                            functionAddress = clearedAddr,
+                            stackBytes = frameSize,
+                            resolvedSymbol = false,
+                        )
+                    }
                 }
             }
         }
@@ -408,6 +479,9 @@ object ThumbV6mElfAnalyzer {
             definedSymbols = definedSymbols.sortedBy { it.name },
             undefinedSymbols = undefinedSymbols.sortedBy { it.name },
             stackFrames = stackFrames.sortedWith(compareBy<ElfStackFrameInfo> { it.functionName }.thenBy { it.functionAddress }),
+            kotlBuildMetadata = kotlBuildMetadata,
+            ramFuncBytes = ramFuncBytes,
+            unrecognizedAllocSections = unrecognizedAllocSections,
         )
     }
 
@@ -438,8 +512,14 @@ object ThumbV6mElfAnalyzer {
         var shift = 0
         var pos = start
         while (pos < limit) {
-            require(shift < 64) { "ELF32 ULEB128 overflow (shift=$shift >= 64) at offset $pos" }
             val b = bytes[pos++].toInt() and 0xFF
+            if (shift >= 63) {
+                // H4: Reject any ULEB128 setting bit 63 (sign bit) or overflowing 64-bit signed Long
+                require(shift == 63 && b == 0) {
+                    "ELF32 ULEB128 overflow (> Long.MAX_VALUE) at offset ${pos - 1}"
+                }
+                return result to pos
+            }
             result = result or ((b and 0x7F).toLong() shl shift)
             if ((b and 0x80) == 0) {
                 return result to pos
