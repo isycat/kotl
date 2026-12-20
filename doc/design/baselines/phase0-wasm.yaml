@@ -1,0 +1,250 @@
+---
+format: 1
+runtime: "wasm-d8"
+environment:
+  os: "Windows 11 AMD64"
+  d8Version: "v8-win64-rel-15.0.45"
+  binaryenVersion: "binaryen-version_130"
+  processes: 5
+  warmupIterations: 15
+  initWarmupIterations: 3
+  measuredIterationsPerProcess: 30
+  totalMeasuredSamplesPerWorkload: 150
+  workloadSuiteChecksum: "94880092419edb13"
+binarySizes:
+  minimalHostOptimizedWasm:
+    file: "benchmarks/wasm-minimal/build/compileSync/wasmJs/main/productionExecutable/optimized/kotl-benchmarks-wasm-minimal.wasm"
+    rawBytes: 613814
+    gzip9Bytes: 204042
+    sha256: "7bbc07997010e7ece55305570b9a107bef2aee8efc16a0b595b799dc62700518"
+  minimalHostUnoptimizedWasm:
+    file: "benchmarks/wasm-minimal/build/compileSync/wasmJs/main/productionExecutable/kotlin/kotl-benchmarks-wasm-minimal.wasm"
+    rawBytes: 1692343
+    gzip9Bytes: 456589
+    sha256: "e42f1ecb02d0988f53549eecdf53735d4ef579933c64d6c1616abec52996878a"
+  minimalHostMjs:
+    file: "benchmarks/wasm-minimal/build/compileSync/wasmJs/main/productionExecutable/optimized/kotl-benchmarks-wasm-minimal.mjs"
+    rawBytes: 3245
+    gzip9Bytes: 1183
+    sha256: "e19f6a0b0a78148ea73187bbc9a7007d1f8cab3c454de8583cea932aae3472cf"
+  fullHostOptimizedWasm:
+    file: "benchmarks/wasm-full/build/compileSync/wasmJs/main/productionExecutable/optimized/kotl-benchmarks-wasm-full.wasm"
+    rawBytes: 1418899
+    gzip9Bytes: 295740
+    sha256: "8abb2046322114a11032634a7a85e8420712990f0227a37c23fcc9c08b6b71cf"
+  fullHostUnoptimizedWasm:
+    file: "benchmarks/wasm-full/build/compileSync/wasmJs/main/productionExecutable/kotlin/kotl-benchmarks-wasm-full.wasm"
+    rawBytes: 3517494
+    gzip9Bytes: 664468
+    sha256: "07b2152c0a95c0b19dc644cba063f1f580f7a8472a93638ac10bbff2d143f2be"
+  fullHostMjs:
+    file: "benchmarks/wasm-full/build/compileSync/wasmJs/main/productionExecutable/optimized/kotl-benchmarks-wasm-full.mjs"
+    rawBytes: 3233
+    gzip9Bytes: 1180
+    sha256: "774027dd265cee05a04cffdf4d1831677652a9924d2138f719eadfaa620c38ac"
+minimalHostColdProcessUs:
+  p50: 58033
+  p95: 60344
+  min: 56084
+  max: 60344
+  samples: [60344, 59664, 57951, 58033, 56084]
+fullHostColdProcessUs:
+  p50: 156925
+  p95: 166299
+  min: 154170
+  max: 166299
+  samples: [154170, 156925, 158104, 155803, 166299]
+workloads:
+  - name: "init-env-base"
+    kind: "init"
+    fixtureChecksum: "a1c2c0bc918c8e72"
+    warmupUsed: 3
+    coldFirstUs:
+      p50: 6093
+      min: 5383
+      max: 7217
+    warmUs:
+      p50: 559
+      p95: 1111
+      min: 380
+      max: 1304
+      iqr: 243
+      perProcessP50: [535, 540, 558, 560, 609]
+      processMedianSpreadPct: 13.24
+  - name: "init-env-allstdlib"
+    kind: "init"
+    fixtureChecksum: "30c7bbfe9774efe6"
+    warmupUsed: 3
+    coldFirstUs:
+      p50: 37419
+      min: 35729
+      max: 42266
+    warmUs:
+      p50: 24394
+      p95: 29102
+      min: 22733
+      max: 32436
+      iqr: 2089
+      perProcessP50: [24075, 24327, 24527, 24595, 25061]
+      processMedianSpreadPct: 4.04
+  - name: "prepare-builtins-allstdlib"
+    kind: "init"
+    fixtureChecksum: "c7e96441c57afd86"
+    warmupUsed: 3
+    coldFirstUs:
+      p50: 56281
+      min: 55317
+      max: 59553
+    warmUs:
+      p50: 31810
+      p95: 36210
+      min: 29065
+      max: 41909
+      iqr: 2343
+      perProcessP50: [31208, 31333, 31585, 31816, 32982]
+      processMedianSpreadPct: 5.58
+  - name: "parse-cad"
+    kind: "parse"
+    fixtureChecksum: "e28110722702079c"
+    warmupUsed: 15
+    coldFirstUs:
+      p50: 2283
+      min: 2078
+      max: 2367
+    warmUs:
+      p50: 933
+      p95: 1267
+      min: 871
+      max: 1622
+      iqr: 167
+      perProcessP50: [891, 907, 912, 969, 1062]
+      processMedianSpreadPct: 18.33
+  - name: "analyze-cad-prepared"
+    kind: "analyze"
+    fixtureChecksum: "e28110722702079c"
+    warmupUsed: 15
+    coldFirstUs:
+      p50: 9617
+      min: 9258
+      max: 12792
+    warmUs:
+      p50: 3501
+      p95: 4238
+      min: 3132
+      max: 6047
+      iqr: 354
+      perProcessP50: [3334, 3393, 3505, 3556, 3816]
+      processMedianSpreadPct: 13.77
+  - name: "reset-cad-only"
+    kind: "reset"
+    fixtureChecksum: "e28110722702079c"
+    warmupUsed: 15
+    coldFirstUs:
+      p50: 42
+      min: 38
+      max: 55
+    warmUs:
+      p50: 2
+      p95: 3
+      min: 1
+      max: 4
+      iqr: 1
+      perProcessP50: [1, 2, 2, 2, 3]
+      processMedianSpreadPct: 100.00
+  - name: "reset-eval-cad"
+    kind: "eval-warm"
+    fixtureChecksum: "e28110722702079c"
+    warmupUsed: 15
+    coldFirstUs:
+      p50: 2792
+      min: 2675
+      max: 3208
+    warmUs:
+      p50: 1408
+      p95: 2042
+      min: 1224
+      max: 2320
+      iqr: 305
+      perProcessP50: [1305, 1342, 1376, 1551, 1610]
+      processMedianSpreadPct: 21.66
+  - name: "eval-numeric-loop"
+    kind: "eval-warm"
+    fixtureChecksum: "4be98fa7f0d092e5"
+    warmupUsed: 15
+    coldFirstUs:
+      p50: 7825
+      min: 7754
+      max: 9263
+    warmUs:
+      p50: 6267
+      p95: 7704
+      min: 5638
+      max: 9306
+      iqr: 538
+      perProcessP50: [5912, 5956, 6282, 6427, 6816]
+      processMedianSpreadPct: 14.42
+  - name: "prepared-library-reuse"
+    kind: "eval-warm"
+    fixtureChecksum: "175cffb4ada237ef"
+    warmupUsed: 15
+    coldFirstUs:
+      p50: 1063
+      min: 989
+      max: 1604
+    warmUs:
+      p50: 808
+      p95: 1014
+      min: 740
+      max: 1494
+      iqr: 95
+      perProcessP50: [776, 789, 794, 820, 843]
+      processMedianSpreadPct: 8.29
+  - name: "collections-pipeline"
+    kind: "eval-warm"
+    fixtureChecksum: "d91b79daddaf1570"
+    warmupUsed: 15
+    coldFirstUs:
+      p50: 4202
+      min: 3514
+      max: 4781
+    warmUs:
+      p50: 1648
+      p95: 1920
+      min: 1508
+      max: 2713
+      iqr: 139
+      perProcessP50: [1612, 1629, 1663, 1681, 1688]
+      processMedianSpreadPct: 4.61
+  - name: "host-calls"
+    kind: "eval-warm"
+    fixtureChecksum: "3759f030b2702d36"
+    warmupUsed: 15
+    coldFirstUs:
+      p50: 1483
+      min: 1228
+      max: 1796
+    warmUs:
+      p50: 1044
+      p95: 1279
+      min: 979
+      max: 1502
+      iqr: 89
+      perProcessP50: [998, 1015, 1021, 1052, 1102]
+      processMedianSpreadPct: 9.96
+  - name: "storage-aliasing-closures"
+    kind: "eval-warm"
+    fixtureChecksum: "97fe2b43ed9b5784"
+    warmupUsed: 15
+    coldFirstUs:
+      p50: 13876
+      min: 13210
+      max: 13938
+    warmUs:
+      p50: 11140
+      p95: 12813
+      min: 10163
+      max: 18306
+      iqr: 738
+      perProcessP50: [10416, 10854, 10868, 11317, 11405]
+      processMedianSpreadPct: 8.88
+...

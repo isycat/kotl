@@ -72,6 +72,10 @@ A thorough audit of `:interpreter`, `:stdlib`, `:stdlib-generator`, `doc/`, and 
 9. `LazyBox` (`LazyValue.kt:18-24`): retains `initializer` forever after initialization (pinning `Interpreter`) and has no reentrancy/cycle guard.
 10. `DataType.kt:469-474`: `FunctionType.isAssignableFrom` checks parameter types covariantly instead of contravariantly.
 11. `Parser.kt:2622, 2701`: `data class` and `object` re-parse synthetic source text starting at `index = 0`; `object Foo` remains instantiable via `Foo()`.
+12. `TypeNodeExtension.kt:47` (discovered in Phase 0 storage fixtures): substituting a `FunctionTypeNode` into a generic class type parameter (e.g. `Pair<() -> Int, () -> Int>`) throws `IllegalArgumentException: function type node should be a FunctionTypeNode instance`.
+13. `Parser.kt:2083, 2064, 2255, 2462` (discovered in Phase 0 storage fixtures): `functionValueParameter()` greedily consumes soft keywords (`data`, `open`, `override`, etc.) even when followed by `:` (breaking valid Kotlin like `fun checksum(data: MutableList<Int>)`), and throws `ParseException` with `position = null` so `Parser.script()` surfaces an unrelated earlier `furthestFailure`.
+14. `Lexer.kt:149-158`: `readBlockComment()` loops forever / crashes on unterminated `/*` and does not support nested block comments `/* /* */ */`.
+15. `Aggregates.kt:23-52`: `NumberAggregates.numbers()` eagerly materializes ranges (`(1..1_000_000_000).sum()` / `average()`) into one or two full `ArrayList`s in 0 steps.
 
 ### 2.4 Hot-Path Allocation Opportunities (Preserve & Improve Without Regressions)
 - Every `BlockNode.eval()` / scope allocates a `SymbolTable` with 14 eager maps (including SA-only and root-only maps) and `statements.map { ... }.lastOrNull()`.
@@ -89,9 +93,9 @@ A thorough audit of `:interpreter`, `:stdlib`, `:stdlib-generator`, `doc/`, and 
 
 | Phase | Status | Summary / Exit Gate |
 |---|---|---|
-| Spec & Reconciliation | **In Progress** | Spec, schema, example, and `progress.md` written; committing next |
-| Phase 0 · Baseline | Pending | README update, reusable fixture corpus + CAD workload, reproducible JVM/Wasm benchmark harness + Wasm size report, diffable operation inventory YAML, CI verification, independent review |
-| Phase 1 · Host Controls | Pending | 1A authority snapshot + leak fixes, 1B root invocation/quotas/frontend limits, 1C bypass closures & metered stdlib, 1D `SandboxPolicy` + migration + Security.adoc, benchmarks + review |
+| Spec & Reconciliation | **Done** (`50dc326` + XMM addendum) | Spec, schema, example, and `progress.md` committed; Post-MVP XMM addendum added to spec and dittoSPACE roadmap (`extreme-memory-management-xmm`); all `KOTL-MEM` renamed to `KOTL-XMM` |
+| Phase 0 · Baseline | **Done** | `README.md` updated; reusable 10-category corpus (`BehaviorCorpusTest`: 142 stdlib tests across JVM/Wasm/mingwX64); 856-entry `operation-inventory.yaml` with drift check; 12-stage JVM/Wasm 5-process benchmarks + isolated minimal/full Wasm sizes (`204,042` / `295,740` gzip-9 bytes); independent review findings resolved; zero production changes |
+| Phase 1 · Host Controls | **Next** | 1A authority snapshot + leak fixes, 1B root invocation/quotas/frontend limits, 1C bypass closures & metered stdlib, 1D `SandboxPolicy` + migration + Security.adoc, benchmarks + review |
 | Phase 2 · Shared Frontend | Pending | `CheckedProgram` handoff, versioned public tooling API + separate consumer test, module mode (packages/imports/visibility/forward refs), `core-1` feature registry, extended `literalsRead` + negative deps, benchmarks + review |
 | Phase 3 · Language Packs | Pending | 3A Numbers, 3B Storage/Arrays, 3C Declarations, 3D Expressions, 3E Later parity, generated feature matrix, benchmarks + review |
 | Phase 4 · Source Ecosystem | Pending | `:source-index` + `:kotl-gradle-plugin`, strict YAML 1.2 + Draft 2020-12 validator, manifest generation + `scopeSha256`/`graphSha256`, publisher verification, TestKit matrix (offline, config cache, locking, all 9 fixtures), review |
@@ -107,16 +111,24 @@ A thorough audit of `:interpreter`, `:stdlib`, `:stdlib-generator`, `doc/`, and 
 
 - **AD-001 (2026-12-20)**: Preserve all YAML files (manifest, schema, operation inventory, fixtures, CI configs we author) with explicit `---` start, `...` end, LF line endings (`2e 2e 2e 0a`).
 - **AD-002 (2026-12-20)**: Keep existing `com.sunnychung.lib.multiplatform.kotlite.*` package names and public `ExecutionLimits(steps, callDepth)` / `KotliteInterpreter(...)` entry points intact for ABI compatibility while introducing versioned `SandboxPolicy` and tooling APIs alongside them.
-- **AD-003 (2026-12-20)**: In Phase 0, add a separate non-runtime `:benchmarks` (or test-only harness + minimal/full Wasm size measurement fixtures) so benchmark dependencies and harness code never bloat `:interpreter` or `:stdlib` published artifacts.
+- **AD-003 (2026-12-20)**: In Phase 0, add standalone-only `:benchmarks`, `:benchmarks:wasm-minimal`, and `:benchmarks:wasm-full` gated by `if (gradle.parent == null)` in `settings.gradle.kts` so benchmark dependencies, Wasm executable targets, and harness code never bloat `:interpreter` or `:stdlib` published artifacts or interfere with `includeBuild` consumers.
+- **AD-004 (2026-12-20)**: Per user direction, Extreme Memory Management (XMM — `reclaim`, `borrow`, `surrender`, scoped `surrender`, explicitness flags, `memory:` metadata extension) is tracked on the **Post-MVP Roadmap** (both in `Kotl-design-and-implementation-plan.md` and dittoSPACE `kotl` roadmap `extreme-memory-management-xmm`), not MVP Phases 0–9, while all memory diagnostic codes use `KOTL-XMM-*` throughout.
+
+### Phase 0 Independent Review Summary (All Resolved)
+Independent `research` subagent reviewed all Phase 0 artifacts against the specification and caught:
+1. `settings.gradle.kts` included `:benchmarks` unconditionally (would break `includeBuild` consumers) -> fixed with `if (gradle.parent == null)`.
+2. Full-host Wasm size previously measured `:benchmarks` (including harness) -> added isolated `:benchmarks:wasm-full` (`295,740` gzip-9 bytes vs `300,117` before).
+3. `OperationInventoryMain.kt` missed `ClassDefinition` member functions, constructible constructors, primitive `Comparable.compareTo`, and interpreter intrinsics, and misclassified 10 dangerous stdlib operations -> fixed (856 live introspected operations, `deny-or-isolate=6`, `needs-metering=472`, `needs-precharge=140`, `needs-output-cap=3`, `needs-sanitization=1`, `safe-bounded=234`).
+4. `BehaviorFixtureRunner.kt` had dead catch/assertion branches, didn't verify `coldEquivalentSource` equality directly, and didn't cover `programGlobals` / `reset(ast, env)` switching -> fixed; added unified CAD parametric plate and 3 storage/aliasing/closure baseline fixtures across 10 `@Test` methods.
+5. `BenchmarkWorkloads.kt` conflated `init`/`prepare`/`parse`/`analyze`/`reset` stages, didn't wire `CadEventSink`, and hardcoded `Locale` -> split into 12 isolated stages, wired `CadEventSink` (asserting 8 events/run), used `Locale.ROOT`, bumped JVM warmup to 50, added per-process `allocBytes` medians, and added `inputs.file` + `mustRunAfter` on `:benchmarks:jvmTest`.
 
 ---
 
 ## 5. Next Actionable Steps
 
-1. Commit `doc/design/Kotl-design-and-implementation-plan.md`, `doc/design/kotl-manifest.example.yaml`, `doc/design/kotl-manifest.schema.yaml`, and `doc/design/progress.md`.
-2. Begin **Phase 0 · Baseline**:
-   - Update `README.md` with the specification's Project Description (status, attribution, license, accurate KMP matrix, distinction between interpreter hosts and proposed firmware targets).
-   - Create `doc/design/operation-inventory.yaml` (explicitly terminated with `...`) covering every base-library and stdlib operation (generated + handwritten) with effects, allocations, output, callbacks, retained state, uninterruptible work, current metering, and known bugs.
-   - Add reusable behavior fixture loader & corpus (seeded from the 6 specified test suites + CAD-like literal-update & custom-numeric workload) running on JVM, Wasm/d8, and mingwX64 without changing production behavior.
-   - Add reproducible benchmark harness (5 fresh processes, warmup, >=30 iterations, p50/p95/spread, allocation stats on JVM, plus raw & gzip Wasm binary sizes for minimal and full hosts) and run it to capture real baseline numbers in `doc/design/baseline-report.md`.
-   - Run independent review agent on Phase 0, resolve findings, verify full `check` suite, commit cleanly, and update `progress.md`.
+1. Commit Phase 0 cleanly (spec XMM update + Phase 0 baseline corpus, inventory, benchmarks, README, and `progress.md`).
+2. Begin **Phase 1 · Make the sandbox policy explicit**:
+   - **1A · Freeze authority**: Add `SandboxPolicy` (immutable versioned policy with `defaults()`, `trusted()`, `narrow { ... }`, deterministic policy/environment fingerprint), `ExecutionEnvironment.sandboxed(policy) { ... }` and `ExecutionEnvironment.trusted(...)`, fix all 6 cross-program/singleton/filter isolation bugs (`GlobalProperty` per-interpreter binding, copy-on-register `ExtensionProperty` descriptors, `forProgram()` narrowing & cache invalidation, filtering `ProvidedClassDefinition.functions`/constructors/primitive `compareTo`/hidden types, run-epoch handle revocation across `reset`).
+   - **1B · Bound execution**: Add `ExecutionInvocation` root context (monotonic deadline, cancellation token, sticky irrevocable abort, saturating/prevalidated arithmetic for steps, host bulk work units, call depth including constructors & callbacks, output bytes, cumulative logical allocation bytes + per-value caps), bounded host check cache & concurrent-check admission limiter, frontend budgets (bytes, tokens, nesting, declarations, AST nodes, inference work) in `Lexer`/`Parser`/`SemanticAnalyzer`, validated safe call-depth defaults on JVM/Wasm/mingwX64.
+   - **1C · Close bypasses**: Sticky abort skips user `finally` in `TryNode.eval()`, exclude `NormalControlFlowException` & host `Error`s from `catch (Throwable)`, sanitize `Throwable.name`, fix `ForNode`/`repeat`/`LambdaLiteralNode` step bypasses, fix recursive constructor `callDepth`, save/restore `providedCallPosition`, meter `SequenceValue` & `NumberAggregates` & generated `PrimitiveIterable`/`Iterable`/`List` views in `:stdlib-generator`, precharge allocating ops (`List(n)`, `MutableList(n)`, `ByteArray.copyOf`, `String.repeat`/`padStart`/`padEnd`/`replace`/`prependIndent`, collection growth), cap `IOLibModule` output, deny `Regex` in default sandboxed policy, fix `LazyBox` cycle guard & clear initializer, enforce invocation context on `equals`/`hashCode`/`toString`/`compareTo` reentry.
+   - **1D · Migrate & Verify**: Keep `ExecutionLimits(steps, callDepth)` & `NONE` ABI-compatible, add host-visible diagnostic hook (no stdout printing) for implicit unlimited use, update `doc/usermanual/Security.adoc`, implement all 8 negative sandbox tests across JVM/Wasm/mingwX64, re-run benchmarks + Wasm size checks + operation inventory + independent review, commit, and update `progress.md`.

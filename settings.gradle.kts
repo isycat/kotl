@@ -32,3 +32,10 @@ generateSequence(gradle) { it.parent }.last().takeIf { it !== gradle }?.startPar
 include(":interpreter")
 include(":stdlib")
 include(":stdlib-generator")
+
+// Local/CI verification and benchmark harnesses: excluded when another build includes kotl via includeBuild.
+if (gradle.parent == null) {
+    include(":benchmarks")
+    include(":benchmarks:wasm-minimal")
+    include(":benchmarks:wasm-full")
+}

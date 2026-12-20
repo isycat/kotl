@@ -1,90 +1,64 @@
-# kotl
+# Kotl
 
-kotl is a fork of [Kotlite](https://github.com/sunny-chung/kotlite) by Sunny Chung (MIT, kept in `LICENSE`), the
-interpreter dittoCAD runs Kotlin scripts with, in the app itself on every platform. The fork builds with Kotlin 2.4.21
-and Gradle 9.4 for the JVM and the browser (Wasm) only: no Node, no JavaScript, Android or Apple targets.
+Kotl is a small, statically checked subset of Kotlin for sandboxed scripting inside an application. The application chooses which operations a script can perform. Script authors use familiar Kotlin functions, classes, lambdas, null safety and collections.
 
+dittoCAD uses Kotl to evaluate designs in the app. A host can prepare its library once, check a script and run it repeatedly as inputs change. Keeping that edit–run cycle fast, including in a browser, is a core design constraint.
+
+## What Kotl is for
+
+- **Give users a familiar scripting language.** Prefer Kotlin syntax and standard library names. Document differences and report unsupported code at its source.
+- **Keep the host in control.** Expose selected functions, properties and types. A script gets no ambient access to the host classpath, filesystem or network.
+- **Keep execution lightweight.** Share checked libraries, keep each program's state separate and avoid paying for optional features in the common path.
+- **Make behavior portable.** The interpreter defines how Kotl programs behave. The proposed embedded compiler must run the same code under stricter resource constraints.
+
+Kotl does not promise to compile every Kotlin program or load arbitrary JVM libraries. A host binding can grant substantial authority. Install only the operations a script needs.
+
+## Run a script in a host
+
+The current API retains the original Kotlite package names. This example uses the base environment and explicit evaluation limits.
+
+```kotlin
+import com.sunnychung.lib.multiplatform.kotlite.KotliteInterpreter
+import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
+import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionLimits
+import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
+
+fun checkScript() {
+    val env = ExecutionEnvironment(
+        limits = ExecutionLimits(steps = 10_000, callDepth = 32)
+    )
+    val program = KotliteInterpreter(
+        filename = "area.kts",
+        code = """
+            fun area(width: Int, height: Int) = width * height
+            area(6, 7)
+        """.trimIndent(),
+        executionEnvironment = env
+    )
+    check((program.eval() as IntValue).value == 42)
+}
 ```
+
+**Before accepting untrusted scripts**, review all installed modules, including work delegated to the host. Today the default execution limits are effectively unlimited. The two settings above limit evaluated nodes and nested calls. They do not cap parsing, memory, wall time or the cost of a single host call. Use an independently terminable, resource-limited worker or process when the threat model requires hard isolation.
+
+## Current implementation
+
+The Gradle build contains `:interpreter`, `:stdlib` and `:stdlib-generator`. When built standalone, it also includes the non-published verification and benchmark harnesses `:benchmarks`, `:benchmarks:wasm-minimal` and `:benchmarks:wasm-full` (excluded automatically when Kotl is consumed as an included build). The interpreter and library declare JVM, Wasm/JS, Linux x64 and Arm64, Windows x64, macOS x64 and Arm64, iOS Arm64 and Arm64 simulator targets. These targets run the interpreter. See the [interpreter build](interpreter/build.gradle.kts) and [library build](stdlib/build.gradle.kts) for the exact matrix.
+
+Run the JVM and standalone V8 tests with the Gradle wrapper.
+
+```sh
 ./gradlew :interpreter:jvmTest :interpreter:wasmJsD8Test :stdlib:jvmTest :stdlib:wasmJsD8Test
 ```
 
-The Wasm tests run in V8 on its own; Gradle fetches it into `build/tools`. Kotlite's own documentation follows; its
-build, demo, publishing and the date-time and UUID modules are not part of the fork.
+CI also runs `./gradlew check --parallel -PCICD=GitHubActions` on Linux, Windows and macOS. Target availability depends on the build host.
 
-# Kotlite & Kotlite Interpreter
+## Proposed work
 
-_A lite embedded Kotlin interpreter_
+The [design and implementation plan](doc/design/Kotl-design-and-implementation-plan.md) (tracked in [progress.md](doc/design/progress.md)) describes stronger resource controls, compatible Kotlin source dependencies from Maven repositories and a Gradle target for compiling firmware for RP2040, RP2350 and ESP32 devices. These features are proposals. There is no MCU backend in this revision.
 
-![Android](https://img.shields.io/badge/Android-blue)
-![JVM](https://img.shields.io/badge/JVM-blue)
-![js](https://img.shields.io/badge/js-blue)
-![iOS](https://img.shields.io/badge/iOS-blue)
-![macOS](https://img.shields.io/badge/macOS-blue)
-![watchOS](https://img.shields.io/badge/watchOS-blue)
-![tvOS](https://img.shields.io/badge/tvOS-blue)
-![Verification Test Status](https://github.com/sunny-chung/kotlite/actions/workflows/run-test.yaml/badge.svg?branch=main)
+The aim is to run a program against simulated devices through the interpreter, then compile it with bounded storage and link only the code it needs. Firmware authors should not have to learn a second language or a memory-management API.
 
-**Kotlite** is an open-sourced type-safe programming language that has a rich subset of the [script](https://kotlinlang.org/docs/custom-script-deps-tutorial.html) variant of the [Kotlin](https://kotlinlang.org/) programming language. It comes with standard libraries, which are a subset of Kotlin Multiplatform/Common standard libraries and a few third-party libraries.
+## Origins
 
-**Kotlite Interpreter** is a lightweight Kotlin Multiplatform library to interpret and execute codes written in Kotlite, and bridge the host runtime environment and the embedded runtime environment.
-
-Kotlite Interpreter ![Kotlite Interpreter](https://img.shields.io/maven-central/v/io.github.sunny-chung/kotlite-interpreter)
-
-Kotlite Stdlib ![Kotlite Stdlib](https://img.shields.io/maven-central/v/io.github.sunny-chung/kotlite-stdlib)
-
-Kotlite Library Preprocessor ![Kotlite Library Preprocessor](https://img.shields.io/maven-central/v/io.github.sunny-chung/kotlite-stdlib-processor-plugin)
-
-[Release Notes](CHANGELOG.md)
-
-## TL;DR
-
-```kotlin
-val env = ExecutionEnvironment().apply {
-    install(AllStdLibModules())
-}
-val interpreter = KotliteInterpreter(
-    filename = "UserScript",
-    code = """
-        fun fib(n: Int): Long {
-            if (n > 100) throw Exception("n is too large")
-            
-            val dp = mutableMapOf<Int, Long>()
-            fun f(i: Int): Long {
-                if (i < 0) throw Exception("Invalid i: ${'$'}i")
-                if (i <= 1) return i.toLong()
-                if (i in dp) {
-                    return dp[i]!!
-                }
-                return (f(i - 2) + f(i - 1)).also {
-                    dp[i] = it
-                }
-            }
-            
-            return f(n)
-        }
-        val a = fib(19)
-    """.trimIndent(),
-    executionEnvironment = env,
-)
-interpreter.eval()
-val symbolTable = interpreter.symbolTable()
-val a = (symbolTable.findPropertyByDeclaredName("a") as LongValue).value // 4181L
-```
-
-The interpreter is well tested.
-
-![Well tested](./doc/usermanual/media/tests.png)
-
-## Demo
-
-[Web - Kotlite Interpreter in browser](https://sunny-chung.github.io/kotlite/demo/)
-
-https://github.com/sunny-chung/kotlite/assets/14835950/464ddb68-5623-463e-89cb-5b34a4bebf41
-
-https://github.com/sunny-chung/kotlite/assets/14835950/417143fa-6240-40cf-ba5f-8e40e97a4243
-
-https://github.com/sunny-chung/kotlite/assets/14835950/f731c9a0-d941-4cd3-a23c-bfc2a60429f4
-
-## Documentation
-
-[Documentation site](https://sunny-chung.github.io/kotlite/)
+Kotl is a fork of [Kotlite](https://github.com/sunny-chung/kotlite) by Sunny Chung, under the [MIT license](LICENSE). The [inherited manual](doc/usermanual/) and [upstream documentation](https://sunny-chung.github.io/kotlite/) describe an earlier feature set and are retained as historical reference until their claims have executable coverage. Some differences, especially language features, supported hosts and execution limits, are substantial. Consult the fork's [interpreter tests](interpreter/src/commonTest/kotlin/com/sunnychung/lib/multiplatform/kotlite/test) and [standard library tests](stdlib/src/commonTest/kotlin) for current examples.
