@@ -279,6 +279,8 @@ object Rp2040QualificationRunner {
             val evidences = mutableListOf<BaselineQualificationEvidence>()
             var tier2Status = "unavailable"
             var tier2Reason = "not executed"
+            var allDesktopGccRan = true
+            var allDesktopUbsanRan = true
 
             for (spec in standardBaselines()) {
                 // 1. Differential verification: Simulator (:interpreter) == Desktop GCC == Clang UBSan
@@ -295,6 +297,8 @@ object Rp2040QualificationRunner {
                     toolchains = toolchains,
                     unitName = "qual_${spec.id.replace('-', '_')}",
                 )
+                if (diff.gccRun == null) allDesktopGccRan = false
+                if (diff.ubsanRun == null) allDesktopUbsanRan = false
                 val parityOk = (diff.interpreterOutcome == sim.outcome) &&
                     (diff.gccRun == null || diff.gccRun!!.outcome == sim.outcome) &&
                     (diff.ubsanRun == null || diff.ubsanRun!!.outcome == sim.outcome)
@@ -328,6 +332,8 @@ object Rp2040QualificationRunner {
                     module = compiledIr.module,
                     budgets = budgets,
                     contracts = profile.storageContracts,
+                    compilerFlags = cleanBuild.actualClangFlags,
+                    callerSlotFunctions = compiledIr.module.callerSlotFunctionIds,
                 )
                 val plan = storageRes.requirePassed()
                 StoragePlanValidator.validate(
@@ -396,7 +402,13 @@ object Rp2040QualificationRunner {
                 )
             }
 
-            val yaml = emitQualificationYaml(profile, toolchains, evidences, tier2Status, tier2Reason)
+            val desktopSimStatus = when {
+                allDesktopGccRan && allDesktopUbsanRan -> "verified"
+                allDesktopGccRan -> "simulator_and_gcc_only (clang_ubsan_unavailable)"
+                allDesktopUbsanRan -> "simulator_and_ubsan_only (gcc_unavailable)"
+                else -> "simulator_only (desktop_c_unavailable)"
+            }
+            val yaml = emitQualificationYaml(profile, toolchains, evidences, tier2Status, tier2Reason, desktopSimStatus)
             return TargetQualificationSummary(
                 profile = profile,
                 baselines = evidences,
@@ -418,6 +430,7 @@ object Rp2040QualificationRunner {
         evidences: List<BaselineQualificationEvidence>,
         tier2Status: String,
         tier2Reason: String,
+        simulatorAndDesktopStatus: String = "verified",
     ): String {
         val root = YamlVal.Map.of(
             "format" to YamlVal.Num(1),
@@ -446,7 +459,17 @@ object Rp2040QualificationRunner {
                     "main_stack_reservation_bytes" to YamlVal.Num(profile.mainStackReservationBytes),
                     "isr_stack_reservation_bytes" to YamlVal.Num(profile.isrStackReservationBytes),
                     "isr_entry_overhead_bytes" to YamlVal.Num(profile.isrEntryOverheadBytes),
+                    "max_nested_isr_depth" to YamlVal.Num(profile.maxNestedIsrDepth.toLong()),
                     "board_reserved_ram_bytes" to YamlVal.Num(profile.boardReservedRamBytes),
+                    "dma_banks" to YamlVal.Seq(
+                        profile.dmaBanks.map { bank ->
+                            YamlVal.Map.of(
+                                "name" to YamlVal.Str(bank.name),
+                                "start_addr" to YamlVal.Str("0x" + bank.startAddr.toString(16)),
+                                "size_bytes" to YamlVal.Num(bank.sizeBytes),
+                            )
+                        }
+                    ),
                 ),
             ),
             "toolchains" to YamlVal.Map.of(
@@ -459,7 +482,7 @@ object Rp2040QualificationRunner {
                 "clang_flags" to YamlVal.Seq(profile.clangFlags.map { YamlVal.Str(it) }),
             ),
             "verification_status" to YamlVal.Map.of(
-                "simulator_and_desktop_ubsan" to YamlVal.Str("verified"),
+                "simulator_and_desktop_ubsan" to YamlVal.Str(simulatorAndDesktopStatus),
                 "tier1_freestanding_elf_strict" to YamlVal.Str("verified"),
                 "tier2_sdk_full_link" to YamlVal.Str("$tier2Status ($tier2Reason)"),
                 "physical_hardware_trace" to YamlVal.Str("pending_hardware"),

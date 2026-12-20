@@ -1,0 +1,161 @@
+---
+format: 1
+kind: kotl-esp32c3-qualification-report
+target:
+  board_id: esp32c3-devkitm1
+  chip: ESP32-C3
+  board_name: ESP32-C3-DevKitM-1
+  supported_core: riscv32-single-core
+  sdk: esp-idf v5.3.2
+  target_triple: riscv32-unknown-none-elf
+  cpu: rv32imc
+  abi: ilp32-little-endian-rv32imc
+  elf_machine: 243
+  no_float: true
+  stack_alignment_bytes: 16
+  isr_entry_overhead_bytes: 144
+  profile_sha256: "07512ec811e8a16383af961ecd1635c2d4745d2a83fb6202f27a7f6650e60ea3"
+  memory_map:
+    flash_origin: "0x42000000"
+    flash_size_bytes: 4194304
+    sram_origin: "0x3fc80000"
+    sram_size_bytes: 393216
+    dma_banks:
+      - name: ESP32C3_INTERNAL_DMA_SRAM
+        start_addr: "0x3fc80000"
+        size_bytes: 393216
+evidence_scope: application-only
+whole_image_leak_freedom_claimed: false
+task_stack_budget:
+  sdk_units: esp-idf-bytes
+  verified_kotl_peak_stack_bytes: 64
+  sdk_call_margin_bytes: 1536
+  rv32_trap_overhead_bytes: 144
+  required_minimum_task_stack_bytes: 2048
+  configured_task_stack_bytes: 2048
+  stack_alignment_bytes: 16
+  unit_note: ESP-IDF xTaskCreate usStackDepth=2048 bytes (NOT 512 vanilla FreeRTOS 32-bit words)
+memory_capabilities:
+  MALLOC_CAP_INTERNAL:
+    total_sram_bytes: 409600
+    available_dram_bytes: 327680
+  MALLOC_CAP_DMA: 131072
+  MALLOC_CAP_SPIRAM: 0
+subsystem_accounting:
+  kotl_static_ram_bytes: 64
+  freertos_task_stacks_bytes:
+    kotl_app: 2048
+    idle: 1536
+    tcpip: 3072
+    wifi: 3584
+    sys_event: 2304
+    total: 12544
+  radio_and_network_buffers_bytes:
+    wifi_static_rx: 16000
+    wifi_dynamic_rx_max: 25600
+    wifi_tx: 25600
+    wifi_dma_total: 67200
+    dma_pool_headroom: 63872
+    lwip_network: 24576
+    total: 91776
+  driver_callback_slots: 1
+  bounded_event_queue:
+    capacity: 16
+    entry_bytes: 8
+    total_bytes: 128
+    backpressure_policy: reject-with-status
+  total_accounted_dram_bytes: 202816
+  internal_dram_available_bytes: 327680
+  dram_headroom_bytes: 124864
+external_sdk_heap_accounting:
+  separate_from_kotl_application_ram: true
+  whole_image_leak_freedom_claimed: false
+  estimated_sdk_heap_bytes: 98304
+  excluded_external_components:
+    - freertos (ESP-IDF v5.3.2)
+    - esp_wifi (ESP-IDF v5.3.2)
+    - lwip (ESP-IDF v5.3.2)
+    - esp_netif (ESP-IDF v5.3.2)
+    - esp_event (ESP-IDF v5.3.2)
+    - newlib-nano (ESP-IDF v5.3.2)
+  excluded_external_symbol_prefixes:
+    - esp_
+    - heap_caps_
+    - lwip_
+    - pvPort
+    - vPort
+    - vTask
+    - wifi_
+    - xQueue
+    - xTask
+toolchains:
+  host_os: Windows 11
+  clang: "clang version 21.1.6 (https://github.com/Kotlin/llvm-project c2e420df942a21f93c15248b4fb9259737fa58c1)"
+  ld_lld: "LLD 21.1.6 (https://github.com/Kotlin/llvm-project c2e420df942a21f93c15248b4fb9259737fa58c1) (compatible with GNU linkers)"
+  gcc: "gcc.exe (Rev2, Built by MSYS2 project) 9.2.0"
+  clang_flags:
+    - "--target=riscv32-unknown-none-elf"
+    - "-march=rv32imc"
+    - "-mabi=ilp32"
+    - "-ffreestanding"
+    - "-std=c11"
+    - "-Os"
+    - "-ffunction-sections"
+    - "-fdata-sections"
+    - "-fstack-size-section"
+    - "-Wall"
+    - "-Wextra"
+    - "-Werror"
+tier1_riscv32_elf:
+  status: verified
+  elf_machine: 243
+  text_bytes: 740
+  rodata_bytes: 0
+  data_bytes: 0
+  bss_bytes: 192
+  total_loadable_bytes: 740
+  main_stack_peak_bytes: 208
+  worst_stack_path:
+    - _start
+    - kotl_main
+    - kotl_esp32_net_poll_event
+  stack_sizes:
+    - function: _start
+      stack_bytes: 16
+    - function: kotl_esp32_gpio_set
+      stack_bytes: 0
+    - function: kotl_esp32_net_poll_event
+      stack_bytes: 0
+    - function: kotl_esp32_net_queue_depth
+      stack_bytes: 0
+    - function: kotl_esp32_net_try_enqueue
+      stack_bytes: 0
+    - function: kotl_esp32_sleep_ms
+      stack_bytes: 0
+    - function: kotl_esp32_ticks_ms
+      stack_bytes: 0
+    - function: kotl_esp32_trace_event
+      stack_bytes: 0
+    - function: kotl_esp32_watchdog_feed
+      stack_bytes: 0
+    - function: kotl_esp32_wifi_connected
+      stack_bytes: 0
+    - function: kotl_esp32_wifi_reconnect
+      stack_bytes: 0
+    - function: kotl_init_globals
+      stack_bytes: 0
+    - function: kotl_main
+      stack_bytes: 48
+  forbidden_symbols: []
+  unused_library_delta_bytes: 0
+  unused_library_mem_delta_bytes: 0
+  ir_sha256: "34831aa8c66542cc295bfb8637131a8ace97931ba531da8f36a3ce0012cc6d28"
+  storage_plan_sha256: "6986e41f7fe832be1b7431d4ee6feb46563121776c2d5574d4210a2e93336d8a"
+  linker_map_sections: 43
+  source_map_entries: 136
+verification_status:
+  simulator_and_desktop_ubsan: verified
+  tier1_riscv32_elf_application_only: verified
+  tier2_esp_idf_build: unavailable (ESP-IDF v5.3.2 idf.py / IDF_PATH not found)
+  physical_esp32c3_hardware_trace: pending_hardware
+...

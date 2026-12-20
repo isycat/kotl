@@ -377,18 +377,27 @@ object ThumbV6mElfAnalyzer {
             }
         }
 
-        // H4: Map addresses to Lists of symbol names (preserving aliased symbols) and avoid section fallback in ET_EXEC!
-        fun clearAddr(raw: Long): Long = if (eMachine == EM_ARM) (raw and 0xFFFF_FFFEL) else raw
+        // H4 + M1: Map addresses to Lists of symbol names (preserving aliased symbols), mask 32-bit unsigned addresses,
+        // and only use section-level fallback when a section contains a unique STT_FUNC or explicit `.text.<fn>` name!
+        fun clearAddr(raw: Long): Long = if (eMachine == EM_ARM) (raw and 0xFFFF_FFFEL) else (raw and 0xFFFF_FFFFL)
         val funcNamesByAddr = HashMap<Long, MutableList<String>>()
-        val funcBySectionAndAddr = HashMap<Pair<Int, Long>, String>()
-        val funcBySectionIdx = HashMap<Int, String>()
+        val funcsBySectionAndAddr = HashMap<Pair<Int, Long>, MutableList<String>>()
+        val funcsBySectionIdx = HashMap<Int, MutableList<String>>()
         for (sym in definedSymbols) {
             if (sym.isFunction && sym.name.isNotEmpty() && !sym.name.startsWith("$")) {
                 val clearedAddr = clearAddr(sym.value)
                 funcNamesByAddr.getOrPut(clearedAddr) { mutableListOf() }.add(sym.name)
-                funcBySectionAndAddr[sym.sectionIndex to clearedAddr] = sym.name
-                funcBySectionIdx[sym.sectionIndex] = sym.name
+                funcsBySectionAndAddr.getOrPut(sym.sectionIndex to clearedAddr) { mutableListOf() }.add(sym.name)
+                funcsBySectionIdx.getOrPut(sym.sectionIndex) { mutableListOf() }.add(sym.name)
             }
+        }
+        fun uniqueFuncInSection(secIdx: Int): String? {
+            val list = funcsBySectionIdx[secIdx]
+            return if (list != null && list.size == 1) list.single() else null
+        }
+        fun textSubsectionFuncName(secIdx: Int): String? {
+            val name = sections.getOrNull(secIdx)?.name ?: return null
+            return if (name.startsWith(".text.") && name.length > 6) name.removePrefix(".text.") else null
         }
 
         // Decode `.stack_sizes` sections (filtering ET_EXEC tombstones and honoring ET_REL relocations)
@@ -414,39 +423,51 @@ object ThumbV6mElfAnalyzer {
                     // for SHT_REL (ARM), the addend is stored in-place (rawAddr).
                     val effectiveAddend = if (relEntry != null && relEntry.isRela) relEntry.addend else rawAddr
                     val resolvedAddr: Long
-                    val fnName: String
+                    val fnNames: List<String>
                     val resolved: Boolean
                     if (relSym != null) {
-                        if (relSym.isSection) {
-                            resolvedAddr = clearAddr(effectiveAddend)
-                            val found = funcBySectionAndAddr[relSym.sectionIndex to resolvedAddr]
-                                ?: funcBySectionIdx[relSym.sectionIndex]
-                                ?: sections.getOrNull(relSym.sectionIndex)?.name?.removePrefix(".text.")
-                            resolved = found != null
-                            fnName = found ?: "sec_${relSym.sectionIndex}_0x${resolvedAddr.toString(16)}"
+                        if (relSym.isSection || (!relSym.isFunction && relSym.name.startsWith(".L"))) {
+                            resolvedAddr = clearAddr(relSym.value + effectiveAddend)
+                            val exact = funcsBySectionAndAddr[relSym.sectionIndex to resolvedAddr].orEmpty()
+                            val fallback = if (exact.isEmpty()) {
+                                uniqueFuncInSection(relSym.sectionIndex) ?: textSubsectionFuncName(relSym.sectionIndex)
+                            } else null
+                            fnNames = when {
+                                exact.isNotEmpty() -> exact
+                                fallback != null -> listOf(fallback)
+                                else -> listOf("sec_${relSym.sectionIndex}_0x${resolvedAddr.toString(16)}")
+                            }
+                            resolved = exact.isNotEmpty() || fallback != null
                         } else {
                             resolvedAddr = clearAddr(relSym.value + effectiveAddend)
                             resolved = relSym.name.isNotEmpty()
-                            fnName = relSym.name.ifEmpty { "sym_0x${resolvedAddr.toString(16)}" }
+                            fnNames = listOf(relSym.name.ifEmpty { "sym_0x${resolvedAddr.toString(16)}" })
                         }
                     } else {
                         resolvedAddr = clearAddr(rawAddr)
-                        val found = if (sec.link in sections.indices && sec.link != 0) {
-                            funcBySectionAndAddr[sec.link to resolvedAddr]
-                                ?: funcBySectionIdx[sec.link]
-                                ?: sections[sec.link].name.removePrefix(".text.")
+                        val exact = if (sec.link in sections.indices && sec.link != 0) {
+                            funcsBySectionAndAddr[sec.link to resolvedAddr].orEmpty()
                         } else {
-                            funcNamesByAddr[resolvedAddr]?.firstOrNull()
+                            funcNamesByAddr[resolvedAddr].orEmpty()
                         }
-                        resolved = found != null
-                        fnName = found ?: "func_0x${resolvedAddr.toString(16)}"
+                        val fallback = if (exact.isEmpty() && sec.link in sections.indices && sec.link != 0) {
+                            uniqueFuncInSection(sec.link) ?: textSubsectionFuncName(sec.link)
+                        } else null
+                        fnNames = when {
+                            exact.isNotEmpty() -> exact
+                            fallback != null -> listOf(fallback)
+                            else -> listOf("func_0x${resolvedAddr.toString(16)}")
+                        }
+                        resolved = exact.isNotEmpty() || fallback != null
                     }
-                    stackFrames += ElfStackFrameInfo(
-                        functionName = fnName,
-                        functionAddress = resolvedAddr,
-                        stackBytes = frameSize,
-                        resolvedSymbol = resolved,
-                    )
+                    for (fnName in fnNames) {
+                        stackFrames += ElfStackFrameInfo(
+                            functionName = fnName,
+                            functionAddress = resolvedAddr,
+                            stackBytes = frameSize,
+                            resolvedSymbol = resolved,
+                        )
+                    }
                 } else {
                     // H2: Filter out linker GC tombstones (0x0 / 0xFFFFFFFF / 0xFFFFFFFE) in linked ELFs.
                     if (rawAddr == 0L || rawAddr == 0xFFFF_FFFFL || rawAddr == 0xFFFF_FFFEL) {

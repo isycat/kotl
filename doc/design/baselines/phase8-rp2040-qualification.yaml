@@ -11,7 +11,7 @@ target:
   cpu: cortex-m0plus
   abi: ilp32-little-endian-thumb1
   no_float: true
-  profile_sha256: bf961b88924ef2613e64d1612040efecc4eafc3dae010df0f00c583214b75bc8
+  profile_sha256: b9763a5ecff3c47cec0b18858b8361406e8430dcf8711ec369fd414666c60c25
   entry_points:
     reset: _start
     global_init: kotl_init_globals
@@ -24,7 +24,15 @@ target:
     main_stack_reservation_bytes: 8192
     isr_stack_reservation_bytes: 0
     isr_entry_overhead_bytes: 36
+    max_nested_isr_depth: 1
     board_reserved_ram_bytes: 4096
+    dma_banks:
+      - name: RP2040_SRAM_STRIPED
+        start_addr: "0x20000000"
+        size_bytes: 262144
+      - name: RP2040_SRAM_SCRATCH_XY
+        start_addr: "0x20040000"
+        size_bytes: 8192
 toolchains:
   host_os: Windows 11
   clang: "clang version 21.1.6 (https://github.com/Kotlin/llvm-project c2e420df942a21f93c15248b4fb9259737fa58c1)"
@@ -92,7 +100,7 @@ matched_c_baselines:
         - function: kotl_main
           stack_bytes: 0
     artifacts:
-      storage_plan_sha256: b790510a1ef8a9291d149b3a1ceda1f7ecea2e38871ac90ec7fbc26b852e5df8
+      storage_plan_sha256: a812d04ebab824a145f7a4d1fe6df3693f8ced0540a452b8c1022723dd067d1c
       ir_sha256: "7418be08de97154425392867cda7f758cc5c27140367fd9eb6ba78b4d03ee51e"
       forbidden_symbols: []
       source_map_entries: 22
@@ -136,7 +144,7 @@ matched_c_baselines:
         - function: kotl_main
           stack_bytes: 16
     artifacts:
-      storage_plan_sha256: ecee4e09d634b6f2c8d79bceac8b411837329ef1cf492531919ca60bb6e32e77
+      storage_plan_sha256: ec05bad2a4280b06d3d10279106731c5c7322d0e9fa466aa7f43b0cad7a9d29e
       ir_sha256: "32b5cc5ec92a4047b37811c2b19d3cca495fd8060562d6899b21f4acebbff9d4"
       forbidden_symbols: []
       source_map_entries: 33
@@ -180,7 +188,7 @@ matched_c_baselines:
         - function: kotl_main
           stack_bytes: 24
     artifacts:
-      storage_plan_sha256: "2efab560d0d29c5fd9d63436d5deab01b938c2e50ed0b8d4c9c70f926bca4a11"
+      storage_plan_sha256: "9d8aaf795a11ab9b5ac89a9b15c6facac0737a191d7db96ceb24af40cda8dbc8"
       ir_sha256: "092027312c6d5bf9b4a51be1d9a1b17e3113b246894de67e1bcf713e41081f90"
       forbidden_symbols: []
       source_map_entries: 49
@@ -224,7 +232,7 @@ matched_c_baselines:
         - function: kotl_main
           stack_bytes: 256
     artifacts:
-      storage_plan_sha256: "9ba475ceaff968b6771fde9a531b0157267f281d82c295674affbba533ea6c0b"
+      storage_plan_sha256: "6cc5d412c13eb948547fa5318c1305561150e02a495b3158a03afae432387448"
       ir_sha256: f0632f69b4e9c4b989ab1e2bce588f1da200b4c49cfb881fac16f2bbfb7240f3
       forbidden_symbols: []
       source_map_entries: 59

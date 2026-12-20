@@ -275,7 +275,7 @@ void kotl_main(void) {
             outputDir.resolve("baseline_blink.c").also { writeUtf8(it, src) }
         }
         writeUtf8(cmakeListsPath, generateCMakeLists(includeBaseline = baselineCPath != null, profile = profile))
-        writePicoSdkImport(picoImportPath, toolchains.picoSdkPath)
+        writePicoSdkImport(picoImportPath, toolchains.picoSdkPath, profile)
 
         // 3. Tier 1: Real bare-metal compilation (Clang) + freestanding ELF link (ld.lld)
         val tier1 = if (toolchains.hasThumbV6mTier1) {
@@ -492,6 +492,12 @@ void kotl_main(void) {
         tier2: Tier2BuildStatus,
         profile: BoardTargetDefinition,
     ): String {
+        val tier1Key = if (profile.chip.equals("RP2350", ignoreCase = true)) {
+            "tier1_thumbv8m_clang_lld"
+        } else {
+            "tier1_thumbv6m_clang_lld"
+        }
+        val hwKey = "hardware_${profile.chip.lowercase()}_trace"
         val root = YamlVal.Map.of(
             "format" to YamlVal.Num(1),
             "kind" to YamlVal.Str("kotl-pico-toolchain-status"),
@@ -511,9 +517,9 @@ void kotl_main(void) {
                 "pico_sdk_detected" to YamlVal.Bool(toolchains.picoSdkPath != null),
             ),
             "verification_tiers" to YamlVal.Map.of(
-                "tier1_thumbv6m_clang_lld" to YamlVal.Str(if (tier1Executed) "verified" else "unavailable"),
+                tier1Key to YamlVal.Str(if (tier1Executed) "verified" else "unavailable"),
                 "tier2_pico_sdk_link" to YamlVal.Str("${tier2.status} (${tier2.reason})"),
-                "hardware_rp2040_trace" to YamlVal.Str("pending_hardware"),
+                hwKey to YamlVal.Str("pending_hardware"),
             ),
         )
         return Yaml12Writer.emit(root)
@@ -567,6 +573,12 @@ void kotl_main(void) {
             YamlVal.Map.of("status" to YamlVal.Str("unavailable"))
         }
 
+        val tier1ReportKey = if (profile.chip.equals("RP2350", ignoreCase = true)) {
+            "tier1_thumbv8m_elf"
+        } else {
+            "tier1_thumbv6m_elf"
+        }
+        val hwReportKey = "hardware_${profile.chip.lowercase()}_trace"
         val root = YamlVal.Map.of(
             "format" to YamlVal.Num(1),
             "kind" to YamlVal.Str("kotl-pico-firmware-report"),
@@ -578,12 +590,12 @@ void kotl_main(void) {
             "memory_safety_claim" to YamlVal.Str(profile.memorySafetyClaim),
             "no_float" to YamlVal.Bool(profile.noFloat),
             "entry_c_symbol" to YamlVal.Str(emitted.entryCSymbol),
-            "tier1_thumbv6m_elf" to tier1Node,
+            tier1ReportKey to tier1Node,
             "tier2_pico_sdk_link" to YamlVal.Map.of(
                 "status" to YamlVal.Str(tier2.status),
                 "reason" to YamlVal.Str(tier2.reason),
             ),
-            "hardware_rp2040_trace" to YamlVal.Str("pending_hardware"),
+            hwReportKey to YamlVal.Str("pending_hardware"),
         )
         return Yaml12Writer.emit(root)
     }
@@ -599,6 +611,23 @@ void kotl_main(void) {
             -> "    ${emitted.entryCSymbol}();\n"
             else -> "    (void)${emitted.entryCSymbol}();\n"
         }
+        val isRp2350 = profile.chip.equals("RP2350", ignoreCase = true)
+        // C3: RP2350 Datasheet §3.1.11 shifted SIO lower-bank GPIO registers for GPIO_HI_*!
+        val sioGpioInAddr = "0xD0000004u"
+        val sioGpioOutSetAddr = if (isRp2350) "0xD0000018u" else "0xD0000014u"
+        val sioGpioOutClrAddr = if (isRp2350) "0xD0000020u" else "0xD0000018u"
+        val sioGpioOeSetAddr = if (isRp2350) "0xD0000038u" else "0xD0000024u"
+        val sioGpioOeClrAddr = if (isRp2350) "0xD0000040u" else "0xD0000028u"
+        val timerRawlAddr = if (isRp2350) "0x400B0028u" else "0x40054028u"
+        val adcCsAddr = if (isRp2350) "0x400A0000u" else "0x4004C000u"
+        val adcResultAddr = if (isRp2350) "0x400A0004u" else "0x4004C004u"
+        val wdtCtrlAddr = if (isRp2350) "0x400D8000u" else "0x40058000u"
+        val wdtLoadAddr = if (isRp2350) "0x400D8004u" else "0x40058004u"
+        // M2: RP2040-E1 decrements watchdog by 2 ticks/us (2000u/ms); RP2350 fixed E1 (1000u/ms).
+        val wdtTicksPerMs = if (isRp2350) "1000u" else "2000u"
+        val uartDrAddr = if (isRp2350) "0x40070000u" else "0x40034000u"
+        val uartFrAddr = if (isRp2350) "0x40070018u" else "0x40034018u"
+        val vectorSymName = if (isRp2350) "kotl_rp2350_vectors" else "kotl_rp2040_vectors"
         return """/* ${profile.chip} (${profile.boardName}) board runtime bridge for Kotl (Pico SDK & Tier 1 freestanding). */
 #include <stdint.h>
 #include <stdbool.h>
@@ -700,21 +729,21 @@ $callMain    return 0;
 
 #else
 /*
- * Tier 1 link/codegen-only freestanding Cortex-M0+ Thumb-1 RP2040 stub runtime.
+ * Tier 1 link/codegen-only freestanding ${profile.cpu} ${profile.chip} stub runtime.
  * NOTE: This stub intentionally omits Pico SDK `.boot2` flash stage2 and IO_BANK0 pad muxing;
- * it is strictly for Tier 1 Thumb-1 codegen, section/size auditing, and `ld.lld --gc-sections`
- * verification. Physical RP2040 firmware MUST build via Tier 2 (`-DKOTL_PICO_SDK=1`).
+ * it is strictly for Tier 1 codegen, section/size auditing, and `ld.lld --gc-sections`
+ * verification. Physical ${profile.chip} firmware MUST build via Tier 2 (`-DKOTL_PICO_SDK=1`).
  */
-#define RP2040_SIO_GPIO_IN       (*(volatile uint32_t *)0xD0000004u)
-#define RP2040_SIO_GPIO_OUT_SET  (*(volatile uint32_t *)0xD0000014u)
-#define RP2040_SIO_GPIO_OUT_CLR  (*(volatile uint32_t *)0xD0000018u)
-#define RP2040_SIO_GPIO_OE_SET   (*(volatile uint32_t *)0xD0000024u)
-#define RP2040_SIO_GPIO_OE_CLR   (*(volatile uint32_t *)0xD0000028u)
-#define RP2040_TIMER_TIMERAWL    (*(volatile uint32_t *)0x40054028u)
-#define RP2040_ADC_CS            (*(volatile uint32_t *)0x4004C000u)
-#define RP2040_ADC_RESULT        (*(volatile uint32_t *)0x4004C004u)
-#define RP2040_WATCHDOG_CTRL     (*(volatile uint32_t *)0x40058000u)
-#define RP2040_WATCHDOG_LOAD     (*(volatile uint32_t *)0x40058004u)
+#define RP2040_SIO_GPIO_IN       (*(volatile uint32_t *)$sioGpioInAddr)
+#define RP2040_SIO_GPIO_OUT_SET  (*(volatile uint32_t *)$sioGpioOutSetAddr)
+#define RP2040_SIO_GPIO_OUT_CLR  (*(volatile uint32_t *)$sioGpioOutClrAddr)
+#define RP2040_SIO_GPIO_OE_SET   (*(volatile uint32_t *)$sioGpioOeSetAddr)
+#define RP2040_SIO_GPIO_OE_CLR   (*(volatile uint32_t *)$sioGpioOeClrAddr)
+#define RP2040_TIMER_TIMERAWL    (*(volatile uint32_t *)$timerRawlAddr)
+#define RP2040_ADC_CS            (*(volatile uint32_t *)$adcCsAddr)
+#define RP2040_ADC_RESULT        (*(volatile uint32_t *)$adcResultAddr)
+#define RP2040_WATCHDOG_CTRL     (*(volatile uint32_t *)$wdtCtrlAddr)
+#define RP2040_WATCHDOG_LOAD     (*(volatile uint32_t *)$wdtLoadAddr)
 
 extern uint32_t __stack_top;
 extern uint32_t __data_load_start;
@@ -739,7 +768,7 @@ void kotl_board_watchdog_enable(int32_t timeout_ms);
 void kotl_board_watchdog_feed(void);
 
 __attribute__((section(".isr_vector"), used))
-const uint32_t kotl_rp2040_vectors[2] = {
+const uint32_t ${vectorSymName}[2] = {
     (uint32_t)(uintptr_t)&__stack_top,
     (uint32_t)(uintptr_t)&_start
 };
@@ -804,8 +833,8 @@ void kotl_board_write_led(bool on) {
 }
 
 #ifdef KOTL_HAS_STR_VIEW
-#define RP2040_UART0_DR (*(volatile uint32_t *)0x40034000u)
-#define RP2040_UART0_FR (*(volatile uint32_t *)0x40034018u)
+#define RP2040_UART0_DR (*(volatile uint32_t *)$uartDrAddr)
+#define RP2040_UART0_FR (*(volatile uint32_t *)$uartFrAddr)
 void kotl_board_write_log(kotl_str_view_t msg) {
     for (int32_t i = 0; i < msg.byte_len; ++i) {
         while ((RP2040_UART0_FR & (1u << 5u)) != 0u) {
@@ -837,7 +866,7 @@ static uint32_t g_wdt_reload_ticks = 0u;
 
 void kotl_board_watchdog_enable(int32_t timeout_ms) {
     if (timeout_ms <= 0 || timeout_ms > 8388) { kotl_fault(0u, 0u, 5u); }
-    g_wdt_reload_ticks = (uint32_t)timeout_ms * 2000u;
+    g_wdt_reload_ticks = (uint32_t)timeout_ms * $wdtTicksPerMs;
     RP2040_WATCHDOG_LOAD = g_wdt_reload_ticks;
     RP2040_WATCHDOG_CTRL |= (1u << 30u);
 }
@@ -890,9 +919,15 @@ pico_add_extra_outputs(baseline_c_blink)
 """
         } else ""
 
+        val platformBlock = if (profile.chip.equals("RP2350", ignoreCase = true)) {
+            "set(PICO_PLATFORM rp2350-arm-s)\nset(PICO_BOARD pico2)\n\n"
+        } else {
+            "set(PICO_PLATFORM rp2040)\nset(PICO_BOARD pico)\n\n"
+        }
+
         return """cmake_minimum_required(VERSION 3.13)
 
-include(pico_sdk_import.cmake)
+${platformBlock}include(pico_sdk_import.cmake)
 
 project(kotl_${profile.boardId.replace('-', '_')}_firmware C CXX ASM)
 set(CMAKE_C_STANDARD 11)
@@ -911,19 +946,19 @@ pico_add_extra_outputs(kotl_app)
 $baselineBlock"""
     }
 
-    private fun writePicoSdkImport(dest: Path, picoSdkPath: Path?) {
+    private fun writePicoSdkImport(dest: Path, picoSdkPath: Path?, profile: BoardTargetDefinition) {
         val upstream = picoSdkPath?.resolve("external")?.resolve("pico_sdk_import.cmake")
         if (upstream != null && Files.isRegularFile(upstream)) {
             val content = String(Files.readAllBytes(upstream), StandardCharsets.UTF_8).replace("\r\n", "\n")
             writeUtf8(dest, content)
             return
         }
-        val fallback = """# Standard Pico SDK 1.5.0 CMake import shim
+        val fallback = """# Standard Pico SDK ${profile.sdkVersion} CMake import shim (${profile.chip})
 if (DEFINED ENV{PICO_SDK_PATH} AND (NOT PICO_SDK_PATH))
     set(PICO_SDK_PATH ${'$'}ENV{PICO_SDK_PATH})
 endif ()
 if (NOT PICO_SDK_PATH)
-    message(FATAL_ERROR "PICO_SDK_PATH is not set; point it to Pico SDK 1.5.0")
+    message(FATAL_ERROR "PICO_SDK_PATH is not set; point it to Pico SDK ${profile.sdkVersion}")
 endif ()
 include(${'$'}{PICO_SDK_PATH}/pico_sdk_init.cmake)
 """

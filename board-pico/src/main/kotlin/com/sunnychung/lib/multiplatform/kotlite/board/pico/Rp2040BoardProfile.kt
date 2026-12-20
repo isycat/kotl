@@ -57,6 +57,7 @@ data class BoardTargetDefinition(
     val forbiddenHeapSymbols: Set<String> = Rp2040BoardProfile.forbiddenNoFloatHeapSymbols,
     val forbiddenNoFloatPrefixes: List<String> = Rp2040BoardProfile.forbiddenNoFloatPrefixes,
     val buildModeLabel: String = "tier1-freestanding-thumbv6m-clang-lld",
+    val allowWholeImageStrict: Boolean = true,
 ) {
     /** Deterministic SHA-256 fingerprint over every pinned hardware, ABI, contract, symbol-policy, and reservation parameter. */
     val profileSha256: String by lazy {
@@ -116,6 +117,7 @@ data class BoardTargetDefinition(
         h.writeStringList(clangFlags)
         h.writeStringList(forbiddenHeapSymbols.sorted())
         h.writeStringList(forbiddenNoFloatPrefixes.sorted())
+        h.writeBool(allowWholeImageStrict)
         h.digestHex()
     }
 
@@ -133,7 +135,7 @@ data class BoardTargetDefinition(
         )
 
     fun toPostLinkPolicy(
-        evidenceScope: EvidenceScope = EvidenceScope.WHOLE_IMAGE_STRICT,
+        evidenceScope: EvidenceScope = if (allowWholeImageStrict) EvidenceScope.WHOLE_IMAGE_STRICT else EvidenceScope.APPLICATION_ONLY,
         excludedExternalComponents: List<String> = emptyList(),
         excludedExternalSymbolPrefixes: Set<String> = emptySet(),
         trustedRuntimeFrameBounds: Map<String, Long> = emptyMap(),
@@ -141,38 +143,44 @@ data class BoardTargetDefinition(
         unknownIndirectCallTargets: Set<String> = emptySet(),
         requireLinkerMap: Boolean = true,
         requireElfBuildMetadata: Boolean = true,
-    ): PostLinkPolicy = PostLinkPolicy(
-        boardId = boardId,
-        targetTriple = targetTriple,
-        flashOrigin = flashOrigin,
-        flashSizeBytes = flashSizeBytes,
-        sramOrigin = sramOrigin,
-        sramSizeBytes = sramSizeBytes,
-        resetEntry = resetEntry,
-        globalInitEntry = globalInitEntry,
-        mainStackReservationBytes = mainStackReservationBytes,
-        isrStackReservationBytes = isrStackReservationBytes,
-        isrEntryOverheadBytes = isrEntryOverheadBytes,
-        maxNestedIsrDepth = maxNestedIsrDepth,
-        isrHandlerMaxStackBytes = isrHandlerMaxStackBytes,
-        stackAlignmentBytes = stackAlignmentBytes,
-        boardReservedRamBytes = boardReservedRamBytes,
-        trustedRuntimeFrameBounds = trustedRuntimeFrameBounds,
-        dmaBanks = dmaBanks,
-        dmaBufferSections = dmaBufferSections,
-        noFloat = noFloat,
-        forbiddenHeapSymbols = forbiddenHeapSymbols,
-        forbiddenNoFloatPrefixes = forbiddenNoFloatPrefixes,
-        excludedExternalComponents = excludedExternalComponents,
-        excludedExternalSymbolPrefixes = excludedExternalSymbolPrefixes,
-        buildModeLabel = buildModeLabel,
-        requireLinkerMap = requireLinkerMap,
-        requireElfBuildMetadata = requireElfBuildMetadata,
-        evidenceScope = evidenceScope,
-        expectedProfileSha256 = profileSha256,
-        expectedElfMachine = elfMachine,
-        unknownIndirectCallTargets = unknownIndirectCallTargets,
-    )
+    ): PostLinkPolicy {
+        require(allowWholeImageStrict || evidenceScope != EvidenceScope.WHOLE_IMAGE_STRICT) {
+            "Target '$boardId' ($sdkName $sdkVersion) forbids EvidenceScope.WHOLE_IMAGE_STRICT; " +
+                "application-only proofs MUST NOT be extrapolated to whole-image leak freedom!"
+        }
+        return PostLinkPolicy(
+            boardId = boardId,
+            targetTriple = targetTriple,
+            flashOrigin = flashOrigin,
+            flashSizeBytes = flashSizeBytes,
+            sramOrigin = sramOrigin,
+            sramSizeBytes = sramSizeBytes,
+            resetEntry = resetEntry,
+            globalInitEntry = globalInitEntry,
+            mainStackReservationBytes = mainStackReservationBytes,
+            isrStackReservationBytes = isrStackReservationBytes,
+            isrEntryOverheadBytes = isrEntryOverheadBytes,
+            maxNestedIsrDepth = maxNestedIsrDepth,
+            isrHandlerMaxStackBytes = isrHandlerMaxStackBytes,
+            stackAlignmentBytes = stackAlignmentBytes,
+            boardReservedRamBytes = boardReservedRamBytes,
+            trustedRuntimeFrameBounds = trustedRuntimeFrameBounds,
+            dmaBanks = dmaBanks,
+            dmaBufferSections = dmaBufferSections,
+            noFloat = noFloat,
+            forbiddenHeapSymbols = forbiddenHeapSymbols,
+            forbiddenNoFloatPrefixes = forbiddenNoFloatPrefixes,
+            excludedExternalComponents = excludedExternalComponents,
+            excludedExternalSymbolPrefixes = excludedExternalSymbolPrefixes,
+            buildModeLabel = buildModeLabel,
+            requireLinkerMap = requireLinkerMap,
+            requireElfBuildMetadata = requireElfBuildMetadata,
+            evidenceScope = evidenceScope,
+            expectedProfileSha256 = profileSha256,
+            expectedElfMachine = elfMachine,
+            unknownIndirectCallTargets = unknownIndirectCallTargets,
+        )
+    }
 }
 
 /**
