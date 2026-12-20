@@ -834,6 +834,7 @@ object PostLinkEvidenceVerifier {
 
         val fnById = module.functions.associateBy { it.id }
         val intrinsicCSymById = module.intrinsics.associate { it.id to it.cSymbol }
+        val callbackSlotById = module.callbackSlots.associateBy { it.slotId }
         val reachableFns = LinkedHashSet<String>()
         val q = ArrayDeque<String>()
 
@@ -869,6 +870,16 @@ object PostLinkEvidenceVerifier {
                             if (calleeSym != null) addEdge(callerSym, calleeSym)
                             enqueue(stmt.targetFunctionId)
                         }
+                        is IrStmt.DispatchCallback -> {
+                            val cbSlot = callbackSlotById[stmt.slotId]
+                            if (cbSlot != null) {
+                                for (h in cbSlot.handlers) {
+                                    val hSym = emittedUnit.cSymbolByFunctionId[h.handlerFunctionId]
+                                    if (hSym != null) addEdge(callerSym, hSym)
+                                    enqueue(h.handlerFunctionId)
+                                }
+                            }
+                        }
                         is IrStmt.IntrinsicCall -> {
                             val intrSym = contracts[stmt.intrinsicId]?.cSymbol ?: intrinsicCSymById[stmt.intrinsicId]
                             if (intrSym != null) addEdge(callerSym, intrSym)
@@ -890,6 +901,22 @@ object PostLinkEvidenceVerifier {
         if (emittedUnit.faultSites.isNotEmpty() && "kotl_fault" in definedFuncNames) {
             for (fnSym in emittedUnit.cSymbolByFunctionId.values) {
                 addEdge(fnSym, "kotl_fault")
+            }
+        }
+        // H4: Account strictly for exact emittedHelperSymbols (NO open prefix wildcard!) and wire
+        // exact helperCallEdges (e.g., kotl_fmt_i64 -> kotl_fmt_u64, faulting helpers -> kotl_fault)!
+        for (helperSym in emittedUnit.emittedHelperSymbols) {
+            if (helperSym in definedFuncNames) {
+                for (fnSym in emittedUnit.cSymbolByFunctionId.values) {
+                    if (fnSym != helperSym) addEdge(fnSym, helperSym)
+                }
+            }
+        }
+        for ((fromHelper, targets) in emittedUnit.helperCallEdges) {
+            if (fromHelper in definedFuncNames) {
+                for (toSym in targets) {
+                    if (toSym in definedFuncNames) addEdge(fromHelper, toSym)
+                }
             }
         }
         return adj

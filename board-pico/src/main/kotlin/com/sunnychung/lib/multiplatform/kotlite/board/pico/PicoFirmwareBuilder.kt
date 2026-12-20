@@ -3,6 +3,8 @@ package com.sunnychung.lib.multiplatform.kotlite.board.pico
 import com.sunnychung.lib.multiplatform.kotlite.compiler.CompiledIrResult
 import com.sunnychung.lib.multiplatform.kotlite.compiler.KotlCompilerPipeline
 import com.sunnychung.lib.multiplatform.kotlite.compiler.LoweringConfig
+import com.sunnychung.lib.multiplatform.kotlite.compiler.LoweringProfile
+import com.sunnychung.lib.multiplatform.kotlite.compiler.SequenceLoweringMode
 import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StorageFingerprints
 import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.C11EmitOptions
 import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.C11Emitter
@@ -105,6 +107,8 @@ void kotl_main(void) {
         executeTier2IfAvailable: Boolean = false,
         toolchains: DiscoveredToolchains = ToolchainDiscovery.discover(),
         clangFlagsOverride: List<String>? = null,
+        sequenceLoweringMode: SequenceLoweringMode = SequenceLoweringMode.FUSED,
+        maxFormattedStringBytes: Int = 256,
     ): PicoFirmwareBuildResult {
         val effectiveClangFlags = clangFlagsOverride ?: Rp2040BoardProfile.clangThumbV6mFlags
         Files.createDirectories(outputDir)
@@ -119,6 +123,9 @@ void kotl_main(void) {
                 intrinsics = Rp2040BoardProfile.allowedIntrinsics,
                 entryFunctionName = entryFunctionName,
                 pruneUnreachableBeforeLowering = true,
+                profile = LoweringProfile.PHASE7_IDIOMATIC,
+                sequenceLoweringMode = sequenceLoweringMode,
+                maxFormattedStringBytes = maxFormattedStringBytes,
             ),
         )
         val emitted = C11Emitter.emit(compiled, C11EmitOptions(unitName = "kotl_app"))
@@ -454,6 +461,7 @@ void kotl_main(void) {
 #include "${emitted.headerFileName}"
 
 #ifdef KOTL_PICO_SDK
+#include <stdio.h>
 #include "pico/stdlib.h"
 #include "hardware/gpio.h"
 #include "hardware/adc.h"
@@ -498,6 +506,29 @@ int32_t kotl_board_adc_read(int32_t channel) {
     return (int32_t)adc_read();
 }
 
+int32_t kotl_board_read_adc(void) {
+    return kotl_board_adc_read(0);
+}
+
+static bool g_led_initialized = false;
+void kotl_board_write_led(bool on) {
+    if (!g_led_initialized) {
+        gpio_init(25u);
+        gpio_set_dir(25u, GPIO_OUT);
+        g_led_initialized = true;
+    }
+    gpio_put(25u, on);
+}
+
+#ifdef KOTL_HAS_STR_VIEW
+void kotl_board_write_log(kotl_str_view_t msg) {
+    if (msg.byte_len > 0 && msg.data != NULL) {
+        (void)fwrite(msg.data, 1u, (size_t)msg.byte_len, stdout);
+    }
+    (void)putchar('\n');
+}
+#endif
+
 void kotl_board_sleep_ms(int32_t ms) {
     if (ms > 0) {
         sleep_ms((uint32_t)ms);
@@ -541,6 +572,11 @@ void kotl_board_gpio_init(int32_t pin, bool output);
 void kotl_board_gpio_set(int32_t pin, bool high);
 bool kotl_board_gpio_get(int32_t pin);
 int32_t kotl_board_adc_read(int32_t channel);
+int32_t kotl_board_read_adc(void);
+void kotl_board_write_led(bool on);
+#ifdef KOTL_HAS_STR_VIEW
+void kotl_board_write_log(kotl_str_view_t msg);
+#endif
 void kotl_board_sleep_ms(int32_t ms);
 int32_t kotl_board_ticks_ms(void);
 
@@ -591,6 +627,35 @@ int32_t kotl_board_adc_read(int32_t channel) {
     }
     return (int32_t)(RP2040_ADC_RESULT & 0xFFFu);
 }
+
+int32_t kotl_board_read_adc(void) {
+    RP2040_ADC_CS = (1u) | (1u << 2u);
+    while ((RP2040_ADC_CS & (1u << 8u)) == 0u) {
+    }
+    return (int32_t)(RP2040_ADC_RESULT & 0xFFFu);
+}
+
+void kotl_board_write_led(bool on) {
+    const uint32_t mask = 1u << 25u;
+    RP2040_SIO_GPIO_OE_SET = mask;
+    if (on) {
+        RP2040_SIO_GPIO_OUT_SET = mask;
+    } else {
+        RP2040_SIO_GPIO_OUT_CLR = mask;
+    }
+}
+
+#ifdef KOTL_HAS_STR_VIEW
+#define RP2040_UART0_DR (*(volatile uint32_t *)0x40034000u)
+#define RP2040_UART0_FR (*(volatile uint32_t *)0x40034018u)
+void kotl_board_write_log(kotl_str_view_t msg) {
+    for (int32_t i = 0; i < msg.byte_len; ++i) {
+        while ((RP2040_UART0_FR & (1u << 5u)) != 0u) {
+        }
+        RP2040_UART0_DR = (uint32_t)msg.data[i];
+    }
+}
+#endif
 
 void kotl_board_sleep_ms(int32_t ms) {
     if (ms <= 0) { return; }

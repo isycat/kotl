@@ -4,8 +4,8 @@ import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.SourceSpan
 
 /**
  * Independent structural, type, definite-assignment, array-bounds, array-immutability,
- * entry-signature, and call-graph verifier over [IrModule]. Fails closed with
- * [IrVerificationException] on any violated invariant.
+ * struct/nullable/string/cell/callback/caller-slot, entry-signature, and call-graph verifier
+ * over [IrModule]. Fails closed with [IrVerificationException] on any violated invariant.
  */
 object IrVerifier {
 
@@ -29,6 +29,73 @@ object IrVerifier {
             }
         }
 
+        val structById = LinkedHashMap<String, IrStructDef>()
+        for (s in module.structs) {
+            if (s.id in structById) {
+                errors += IrVerificationError(
+                    code = "KOTL-IRV-DUP-STRUCT",
+                    functionId = null,
+                    blockId = null,
+                    span = s.span,
+                    message = "Duplicate IR struct id '${s.id}'",
+                )
+            } else {
+                structById[s.id] = s
+                s.fields.forEachIndexed { idx, f ->
+                    if (f.index != idx) {
+                        errors += IrVerificationError(
+                            code = "KOTL-IRV-FIELD-INDEX",
+                            functionId = null,
+                            blockId = null,
+                            span = f.span,
+                            message = "Struct '${s.id}' field '${f.name}' has non-contiguous index ${f.index} (expected $idx)",
+                        )
+                    }
+                }
+            }
+        }
+
+        val literalById = LinkedHashMap<Int, IrStringLiteral>()
+        for (lit in module.stringLiterals) {
+            if (lit.id in literalById) {
+                errors += IrVerificationError(
+                    code = "KOTL-IRV-DUP-STRLIT",
+                    functionId = null,
+                    blockId = null,
+                    span = null,
+                    message = "Duplicate string literal id ${lit.id}",
+                )
+            } else {
+                literalById[lit.id] = lit
+            }
+        }
+
+        val callbackSlotById = LinkedHashMap<String, IrCallbackSlot>()
+        for (slot in module.callbackSlots) {
+            if (slot.slotId in callbackSlotById) {
+                errors += IrVerificationError(
+                    code = "KOTL-IRV-DUP-CALLBACK-SLOT",
+                    functionId = null,
+                    blockId = null,
+                    span = slot.span,
+                    message = "Duplicate callback slot '${slot.slotId}'",
+                )
+            } else {
+                callbackSlotById[slot.slotId] = slot
+                for (h in slot.handlers) {
+                    if (h.handlerFunctionId !in fnById) {
+                        errors += IrVerificationError(
+                            code = "KOTL-IRV-MISSING-CALLBACK-FN",
+                            functionId = null,
+                            blockId = null,
+                            span = h.span,
+                            message = "Callback slot '${slot.slotId}' references missing handler '${h.handlerFunctionId}'",
+                        )
+                    }
+                }
+            }
+        }
+
         val globalById = LinkedHashMap<String, IrGlobal>()
         for (g in module.globals) {
             if (g.id in globalById) {
@@ -42,13 +109,13 @@ object IrVerifier {
             } else {
                 globalById[g.id] = g
             }
-            if (!g.type.isScalarValue()) {
+            if (!isAllowedGlobalType(g.type)) {
                 errors += IrVerificationError(
                     code = "KOTL-IRV-GLOBAL-TYPE",
                     functionId = null,
                     blockId = null,
                     span = g.span,
-                    message = "Global '${g.id}' must be a scalar type in Phase 5, got ${g.type.displayName}",
+                    message = "Global '${g.id}' has unsupported global type ${g.type.displayName}",
                 )
             }
             val constInit = g.constantInit
@@ -59,7 +126,7 @@ object IrVerifier {
                         functionId = null,
                         blockId = null,
                         span = g.span,
-                        message = "Global '${g.id}' constantInit must be a scalar literal constant atom, got $constInit",
+                        message = "Global '${g.id}' constantInit must be a literal constant atom, got $constInit",
                     )
                 } else if (!constInit.type.isAssignableTo(g.type)) {
                     errors += IrVerificationError(
@@ -109,7 +176,7 @@ object IrVerifier {
             }
         }
 
-        // H3: Strictly verify entry function presence, unique isEntry flag, and zero parameters.
+        // Strictly verify entry function presence, unique isEntry flag, and zero parameters.
         val entryMarked = module.functions.filter { it.isEntry }
         if (entryMarked.size != 1) {
             errors += IrVerificationError(
@@ -145,24 +212,42 @@ object IrVerifier {
                     functionId = entryFn.id,
                     blockId = null,
                     span = entryFn.span,
-                    message = "Entry function '${entryFn.id}' must take 0 parameters in Phase 5, got ${entryFn.params.size}",
+                    message = "Entry function '${entryFn.id}' must take 0 parameters, got ${entryFn.params.size}",
                 )
             }
         }
 
-        // Verify each function structurally, type-wise, and for definite assignment.
         val callEdges = LinkedHashMap<String, MutableSet<String>>()
         for (fn in module.functions) {
             callEdges[fn.id] = LinkedHashSet()
-            verifyFunction(fn, fnById, globalById, intrinsicById, maxStaticArrayLength, callEdges.getValue(fn.id), errors)
+            verifyFunction(
+                fn = fn,
+                module = module,
+                fnById = fnById,
+                globalById = globalById,
+                intrinsicById = intrinsicById,
+                structById = structById,
+                literalById = literalById,
+                callbackSlotById = callbackSlotById,
+                maxStaticArrayLength = maxStaticArrayLength,
+                calleesOut = callEdges.getValue(fn.id),
+                errors = errors,
+            )
         }
 
-        // Verify zero direct or mutual recursion in call graph.
         verifyAcyclicCallGraph(fnById, callEdges, errors)
 
         if (errors.isNotEmpty()) {
             throw IrVerificationException(errors)
         }
+    }
+
+    private fun isAllowedGlobalType(type: IrType): Boolean = when (type) {
+        IrType.I32, IrType.I64, IrType.U32, IrType.U64, IrType.BOOL -> true
+        is IrType.StrView -> true
+        is IrType.StructVal -> true
+        is IrType.Nullable -> isAllowedGlobalType(type.inner)
+        else -> false
     }
 
     private fun isConstantLiteralAtom(atom: IrAtom): Boolean = when (atom) {
@@ -171,30 +256,90 @@ object IrVerifier {
         is IrAtom.ConstU32,
         is IrAtom.ConstU64,
         is IrAtom.ConstBool,
+        is IrAtom.ConstNull,
+        is IrAtom.ConstStr,
         -> true
         else -> false
     }
 
     private fun verifyFunction(
         fn: IrFunction,
+        module: IrModule,
         fnById: Map<String, IrFunction>,
         globalById: Map<String, IrGlobal>,
         intrinsicById: Map<String, IntrinsicContract>,
+        structById: Map<String, IrStructDef>,
+        literalById: Map<Int, IrStringLiteral>,
+        callbackSlotById: Map<String, IrCallbackSlot>,
         maxStaticArrayLength: Int,
         calleesOut: MutableSet<String>,
         errors: MutableList<IrVerificationError>,
     ) {
-        if (fn.returnType is IrType.IntArray) {
+        val isCallerSlotFn = fn.id in module.callerSlotFunctionIds || fn.callerSlotReturn != null
+        val retType = fn.returnType
+        if (retType is IrType.IntArray && !isCallerSlotFn) {
             errors += IrVerificationError(
                 code = "KOTL-IRV-ARRAY-RETURN",
                 functionId = fn.id,
                 blockId = null,
                 span = fn.span,
-                message = "Returning IntArray from '${fn.id}' is prohibited in Phase 5 (stack storage would escape)",
+                message = "Returning IntArray from '${fn.id}' without verified CALLER_SLOT contract is prohibited (stack storage would escape)",
             )
         }
+        if (retType is IrType.StructRef && !isCallerSlotFn) {
+            errors += IrVerificationError(
+                code = "KOTL-IRV-STRUCTREF-RETURN",
+                functionId = fn.id,
+                blockId = null,
+                span = fn.span,
+                message = "Returning StructRef from '${fn.id}' without verified CALLER_SLOT contract is prohibited (stack storage would escape)",
+            )
+        }
+        // L4: Enforce Nullable(IntArray) and Nullable(StructRef) return rules (CALLER_SLOT cannot carry nullable pointers)
+        if (retType is IrType.Nullable) {
+            var inner: IrType = retType.inner
+            while (inner is IrType.Nullable) inner = inner.inner
+            if (inner is IrType.IntArray) {
+                errors += IrVerificationError(
+                    code = "KOTL-IRV-ARRAY-RETURN",
+                    functionId = fn.id,
+                    blockId = null,
+                    span = fn.span,
+                    message = "Returning nullable IntArray? from '${fn.id}' is prohibited (stack storage cannot safely escape via nullable slice)",
+                )
+            } else if (inner is IrType.StructRef) {
+                errors += IrVerificationError(
+                    code = "KOTL-IRV-STRUCTREF-RETURN",
+                    functionId = fn.id,
+                    blockId = null,
+                    span = fn.span,
+                    message = "Returning nullable StructRef '${inner.structId}?' from '${fn.id}' is prohibited (stack storage cannot safely escape via nullable pointer)",
+                )
+            }
+        }
+        when (val csr = fn.callerSlotReturn) {
+            is IrCallerSlotReturn.IntArraySlot -> if (retType !is IrType.IntArray) {
+                errors += IrVerificationError(
+                    code = "KOTL-IRV-CALLER-SLOT-TYPE",
+                    functionId = fn.id,
+                    blockId = null,
+                    span = fn.span,
+                    message = "CALLER_SLOT IntArraySlot on '${fn.id}' requires IntArray return type, got ${retType.displayName}",
+                )
+            }
+            is IrCallerSlotReturn.StructSlot -> if (retType != IrType.StructRef(csr.structId)) {
+                errors += IrVerificationError(
+                    code = "KOTL-IRV-CALLER-SLOT-TYPE",
+                    functionId = fn.id,
+                    blockId = null,
+                    span = fn.span,
+                    message = "CALLER_SLOT StructSlot('${csr.structId}') on '${fn.id}' requires StructRef return type, got ${retType.displayName}",
+                )
+            }
+            null -> Unit
+        }
 
-        // M1: Verify contiguous, duplicate-free declaration indices.
+        // Verify contiguous, duplicate-free declaration indices.
         fn.params.forEachIndexed { idx, p ->
             if (p.index != idx) {
                 errors += IrVerificationError(
@@ -216,14 +361,13 @@ object IrVerifier {
                     message = "Local '${l.name}' has non-contiguous id ${l.id} (expected $idx)",
                 )
             }
-            // C3: No mutable IntArray local variables in Phase 5 (prevents loop-slot aliasing).
             if (l.type is IrType.IntArray && l.isMutable) {
                 errors += IrVerificationError(
                     code = "KOTL-IRV-ARRAY-MUTABLE-LOCAL",
                     functionId = fn.id,
                     blockId = null,
                     span = l.span,
-                    message = "Mutable IntArray local '${l.name}' is prohibited in Phase 5",
+                    message = "Mutable IntArray local '${l.name}' is prohibited",
                 )
             }
         }
@@ -258,6 +402,46 @@ object IrVerifier {
                 )
             }
         }
+        fn.structSlots.forEachIndexed { idx, slot ->
+            if (slot.slotId != idx) {
+                errors += IrVerificationError(
+                    code = "KOTL-IRV-STRUCT-SLOT-INDEX",
+                    functionId = fn.id,
+                    blockId = null,
+                    span = slot.span,
+                    message = "Struct slot ${slot.slotId} has non-contiguous id (expected $idx)",
+                )
+            }
+            if (slot.structId !in structById) {
+                errors += IrVerificationError(
+                    code = "KOTL-IRV-UNKNOWN-STRUCT",
+                    functionId = fn.id,
+                    blockId = null,
+                    span = slot.span,
+                    message = "Struct slot ${slot.slotId} references unknown struct '${slot.structId}'",
+                )
+            }
+        }
+        fn.byteBufSlots.forEachIndexed { idx, slot ->
+            if (slot.slotId != idx) {
+                errors += IrVerificationError(
+                    code = "KOTL-IRV-BYTEBUF-SLOT-INDEX",
+                    functionId = fn.id,
+                    blockId = null,
+                    span = slot.span,
+                    message = "ByteBuf slot ${slot.slotId} has non-contiguous id (expected $idx)",
+                )
+            }
+            if (slot.capacityBytes < 0) {
+                errors += IrVerificationError(
+                    code = "KOTL-IRV-BYTEBUF-BOUNDS",
+                    functionId = fn.id,
+                    blockId = null,
+                    span = slot.span,
+                    message = "ByteBuf slot ${slot.slotId} has negative capacity ${slot.capacityBytes}",
+                )
+            }
+        }
 
         if (fn.blocks.isEmpty()) {
             errors += IrVerificationError(
@@ -288,8 +472,10 @@ object IrVerifier {
         val tempTypes = fn.temps.associate { it.id to it.type }
         val localById = fn.locals.associateBy { it.id }
         val slotById = fn.arraySlots.associateBy { it.slotId }
+        val structSlotById = fn.structSlots.associateBy { it.slotId }
+        val byteBufSlotById = fn.byteBufSlots.associateBy { it.slotId }
 
-        // C3: Verify no IntArray local is written more than once statically.
+        // Verify no IntArray local is written more than once statically.
         val arrayLocalWriteCount = HashMap<Int, Int>()
         for (b in fn.blocks) {
             for (stmt in b.statements) {
@@ -327,7 +513,28 @@ object IrVerifier {
                 is IrAtom.ConstU64,
                 is IrAtom.ConstBool,
                 is IrAtom.ConstUnit,
+                is IrAtom.ConstNull,
                 -> Unit
+                is IrAtom.ConstStr -> {
+                    val lit = literalById[atom.literalId]
+                    if (lit == null) {
+                        errors += IrVerificationError(
+                            code = "KOTL-IRV-UNDECLARED-STRLIT",
+                            functionId = fn.id,
+                            blockId = blockId,
+                            span = span,
+                            message = "Reference to undeclared string literal #${atom.literalId}",
+                        )
+                    } else if (lit.utf8Bytes.size != atom.byteLen) {
+                        errors += IrVerificationError(
+                            code = "KOTL-IRV-STRLIT-LEN",
+                            functionId = fn.id,
+                            blockId = blockId,
+                            span = span,
+                            message = "ConstStr #${atom.literalId} byteLen ${atom.byteLen} != ${lit.utf8Bytes.size}",
+                        )
+                    }
+                }
                 is IrAtom.TempRef -> {
                     val declared = tempTypes[atom.tempId]
                     if (declared == null) {
@@ -339,7 +546,6 @@ object IrVerifier {
                             message = "Reference to undeclared temp t_${atom.tempId}",
                         )
                     } else {
-                        // M1: Strict exact type equality (no bidirectional IntArray length erasure).
                         if (declared != atom.type) {
                             errors += IrVerificationError(
                                 code = "KOTL-IRV-TEMP-TYPE",
@@ -434,7 +640,7 @@ object IrVerifier {
             }
         }
 
-        // Compute reachable blocks and predecessors from entry block (blocks.first().id).
+        // Compute reachable blocks and predecessors from entry block.
         val entryId = fn.blocks.first().id
         val reachable = LinkedHashSet<Int>()
         val predecessors = LinkedHashMap<Int, MutableList<Int>>()
@@ -472,7 +678,6 @@ object IrVerifier {
             }
         }
 
-        // M1: Reject unreachable dead blocks (must have been pruned before verification).
         for (blk in fn.blocks) {
             if (blk.id !in reachable) {
                 errors += IrVerificationError(
@@ -526,9 +731,18 @@ object IrVerifier {
                         is IrStmt.AssignTemp -> tSet += stmt.tempId
                         is IrStmt.StoreLocal -> lSet += stmt.localId
                         is IrStmt.AllocIntArray -> tSet += stmt.destTempId
+                        is IrStmt.AllocStruct -> tSet += stmt.destTempId
+                        is IrStmt.FormatString -> tSet += stmt.destTempId
                         is IrStmt.Call -> stmt.destTempId?.let { tSet += it }
                         is IrStmt.IntrinsicCall -> stmt.destTempId?.let { tSet += it }
-                        is IrStmt.StoreGlobal, is IrStmt.ArraySet -> Unit
+                        is IrStmt.StoreGlobal,
+                        is IrStmt.ArraySet,
+                        is IrStmt.FieldSet,
+                        is IrStmt.StoreCell,
+                        is IrStmt.RegisterCallback,
+                        is IrStmt.DispatchCallback,
+                        is IrStmt.ClearCallback,
+                        -> Unit
                     }
                 }
                 if (tSet != outTemps[bid] || lSet != outLocals[bid]) {
@@ -548,7 +762,7 @@ object IrVerifier {
             )
         }
 
-        // Verify statements and terminators across ALL blocks (checking definite assignment on reachable blocks).
+        // Verify statements and terminators across ALL blocks.
         for (blk in fn.blocks) {
             val bid = blk.id
             val isReachable = bid in reachable
@@ -558,7 +772,7 @@ object IrVerifier {
             for (stmt in blk.statements) {
                 when (stmt) {
                     is IrStmt.EvalTemp -> {
-                        verifyExpr(stmt.expr, defT, defL, isReachable, bid, ::checkAtom, fn.id, errors)
+                        verifyExpr(stmt.expr, defT, defL, isReachable, bid, localById, structById, ::checkAtom, fn.id, errors)
                         val declType = tempTypes[stmt.tempId]
                         if (declType == null) {
                             errors += IrVerificationError(
@@ -707,6 +921,235 @@ object IrVerifier {
                             )
                         }
                     }
+                    is IrStmt.AllocStruct -> {
+                        stmt.fieldValues.forEach { checkAtom(it, defT, defL, isReachable, bid, stmt.span) }
+                        val slot = structSlotById[stmt.slotId]
+                        val sdef = structById[stmt.structId]
+                        if (slot == null || slot.structId != stmt.structId || sdef == null) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-ALLOC-STRUCT",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "AllocStruct slot ${stmt.slotId} / struct '${stmt.structId}' undeclared or mismatched",
+                            )
+                        } else if (stmt.fieldValues.size != sdef.fields.size) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-STRUCT-ARITY",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "AllocStruct '${stmt.structId}' expected ${sdef.fields.size} fields, got ${stmt.fieldValues.size}",
+                            )
+                        } else {
+                            for (i in stmt.fieldValues.indices) {
+                                if (!stmt.fieldValues[i].type.isAssignableTo(sdef.fields[i].type)) {
+                                    errors += IrVerificationError(
+                                        code = "KOTL-IRV-STRUCT-FIELD-TYPE",
+                                        functionId = fn.id,
+                                        blockId = bid,
+                                        span = stmt.span,
+                                        message = "AllocStruct '${stmt.structId}' field $i expected ${sdef.fields[i].type.displayName}, got ${stmt.fieldValues[i].type.displayName}",
+                                    )
+                                }
+                            }
+                        }
+                        val declType = tempTypes[stmt.destTempId]
+                        if (declType != IrType.StructRef(stmt.structId)) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-ALLOC-STRUCT-DEST",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "AllocStruct dest t_${stmt.destTempId} must be StructRef(${stmt.structId}), got ${declType?.displayName}",
+                            )
+                        }
+                        defT += stmt.destTempId
+                    }
+                    is IrStmt.FieldSet -> {
+                        checkAtom(stmt.target, defT, defL, isReachable, bid, stmt.span)
+                        checkAtom(stmt.value, defT, defL, isReachable, bid, stmt.span)
+                        val sdef = structById[stmt.structId]
+                        val field = sdef?.fields?.getOrNull(stmt.fieldIndex)
+                        if (sdef == null || field == null || stmt.target.type != IrType.StructRef(stmt.structId)) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-FIELDSET",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "FieldSet invalid struct '${stmt.structId}' field #${stmt.fieldIndex} on ${stmt.target.type.displayName}",
+                            )
+                        } else if (!field.isMutable) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-FIELDSET-IMMUT",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "FieldSet cannot mutate val field '${sdef.kotlinName}.${field.name}'",
+                            )
+                        } else if (!stmt.value.type.isAssignableTo(field.type)) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-FIELDSET-TYPE",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "FieldSet '${sdef.kotlinName}.${field.name}' expected ${field.type.displayName}, got ${stmt.value.type.displayName}",
+                            )
+                        }
+                    }
+                    is IrStmt.StoreCell -> {
+                        checkAtom(stmt.cell, defT, defL, isReachable, bid, stmt.span)
+                        checkAtom(stmt.value, defT, defL, isReachable, bid, stmt.span)
+                        val cellType = stmt.cell.type
+                        if (cellType !is IrType.MutCell || !stmt.value.type.isAssignableTo(cellType.inner)) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-STORECELL",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "StoreCell target ${cellType.displayName} incompatible with ${stmt.value.type.displayName}",
+                            )
+                        }
+                    }
+                    is IrStmt.FormatString -> {
+                        stmt.parts.forEach { checkAtom(it, defT, defL, isReachable, bid, stmt.span) }
+                        val slot = byteBufSlotById[stmt.slotId]
+                        if (slot == null || slot.capacityBytes != stmt.capacityBytes) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-FMTSTR-SLOT",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "FormatString slot ${stmt.slotId} capacity ${stmt.capacityBytes} mismatches declared ${slot?.capacityBytes}",
+                            )
+                        }
+                        val declType = tempTypes[stmt.destTempId]
+                        if (declType !is IrType.StrView) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-FMTSTR-DEST",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "FormatString dest t_${stmt.destTempId} must be StrView, got ${declType?.displayName}",
+                            )
+                        }
+                        defT += stmt.destTempId
+                    }
+                    is IrStmt.RegisterCallback -> {
+                        stmt.capturedAtoms.forEach { checkAtom(it, defT, defL, isReachable, bid, stmt.span) }
+                        val slot = callbackSlotById[stmt.slotId]
+                        if (slot == null) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-CALLBACK-SLOT",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "RegisterCallback targets undeclared slot '${stmt.slotId}'",
+                            )
+                        } else {
+                            // L4: Validate handlerTag, handlerFunctionId match, and capture arity/types!
+                            val handler = slot.handlers.firstOrNull { it.tag == stmt.handlerTag }
+                            if (handler == null) {
+                                errors += IrVerificationError(
+                                    code = "KOTL-IRV-CALLBACK-TAG",
+                                    functionId = fn.id,
+                                    blockId = bid,
+                                    span = stmt.span,
+                                    message = "RegisterCallback references unknown handlerTag ${stmt.handlerTag} in slot '${stmt.slotId}'",
+                                )
+                            } else {
+                                if (handler.handlerFunctionId != stmt.handlerFunctionId) {
+                                    errors += IrVerificationError(
+                                        code = "KOTL-IRV-CALLBACK-HANDLER-MISMATCH",
+                                        functionId = fn.id,
+                                        blockId = bid,
+                                        span = stmt.span,
+                                        message = "RegisterCallback tag ${stmt.handlerTag} targets '${stmt.handlerFunctionId}' but slot declares '${handler.handlerFunctionId}'",
+                                    )
+                                }
+                                if (stmt.capturedAtoms.size != handler.capturedParamTypes.size) {
+                                    errors += IrVerificationError(
+                                        code = "KOTL-IRV-CALLBACK-ARITY",
+                                        functionId = fn.id,
+                                        blockId = bid,
+                                        span = stmt.span,
+                                        message = "RegisterCallback for slot '${stmt.slotId}' tag ${stmt.handlerTag} passed ${stmt.capturedAtoms.size} capture(s), expected ${handler.capturedParamTypes.size}",
+                                    )
+                                } else {
+                                    for (ci in stmt.capturedAtoms.indices) {
+                                        if (!stmt.capturedAtoms[ci].type.isAssignableTo(handler.capturedParamTypes[ci])) {
+                                            errors += IrVerificationError(
+                                                code = "KOTL-IRV-CALLBACK-CAPTYPE",
+                                                functionId = fn.id,
+                                                blockId = bid,
+                                                span = stmt.span,
+                                                message = "RegisterCallback capture #$ci expected ${handler.capturedParamTypes[ci].displayName}, got ${stmt.capturedAtoms[ci].type.displayName}",
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        val handlerFn = fnById[stmt.handlerFunctionId]
+                        if (handlerFn == null) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-CALLBACK-FN",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "RegisterCallback references unresolved handler '${stmt.handlerFunctionId}'",
+                            )
+                        } else if (handlerFn.params.size != stmt.capturedAtoms.size) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-CALLBACK-ARITY",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "RegisterCallback handler '${handlerFn.id}' expects ${handlerFn.params.size} param(s), got ${stmt.capturedAtoms.size}",
+                            )
+                        } else {
+                            for (ci in stmt.capturedAtoms.indices) {
+                                if (!stmt.capturedAtoms[ci].type.isAssignableTo(handlerFn.params[ci].type)) {
+                                    errors += IrVerificationError(
+                                        code = "KOTL-IRV-CALLBACK-CAPTYPE",
+                                        functionId = fn.id,
+                                        blockId = bid,
+                                        span = stmt.span,
+                                        message = "RegisterCallback handler '${handlerFn.id}' param #$ci expected ${handlerFn.params[ci].type.displayName}, got ${stmt.capturedAtoms[ci].type.displayName}",
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    is IrStmt.DispatchCallback -> {
+                        val slot = callbackSlotById[stmt.slotId]
+                        if (slot == null) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-CALLBACK-SLOT",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "DispatchCallback targets undeclared slot '${stmt.slotId}'",
+                            )
+                        } else {
+                            for (h in slot.handlers) {
+                                if (h.handlerFunctionId in fnById) {
+                                    calleesOut += h.handlerFunctionId
+                                }
+                            }
+                        }
+                    }
+                    is IrStmt.ClearCallback -> {
+                        if (stmt.slotId !in callbackSlotById) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-CALLBACK-SLOT",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "ClearCallback targets undeclared slot '${stmt.slotId}'",
+                            )
+                        }
+                    }
                     is IrStmt.Call -> {
                         stmt.args.forEach { checkAtom(it, defT, defL, isReachable, bid, stmt.span) }
                         val callee = fnById[stmt.targetFunctionId]
@@ -741,7 +1184,7 @@ object IrVerifier {
                                     }
                                 }
                             }
-                            if (stmt.returnType != callee.returnType) {
+                            if (stmt.returnType != callee.returnType && !callee.returnType.isAssignableTo(stmt.returnType)) {
                                 errors += IrVerificationError(
                                     code = "KOTL-IRV-CALL-RETTYPE",
                                     functionId = fn.id,
@@ -884,6 +1327,8 @@ object IrVerifier {
         defL: Set<Int>,
         checkDefiniteAssign: Boolean,
         blockId: Int,
+        localById: Map<Int, IrLocal>,
+        structById: Map<String, IrStructDef>,
         checkAtom: (IrAtom, Set<Int>, Set<Int>, Boolean, Int, SourceSpan) -> Unit,
         fnId: String,
         errors: MutableList<IrVerificationError>,
@@ -916,7 +1361,9 @@ object IrVerifier {
                     IrBinaryOp.ADD, IrBinaryOp.SUB, IrBinaryOp.MUL, IrBinaryOp.DIV, IrBinaryOp.REM ->
                         lt.isInteger() && lt == rt && expr.type == lt
                     IrBinaryOp.EQ, IrBinaryOp.NE ->
-                        lt.isScalarValue() && lt == rt && expr.type === IrType.BOOL
+                        ((lt.isScalarValue() && lt == rt) ||
+                            (lt is IrType.StructRef && lt == rt) ||
+                            (lt is IrType.IntArray && rt is IrType.IntArray)) && expr.type === IrType.BOOL
                     IrBinaryOp.LT, IrBinaryOp.LE, IrBinaryOp.GT, IrBinaryOp.GE ->
                         lt.isInteger() && lt == rt && expr.type === IrType.BOOL
                     IrBinaryOp.SHL, IrBinaryOp.SHR ->
@@ -973,6 +1420,165 @@ object IrVerifier {
                     )
                 }
             }
+            is IrExpr.WrapNullable -> {
+                checkAtom(expr.value, defT, defL, checkDefiniteAssign, blockId, expr.span)
+                if (!expr.value.type.isAssignableTo(expr.innerType)) {
+                    errors += IrVerificationError(
+                        code = "KOTL-IRV-WRAP-NULL",
+                        functionId = fnId,
+                        blockId = blockId,
+                        span = expr.span,
+                        message = "WrapNullable value ${expr.value.type.displayName} incompatible with ${expr.innerType.displayName}",
+                    )
+                }
+            }
+            is IrExpr.IsNull -> {
+                checkAtom(expr.operand, defT, defL, checkDefiniteAssign, blockId, expr.span)
+                if (expr.operand.type !is IrType.Nullable) {
+                    errors += IrVerificationError(
+                        code = "KOTL-IRV-ISNULL",
+                        functionId = fnId,
+                        blockId = blockId,
+                        span = expr.span,
+                        message = "IsNull requires Nullable operand, got ${expr.operand.type.displayName}",
+                    )
+                }
+            }
+            is IrExpr.UnwrapNullable -> {
+                checkAtom(expr.operand, defT, defL, checkDefiniteAssign, blockId, expr.span)
+                if (expr.operand.type !is IrType.Nullable) {
+                    errors += IrVerificationError(
+                        code = "KOTL-IRV-UNWRAP-NULL",
+                        functionId = fnId,
+                        blockId = blockId,
+                        span = expr.span,
+                        message = "UnwrapNullable requires Nullable operand, got ${expr.operand.type.displayName}",
+                    )
+                }
+            }
+            is IrExpr.FieldGet -> {
+                checkAtom(expr.target, defT, defL, checkDefiniteAssign, blockId, expr.span)
+                val sdef = structById[expr.structId]
+                val field = sdef?.fields?.getOrNull(expr.fieldIndex)
+                val validTarget = expr.target.type == IrType.StructVal(expr.structId) ||
+                    expr.target.type == IrType.StructRef(expr.structId)
+                if (sdef == null || field == null || !validTarget || !field.type.isAssignableTo(expr.type)) {
+                    errors += IrVerificationError(
+                        code = "KOTL-IRV-FIELDGET",
+                        functionId = fnId,
+                        blockId = blockId,
+                        span = expr.span,
+                        message = "Invalid FieldGet struct='${expr.structId}' idx=${expr.fieldIndex} target=${expr.target.type.displayName}",
+                    )
+                }
+            }
+            is IrExpr.ConstructStructVal -> {
+                expr.fieldValues.forEach { checkAtom(it, defT, defL, checkDefiniteAssign, blockId, expr.span) }
+                val sdef = structById[expr.structId]
+                if (sdef == null || expr.fieldValues.size != sdef.fields.size) {
+                    errors += IrVerificationError(
+                        code = "KOTL-IRV-CONSTRUCT-STRUCT",
+                        functionId = fnId,
+                        blockId = blockId,
+                        span = expr.span,
+                        message = "Invalid ConstructStructVal '${expr.structId}' (${expr.fieldValues.size} args)",
+                    )
+                } else {
+                    for (i in expr.fieldValues.indices) {
+                        if (!expr.fieldValues[i].type.isAssignableTo(sdef.fields[i].type)) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-CONSTRUCT-FIELD-TYPE",
+                                functionId = fnId,
+                                blockId = blockId,
+                                span = expr.span,
+                                message = "ConstructStructVal '${expr.structId}' field $i expected ${sdef.fields[i].type.displayName}, got ${expr.fieldValues[i].type.displayName}",
+                            )
+                        }
+                    }
+                }
+            }
+            is IrExpr.AddrOfLocal -> {
+                val local = localById[expr.localId]
+                if (local == null || local.type != expr.innerType) {
+                    errors += IrVerificationError(
+                        code = "KOTL-IRV-ADDROF-LOCAL",
+                        functionId = fnId,
+                        blockId = blockId,
+                        span = expr.span,
+                        message = "AddrOfLocal lv_${expr.localId} undeclared or type mismatch with ${expr.innerType.displayName}",
+                    )
+                } else if (checkDefiniteAssign && expr.localId !in defL) {
+                    errors += IrVerificationError(
+                        code = "KOTL-IRV-UNDEF-LOCAL",
+                        functionId = fnId,
+                        blockId = blockId,
+                        span = expr.span,
+                        message = "AddrOfLocal takes address of local '${local.name}' (lv_${local.id}) before definite assignment",
+                    )
+                }
+            }
+            is IrExpr.LoadCell -> {
+                checkAtom(expr.cell, defT, defL, checkDefiniteAssign, blockId, expr.span)
+                if (expr.cell.type !is IrType.MutCell) {
+                    errors += IrVerificationError(
+                        code = "KOTL-IRV-LOADCELL",
+                        functionId = fnId,
+                        blockId = blockId,
+                        span = expr.span,
+                        message = "LoadCell requires MutCell operand, got ${expr.cell.type.displayName}",
+                    )
+                }
+            }
+            is IrExpr.StrUtf16Len -> {
+                checkAtom(expr.str, defT, defL, checkDefiniteAssign, blockId, expr.span)
+                if (expr.str.type !is IrType.StrView) {
+                    errors += IrVerificationError(
+                        code = "KOTL-IRV-STRLEN",
+                        functionId = fnId,
+                        blockId = blockId,
+                        span = expr.span,
+                        message = "StrUtf16Len requires StrView operand, got ${expr.str.type.displayName}",
+                    )
+                }
+            }
+            is IrExpr.StrByteLen -> {
+                checkAtom(expr.str, defT, defL, checkDefiniteAssign, blockId, expr.span)
+                if (expr.str.type !is IrType.StrView) {
+                    errors += IrVerificationError(
+                        code = "KOTL-IRV-STRLEN",
+                        functionId = fnId,
+                        blockId = blockId,
+                        span = expr.span,
+                        message = "StrByteLen requires StrView operand, got ${expr.str.type.displayName}",
+                    )
+                }
+            }
+            is IrExpr.StrEq -> {
+                checkAtom(expr.left, defT, defL, checkDefiniteAssign, blockId, expr.span)
+                checkAtom(expr.right, defT, defL, checkDefiniteAssign, blockId, expr.span)
+                if (expr.left.type !is IrType.StrView || expr.right.type !is IrType.StrView) {
+                    errors += IrVerificationError(
+                        code = "KOTL-IRV-STREQ",
+                        functionId = fnId,
+                        blockId = blockId,
+                        span = expr.span,
+                        message = "StrEq requires (StrView, StrView), got (${expr.left.type.displayName}, ${expr.right.type.displayName})",
+                    )
+                }
+            }
+            is IrExpr.SliceView -> {
+                checkAtom(expr.array, defT, defL, checkDefiniteAssign, blockId, expr.span)
+                checkAtom(expr.length, defT, defL, checkDefiniteAssign, blockId, expr.span)
+                if (expr.array.type !is IrType.IntArray || expr.length.type !== IrType.I32) {
+                    errors += IrVerificationError(
+                        code = "KOTL-IRV-SLICEVIEW",
+                        functionId = fnId,
+                        blockId = blockId,
+                        span = expr.span,
+                        message = "SliceView requires (IntArray, Int), got (${expr.array.type.displayName}, ${expr.length.type.displayName})",
+                    )
+                }
+            }
         }
     }
 
@@ -995,7 +1601,7 @@ object IrVerifier {
                         functionId = id,
                         blockId = null,
                         span = fnById[id]?.span,
-                        message = "Direct or mutual recursion is prohibited in Phase 5: $cycle",
+                        message = "Direct or mutual recursion is prohibited: $cycle",
                     )
                     return
                 }

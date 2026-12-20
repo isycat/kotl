@@ -2,11 +2,13 @@ package com.sunnychung.lib.multiplatform.kotlite.compiler.storage
 
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IntrinsicContract
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrAtom
+import com.sunnychung.lib.multiplatform.kotlite.compiler.IrCallerSlotReturn
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrExpr
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrFunction
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrGlobal
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrModule
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrStmt
+import com.sunnychung.lib.multiplatform.kotlite.compiler.IrStructDef
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrTerminator
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrType
 import com.sunnychung.lib.multiplatform.kotlite.compiler.StandardBoardIntrinsics
@@ -34,6 +36,7 @@ object StorageDiagnosticCodes {
     const val ANALYSIS_LIMIT_EXCEEDED = "KOTL-XMM-011"
     const val STORAGE_CAPACITY_EXCEEDED = "KOTL-XMM-012"
     const val ALIAS_OR_RETENTION_CONTRACT_VIOLATION = "KOTL-XMM-013"
+    const val STRING_OUTPUT_CAPACITY_EXCEEDED = "KOTL-XMM-014"
 
     // Independent plan validator codes (6C)
     const val PLAN_FINGERPRINT_MISMATCH = "KOTL-XMM-020"
@@ -364,6 +367,51 @@ object StandardStorageContracts {
         outputMaxBytes = 4L,
         description = "Synchronous 12-bit ADC sample read; returns scalar Int.",
     )
+    val READ_ADC = StorageBindingContract(
+        bindingId = StandardBoardIntrinsics.READ_ADC.id,
+        contractVersion = 1,
+        cSymbol = StandardBoardIntrinsics.READ_ADC.cSymbol,
+        paramModes = emptyList(),
+        stackBytes = 24L,
+        reentrant = false,
+        mayFault = false,
+        outputMaxBytes = 4L,
+        description = "Synchronous 12-bit RP2040 ADC channel-0 sample read; returns scalar Int.",
+    )
+    val WRITE_LED = StorageBindingContract(
+        bindingId = StandardBoardIntrinsics.WRITE_LED.id,
+        contractVersion = 1,
+        cSymbol = StandardBoardIntrinsics.WRITE_LED.cSymbol,
+        paramModes = listOf(ParamAccessMode.READ),
+        stackBytes = 16L,
+        reentrant = false,
+        mayFault = false,
+        description = "Synchronous RP2040 onboard LED (GPIO 25) write; no retained references.",
+    )
+    val WRITE_LOG = StorageBindingContract(
+        bindingId = StandardBoardIntrinsics.WRITE_LOG.id,
+        contractVersion = 1,
+        cSymbol = StandardBoardIntrinsics.WRITE_LOG.cSymbol,
+        paramModes = listOf(ParamAccessMode.READ),
+        stackBytes = 32L,
+        reentrant = false,
+        mayFault = false,
+        outputMaxBytes = 64L,
+        description = "Synchronous bounded UTF-8 log output; rejects strings exceeding outputMaxBytes (KOTL-XMM-014).",
+    )
+    val DMA_SEND_STRING = StorageBindingContract(
+        bindingId = StandardBoardIntrinsics.DMA_SEND_STRING.id,
+        contractVersion = 1,
+        cSymbol = StandardBoardIntrinsics.DMA_SEND_STRING.cSymbol,
+        paramModes = listOf(ParamAccessMode.PINNED_DMA),
+        retainedParamIndices = setOf(0),
+        maxPendingOperations = 1,
+        requiresCompletionProof = true,
+        stackBytes = 24L,
+        reentrant = false,
+        mayFault = false,
+        description = "Asynchronous DMA string transmit retaining pointer; rejects local formatted string buffers (KOTL-XMM-004/013).",
+    )
     val SLEEP_MS = StorageBindingContract(
         bindingId = StandardBoardIntrinsics.SLEEP_MS.id,
         contractVersion = 1,
@@ -401,6 +449,10 @@ object StandardStorageContracts {
         GPIO_SET.bindingId to GPIO_SET,
         GPIO_GET.bindingId to GPIO_GET,
         ADC_READ.bindingId to ADC_READ,
+        READ_ADC.bindingId to READ_ADC,
+        WRITE_LED.bindingId to WRITE_LED,
+        WRITE_LOG.bindingId to WRITE_LOG,
+        DMA_SEND_STRING.bindingId to DMA_SEND_STRING,
         SLEEP_MS.bindingId to SLEEP_MS,
         TICKS_MS.bindingId to TICKS_MS,
         TRACE_EVENT.bindingId to TRACE_EVENT,
@@ -411,6 +463,9 @@ object StandardStorageContracts {
         GPIO_SET.bindingId to GPIO_SET,
         GPIO_GET.bindingId to GPIO_GET,
         ADC_READ.bindingId to ADC_READ,
+        READ_ADC.bindingId to READ_ADC,
+        WRITE_LED.bindingId to WRITE_LED,
+        WRITE_LOG.bindingId to WRITE_LOG,
         SLEEP_MS.bindingId to SLEEP_MS,
         TICKS_MS.bindingId to TICKS_MS,
     )
@@ -456,6 +511,15 @@ object StorageAbi {
         type: IrType,
         pointerSizeBytes: Long = 4L,
         pointerAlignmentBytes: Long = 4L,
+        structById: Map<String, IrStructDef> = emptyMap(),
+    ): AbiTypeLayout = layoutOfInternal(type, pointerSizeBytes, pointerAlignmentBytes, structById, emptySet())
+
+    private fun layoutOfInternal(
+        type: IrType,
+        pointerSizeBytes: Long,
+        pointerAlignmentBytes: Long,
+        structById: Map<String, IrStructDef>,
+        visitingStructs: Set<String>,
     ): AbiTypeLayout = when (type) {
         IrType.I32, IrType.U32 -> AbiTypeLayout(4L, 4L)
         IrType.I64, IrType.U64 -> AbiTypeLayout(8L, 8L)
@@ -469,6 +533,57 @@ object StorageAbi {
                 sizeBytes = StorageMath.checkedAlignUp(rawSize, align, null, "IntArray slice header"),
                 alignmentBytes = align,
             )
+        }
+        is IrType.StrView -> {
+            // `kotl_str_view_t { const uint8_t *data; int32_t byte_len; }`
+            val align = maxOf(pointerAlignmentBytes, 4L)
+            val rawSize = StorageMath.checkedAdd(pointerSizeBytes, 4L, null, "StrView header")
+            AbiTypeLayout(
+                sizeBytes = StorageMath.checkedAlignUp(rawSize, align, null, "StrView header"),
+                alignmentBytes = align,
+            )
+        }
+        is IrType.StructRef, is IrType.MutCell -> AbiTypeLayout(pointerSizeBytes, pointerAlignmentBytes)
+        is IrType.StructVal -> {
+            val def = structById[type.structId]
+            if (def == null || def.fields.isEmpty() || type.structId in visitingStructs) {
+                AbiTypeLayout(1L, 1L)
+            } else {
+                val nextVisit = visitingStructs + type.structId
+                var cursor = 0L
+                var maxAlign = 1L
+                for (f in def.fields) {
+                    val fl = layoutOfInternal(f.type, pointerSizeBytes, pointerAlignmentBytes, structById, nextVisit)
+                    if (fl.sizeBytes > 0L) {
+                        cursor = StorageMath.checkedAlignUp(cursor, fl.alignmentBytes, f.span, "struct '${def.kotlinName}' field '${f.name}'")
+                        cursor = StorageMath.checkedAdd(cursor, fl.sizeBytes, f.span, "struct '${def.kotlinName}' field '${f.name}'")
+                        maxAlign = maxOf(maxAlign, fl.alignmentBytes)
+                    }
+                }
+                if (cursor == 0L) {
+                    AbiTypeLayout(1L, 1L)
+                } else {
+                    AbiTypeLayout(
+                        sizeBytes = StorageMath.checkedAlignUp(cursor, maxAlign, def.span, "struct '${def.kotlinName}' tail padding"),
+                        alignmentBytes = maxAlign,
+                    )
+                }
+            }
+        }
+        is IrType.Nullable -> {
+            // `struct { bool has_value; T value; }`
+            val innerLay = layoutOfInternal(type.inner, pointerSizeBytes, pointerAlignmentBytes, structById, visitingStructs)
+            if (innerLay.sizeBytes == 0L) {
+                AbiTypeLayout(1L, 1L)
+            } else {
+                val align = maxOf(1L, innerLay.alignmentBytes)
+                val valOffset = StorageMath.checkedAlignUp(1L, align, null, "Nullable value offset")
+                val rawSize = StorageMath.checkedAdd(valOffset, innerLay.sizeBytes, null, "Nullable size")
+                AbiTypeLayout(
+                    sizeBytes = StorageMath.checkedAlignUp(rawSize, align, null, "Nullable tail padding"),
+                    alignmentBytes = align,
+                )
+            }
         }
     }
 }
@@ -770,6 +885,46 @@ object StorageFingerprints {
         for (g in module.globals) encodeGlobal(h, g)
         h.writeInt(module.intrinsics.size)
         for (intr in module.intrinsics) encodeIntrinsic(h, intr)
+        h.writeInt(module.structs.size)
+        for (s in module.structs) {
+            h.writeString(s.id)
+            h.writeString(s.kotlinName)
+            h.writeString(s.fqn)
+            h.writeString(s.moduleId)
+            h.writeBool(s.isData)
+            h.writeBool(s.hasMutableFields)
+            h.writeInt(s.fields.size)
+            for (f in s.fields) {
+                h.writeInt(f.index)
+                h.writeString(f.name)
+                h.writeString(f.refName)
+                encodeType(h, f.type)
+                h.writeBool(f.isMutable)
+                h.writeSpan(f.span)
+            }
+            h.writeSpan(s.span)
+        }
+        h.writeInt(module.stringLiterals.size)
+        for (lit in module.stringLiterals) {
+            h.writeInt(lit.id)
+            h.writeInt(lit.utf8Bytes.size)
+            for (b in lit.utf8Bytes) h.writeByte(b.toInt() and 0xFF)
+        }
+        h.writeInt(module.callbackSlots.size)
+        for (cb in module.callbackSlots) {
+            h.writeString(cb.slotId)
+            h.writeInt(cb.maxRegistrations)
+            h.writeInt(cb.handlers.size)
+            for (eh in cb.handlers) {
+                h.writeInt(eh.tag)
+                h.writeString(eh.handlerFunctionId)
+                h.writeInt(eh.capturedParamTypes.size)
+                for (pt in eh.capturedParamTypes) encodeType(h, pt)
+                h.writeSpan(eh.span)
+            }
+            h.writeSpan(cb.span)
+        }
+        h.writeStringList(module.callerSlotFunctionIds.sorted())
         h.writeInt(module.functions.size)
         for (fn in module.functions) encodeFunction(h, fn)
         return h.digestHex()
@@ -901,6 +1056,26 @@ object StorageFingerprints {
                 h.writeByte(8)
                 h.writeNullableInt(t.fixedLength)
             }
+            is IrType.StructVal -> {
+                h.writeByte(9)
+                h.writeString(t.structId)
+            }
+            is IrType.StructRef -> {
+                h.writeByte(10)
+                h.writeString(t.structId)
+            }
+            is IrType.Nullable -> {
+                h.writeByte(11)
+                encodeType(h, t.inner)
+            }
+            is IrType.StrView -> {
+                h.writeByte(12)
+                h.writeNullableInt(t.maxByteLength)
+            }
+            is IrType.MutCell -> {
+                h.writeByte(13)
+                encodeType(h, t.inner)
+            }
         }
     }
 
@@ -953,6 +1128,7 @@ object StorageFingerprints {
             h.writeString(l.refName)
             encodeType(h, l.type)
             h.writeBool(l.isMutable)
+            h.writeBool(l.isCapturedCell)
             h.writeSpan(l.span)
         }
         h.writeInt(fn.temps.size)
@@ -965,6 +1141,31 @@ object StorageFingerprints {
             h.writeInt(slot.slotId)
             h.writeInt(slot.length)
             h.writeSpan(slot.span)
+        }
+        h.writeInt(fn.structSlots.size)
+        for (slot in fn.structSlots) {
+            h.writeInt(slot.slotId)
+            h.writeString(slot.structId)
+            h.writeSpan(slot.span)
+        }
+        h.writeInt(fn.byteBufSlots.size)
+        for (slot in fn.byteBufSlots) {
+            h.writeInt(slot.slotId)
+            h.writeInt(slot.capacityBytes)
+            h.writeSpan(slot.span)
+        }
+        when (val csr = fn.callerSlotReturn) {
+            null -> h.writeByte(0)
+            is IrCallerSlotReturn.IntArraySlot -> {
+                h.writeByte(1)
+                h.writeInt(csr.slotId)
+                h.writeInt(csr.length)
+            }
+            is IrCallerSlotReturn.StructSlot -> {
+                h.writeByte(2)
+                h.writeInt(csr.slotId)
+                h.writeString(csr.structId)
+            }
         }
         h.writeInt(fn.blocks.size)
         for (b in fn.blocks) {
@@ -992,6 +1193,8 @@ object StorageFingerprints {
             is IrAtom.ParamRef -> { h.writeByte(8); h.writeInt(atom.paramIndex); h.writeString(atom.name); encodeType(h, atom.type) }
             is IrAtom.LocalRef -> { h.writeByte(9); h.writeInt(atom.localId); h.writeString(atom.name); encodeType(h, atom.type) }
             is IrAtom.GlobalRef -> { h.writeByte(10); h.writeString(atom.globalId); encodeType(h, atom.type) }
+            is IrAtom.ConstNull -> { h.writeByte(11); encodeType(h, atom.innerType) }
+            is IrAtom.ConstStr -> { h.writeByte(12); h.writeInt(atom.literalId); h.writeInt(atom.byteLen) }
         }
     }
 
@@ -1004,6 +1207,22 @@ object StorageFingerprints {
             is IrExpr.Cast -> { h.writeByte(4); encodeAtom(h, e.operand); encodeType(h, e.targetType) }
             is IrExpr.ArrayLen -> { h.writeByte(5); encodeAtom(h, e.array) }
             is IrExpr.ArrayGet -> { h.writeByte(6); encodeAtom(h, e.array); encodeAtom(h, e.index) }
+            is IrExpr.WrapNullable -> { h.writeByte(7); encodeAtom(h, e.value); encodeType(h, e.innerType) }
+            is IrExpr.IsNull -> { h.writeByte(8); encodeAtom(h, e.operand) }
+            is IrExpr.UnwrapNullable -> { h.writeByte(9); encodeAtom(h, e.operand); h.writeBool(e.checked) }
+            is IrExpr.FieldGet -> { h.writeByte(10); encodeAtom(h, e.target); h.writeString(e.structId); h.writeInt(e.fieldIndex); encodeType(h, e.type) }
+            is IrExpr.ConstructStructVal -> {
+                h.writeByte(11)
+                h.writeString(e.structId)
+                h.writeInt(e.fieldValues.size)
+                for (fv in e.fieldValues) encodeAtom(h, fv)
+            }
+            is IrExpr.AddrOfLocal -> { h.writeByte(12); h.writeInt(e.localId); encodeType(h, e.innerType) }
+            is IrExpr.LoadCell -> { h.writeByte(13); encodeAtom(h, e.cell) }
+            is IrExpr.StrUtf16Len -> { h.writeByte(14); encodeAtom(h, e.str) }
+            is IrExpr.StrEq -> { h.writeByte(15); encodeAtom(h, e.left); encodeAtom(h, e.right); h.writeBool(e.negate) }
+            is IrExpr.SliceView -> { h.writeByte(16); encodeAtom(h, e.array); encodeAtom(h, e.length); h.writeNullableInt(e.maxLength) }
+            is IrExpr.StrByteLen -> { h.writeByte(17); encodeAtom(h, e.str) }
         }
     }
 
@@ -1031,6 +1250,52 @@ object StorageFingerprints {
                 for (a in s.args) encodeAtom(h, a)
                 h.writeNullableInt(s.destTempId)
                 encodeType(h, s.returnType)
+            }
+            is IrStmt.AllocStruct -> {
+                h.writeByte(9)
+                h.writeInt(s.slotId)
+                h.writeString(s.structId)
+                h.writeInt(s.fieldValues.size)
+                for (fv in s.fieldValues) encodeAtom(h, fv)
+                h.writeInt(s.destTempId)
+            }
+            is IrStmt.FieldSet -> {
+                h.writeByte(10)
+                encodeAtom(h, s.target)
+                h.writeString(s.structId)
+                h.writeInt(s.fieldIndex)
+                encodeAtom(h, s.value)
+            }
+            is IrStmt.StoreCell -> {
+                h.writeByte(11)
+                encodeAtom(h, s.cell)
+                encodeAtom(h, s.value)
+            }
+            is IrStmt.FormatString -> {
+                h.writeByte(12)
+                h.writeInt(s.slotId)
+                h.writeInt(s.capacityBytes)
+                h.writeInt(s.parts.size)
+                for (p in s.parts) encodeAtom(h, p)
+                h.writeInt(s.destTempId)
+            }
+            is IrStmt.RegisterCallback -> {
+                h.writeByte(13)
+                h.writeString(s.slotId)
+                h.writeInt(s.handlerTag)
+                h.writeString(s.handlerFunctionId)
+                h.writeInt(s.capturedAtoms.size)
+                for (ca in s.capturedAtoms) encodeAtom(h, ca)
+                h.writeInt(s.capturedLocalIds.size)
+                for (cl in s.capturedLocalIds) h.writeInt(cl)
+            }
+            is IrStmt.DispatchCallback -> {
+                h.writeByte(14)
+                h.writeString(s.slotId)
+            }
+            is IrStmt.ClearCallback -> {
+                h.writeByte(15)
+                h.writeString(s.slotId)
             }
         }
     }

@@ -16,18 +16,23 @@ sealed interface BoardEvent {
     data class AdcRead(val channel: Int, val value: Int) : BoardEvent
     data class SleepMs(val ms: Int, val ticksMs: Int) : BoardEvent
     data class Trace(val tag: Int, val value: Int) : BoardEvent
+    data class LogOutput(val message: String) : BoardEvent
 }
 
 data class BoardInputScript(
     val initialGpioIn: Map<Int, Boolean> = emptyMap(),
     val adcSamplesByChannel: Map<Int, List<Int>> = emptyMap(),
     val maxSleeps: Int = 0, // 0 = unlimited
+    val maxLedWrites: Int = 0, // 0 = unlimited
 )
 
 enum class FaultCategory {
     DIV_BY_ZERO,
     INDEX_OUT_OF_BOUNDS,
     UNREACHABLE,
+    NULL_POINTER,
+    ILLEGAL_ARGUMENT,
+    NO_SUCH_ELEMENT,
 }
 
 sealed interface ExecutionOutcome {
@@ -209,7 +214,9 @@ object DesktopCRunner {
         sb.append("};\n")
         sb.append("static int32_t g_ticks_ms = INT32_C(0);\n")
         sb.append("static int32_t g_sleep_count = INT32_C(0);\n")
-        sb.append("static const int32_t g_max_sleeps = ${formatCInt32(inputs.maxSleeps)};\n\n")
+        sb.append("static const int32_t g_max_sleeps = ${formatCInt32(inputs.maxSleeps)};\n")
+        sb.append("static int32_t g_led_writes = INT32_C(0);\n")
+        sb.append("static const int32_t g_max_led_writes = ${formatCInt32(inputs.maxLedWrites)};\n\n")
 
         // Scripted ADC channels (RP2040: 5 channels 0..4)
         val hasAdcSamples = (0 until 5).any { inputs.adcSamplesByChannel[it]?.isNotEmpty() == true }
@@ -289,39 +296,104 @@ object DesktopCRunner {
         sb.append("    printf(\"EVENT TRACE %\" PRId32 \" %\" PRId32 \"\\n\", tag, value);\n")
         sb.append("}\n\n")
 
+        sb.append("int32_t kotl_board_read_adc(void) {\n")
+        sb.append("    return kotl_board_adc_read(INT32_C(0));\n")
+        sb.append("}\n\n")
+
+        sb.append("void kotl_board_write_led(bool on) {\n")
+        sb.append("    kotl_board_gpio_set(INT32_C(25), on);\n")
+        sb.append("    g_led_writes++;\n")
+        sb.append("    if (g_max_led_writes > 0 && g_led_writes >= g_max_led_writes) {\n")
+        sb.append("        printf(\"STOP\\n\");\n")
+        sb.append("        fflush(stdout);\n")
+        sb.append("        exit(0);\n")
+        sb.append("    }\n")
+        sb.append("}\n\n")
+
+        sb.append("#ifdef KOTL_HAS_STR_VIEW\n")
+        sb.append("static void kotl_print_hex_str(kotl_str_view_t msg) {\n")
+        sb.append("    if (msg.byte_len <= 0 || msg.data == NULL) { printf(\"-\"); return; }\n")
+        sb.append("    for (int32_t i = 0; i < msg.byte_len; ++i) { printf(\"%02x\", (unsigned int)msg.data[i]); }\n")
+        sb.append("}\n")
+        sb.append("void kotl_board_write_log(kotl_str_view_t msg) {\n")
+        sb.append("    printf(\"EVENT LOG \");\n")
+        sb.append("    kotl_print_hex_str(msg);\n")
+        sb.append("    printf(\"\\n\");\n")
+        sb.append("}\n")
+        sb.append("void kotl_board_dma_send_string(kotl_str_view_t msg) {\n")
+        sb.append("    kotl_board_write_log(msg);\n")
+        sb.append("}\n")
+        sb.append("#endif\n\n")
+
         sb.append("int main(void) {\n")
         sb.append("    kotl_init_globals();\n")
-        when (unit.entryReturnType) {
-            IrType.I32 -> {
-                sb.append("    int32_t r = ${unit.entryCSymbol}();\n")
-                sb.append("    printf(\"RETURN I32 %\" PRId32 \"\\n\", r);\n")
-            }
-            IrType.I64 -> {
-                sb.append("    int64_t r = ${unit.entryCSymbol}();\n")
-                sb.append("    printf(\"RETURN I64 %\" PRId64 \"\\n\", r);\n")
-            }
-            IrType.U32 -> {
-                sb.append("    uint32_t r = ${unit.entryCSymbol}();\n")
-                sb.append("    printf(\"RETURN U32 %\" PRIu32 \"\\n\", r);\n")
-            }
-            IrType.U64 -> {
-                sb.append("    uint64_t r = ${unit.entryCSymbol}();\n")
-                sb.append("    printf(\"RETURN U64 %\" PRIu64 \"\\n\", r);\n")
-            }
-            IrType.BOOL -> {
-                sb.append("    bool r = ${unit.entryCSymbol}();\n")
-                sb.append("    printf(\"RETURN BOOL %d\\n\", r ? 1 : 0);\n")
-            }
-            IrType.UNIT, IrType.VOID -> {
-                sb.append("    ${unit.entryCSymbol}();\n")
-                sb.append("    printf(\"RETURN UNIT\\n\");\n")
-            }
-            is IrType.IntArray -> error("Entry function cannot return IntArray")
-        }
+        emitReturnPrint(sb, unit.entryReturnType, "${unit.entryCSymbol}()")
         sb.append("    fflush(stdout);\n")
         sb.append("    return 0;\n")
         sb.append("}\n")
         return sb.toString()
+    }
+
+    private fun emitReturnPrint(sb: StringBuilder, retType: IrType, callExpr: String) {
+        when (retType) {
+            IrType.I32 -> {
+                sb.append("    int32_t r = $callExpr;\n")
+                sb.append("    printf(\"RETURN I32 %\" PRId32 \"\\n\", r);\n")
+            }
+            IrType.I64 -> {
+                sb.append("    int64_t r = $callExpr;\n")
+                sb.append("    printf(\"RETURN I64 %\" PRId64 \"\\n\", r);\n")
+            }
+            IrType.U32 -> {
+                sb.append("    uint32_t r = $callExpr;\n")
+                sb.append("    printf(\"RETURN U32 %\" PRIu32 \"\\n\", r);\n")
+            }
+            IrType.U64 -> {
+                sb.append("    uint64_t r = $callExpr;\n")
+                sb.append("    printf(\"RETURN U64 %\" PRIu64 \"\\n\", r);\n")
+            }
+            IrType.BOOL -> {
+                sb.append("    bool r = $callExpr;\n")
+                sb.append("    printf(\"RETURN BOOL %d\\n\", r ? 1 : 0);\n")
+            }
+            IrType.UNIT, IrType.VOID -> {
+                sb.append("    $callExpr;\n")
+                sb.append("    printf(\"RETURN UNIT\\n\");\n")
+            }
+            is IrType.StrView -> {
+                sb.append("    kotl_str_view_t r = $callExpr;\n")
+                sb.append("    printf(\"RETURN STR \");\n")
+                sb.append("    kotl_print_hex_str(r);\n")
+                sb.append("    printf(\"\\n\");\n")
+            }
+            is IrType.Nullable -> {
+                val inner = retType.inner
+                val optTag = when (inner) {
+                    IrType.I32 -> "kotl_opt_i32_t"
+                    IrType.I64 -> "kotl_opt_i64_t"
+                    IrType.U32 -> "kotl_opt_u32_t"
+                    IrType.U64 -> "kotl_opt_u64_t"
+                    IrType.BOOL -> "kotl_opt_bool_t"
+                    is IrType.StrView -> "kotl_opt_strview_t"
+                    else -> error("Unsupported entry nullable return type $retType")
+                }
+                sb.append("    $optTag r_opt = $callExpr;\n")
+                sb.append("    if (!r_opt.has_value) { printf(\"RETURN NULL\\n\"); } else {\n")
+                emitReturnPrint(sb, inner, "r_opt.value")
+                sb.append("    }\n")
+            }
+            is IrType.IntArray, is IrType.StructVal, is IrType.StructRef, is IrType.MutCell ->
+                error("Entry function cannot directly print return type $retType")
+        }
+    }
+
+    private fun decodeHexUtf8(hex: String): String {
+        if (hex == "-" || hex.isEmpty()) return ""
+        val bytes = ByteArray(hex.length / 2)
+        for (i in bytes.indices) {
+            bytes[i] = hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        return String(bytes, StandardCharsets.UTF_8)
     }
 
     private fun formatCInt32(value: Int): String = when {
@@ -355,6 +427,7 @@ object DesktopCRunner {
                     "ADC_READ" -> events += BoardEvent.AdcRead(parts[2].toInt(), parts[3].toInt())
                     "SLEEP_MS" -> events += BoardEvent.SleepMs(parts[2].toInt(), parts[3].toInt())
                     "TRACE" -> events += BoardEvent.Trace(parts[2].toInt(), parts[3].toInt())
+                    "LOG" -> events += BoardEvent.LogOutput(decodeHexUtf8(parts.getOrElse(2) { "-" }))
                 }
                 "STOP" -> stopped = true
                 "FAULT" -> {
@@ -365,6 +438,9 @@ object DesktopCRunner {
                     val cat = when (code) {
                         1 -> FaultCategory.DIV_BY_ZERO
                         2 -> FaultCategory.INDEX_OUT_OF_BOUNDS
+                        4 -> FaultCategory.NULL_POINTER
+                        5 -> FaultCategory.ILLEGAL_ARGUMENT
+                        6 -> FaultCategory.NO_SUCH_ELEMENT
                         else -> FaultCategory.UNREACHABLE
                     }
                     faultCode = code
@@ -378,6 +454,8 @@ object DesktopCRunner {
                         "U64" -> parts[2].toULong()
                         "BOOL" -> parts[2] != "0"
                         "UNIT" -> Unit
+                        "NULL" -> null
+                        "STR" -> decodeHexUtf8(parts.getOrElse(2) { "-" })
                         else -> error("Unknown return tag: ${parts[1]}")
                     }
                     returned = ExecutionOutcome.Returned(value, events.toList())

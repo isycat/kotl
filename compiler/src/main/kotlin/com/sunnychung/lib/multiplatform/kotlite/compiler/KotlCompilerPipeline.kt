@@ -18,7 +18,10 @@ object KotlCompilerPipeline {
 
     fun compile(
         graph: CheckedProgramGraphV1,
-        config: LoweringConfig = LoweringConfig(pruneUnreachableBeforeLowering = true),
+        config: LoweringConfig = LoweringConfig(
+            pruneUnreachableBeforeLowering = true,
+            profile = LoweringProfile.PHASE7_IDIOMATIC,
+        ),
     ): CompiledIrResult {
         val rawModule = FrontendToIrLowerer.lower(graph, config)
         val pruned = ReachabilityPruner.prune(rawModule, setOf(rawModule.entryFunctionId))

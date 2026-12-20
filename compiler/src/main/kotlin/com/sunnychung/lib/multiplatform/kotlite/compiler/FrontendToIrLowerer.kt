@@ -1,5 +1,8 @@
 package com.sunnychung.lib.multiplatform.kotlite.compiler
 
+import com.sunnychung.lib.multiplatform.kotlite.compiler.registry.OperationLoweringKind
+import com.sunnychung.lib.multiplatform.kotlite.compiler.registry.OperationRegistryEntry
+import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StorageDiagnosticCodes
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckMode
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedArgV1
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedAsOpV1
@@ -12,6 +15,7 @@ import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedBooleanLiteral
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedBreakV1
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedCallV1
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedCharLiteralV1
+import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedClassV1
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedContinueV1
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedDoWhileV1
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedDoubleLiteralV1
@@ -48,10 +52,20 @@ import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedVarRefV1
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedWhenV1
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedWhileV1
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.SourceSpan
+import java.nio.charset.StandardCharsets
 
 /**
  * Strict fail-closed allowlist lowerer from `:interpreter`'s public versioned
  * [CheckedProgramGraphV1] into typed, CFG-based [IrModule] with explicit evaluation order.
+ *
+ * Supports:
+ * - [LoweringProfile.PHASE5_MINIMAL]: Phase 5 scalar + `IntArray` allowlist.
+ * - [LoweringProfile.PHASE7_IDIOMATIC]: Phase 7 idiomatic Kotl slice (versioned stdlib operation
+ *   registry with zero reflection fallback, direct extension functions, simple classes/structs &
+ *   user-defined operators, tagged nullables + Elvis + safe-call + `!!` + smart casts, specialized
+ *   generics monomorphization, caller-owned `CALLER_SLOT` returns, 3-tier closures including
+ *   shared captured cells & bounded registered callbacks, fused + reference-unfused `Sequence`
+ *   pipelines, eager bounded `IntArray` ops, and bounded strings + direct output).
  *
  * Consumes ONLY `com.sunnychung.lib.multiplatform.kotlite.tooling.v1.*` records.
  */
@@ -76,6 +90,13 @@ object FrontendToIrLowerer {
         val calleeParamsByRef: Map<String, IrAtom>,
     )
 
+    private data class InlineReturnTarget(
+        val label: String?,
+        val resultTempId: Int?,
+        val exitBlockId: Int,
+        val allowNonLocal: Boolean,
+    )
+
     private enum class RangeKind { INCLUSIVE, EXCLUSIVE, DOWN_TO }
 
     fun lower(
@@ -87,11 +108,13 @@ object FrontendToIrLowerer {
         private val graph: CheckedProgramGraphV1,
         private val config: LoweringConfig,
     ) {
+        private val isPhase7: Boolean = config.profile == LoweringProfile.PHASE7_IDIOMATIC
+        private val registry = config.operationRegistry
         private val errors = mutableListOf<IrAllowlistError>()
         private val intrinsicsByName: Map<String, List<IntrinsicContract>> =
             config.intrinsics.groupBy { it.kotlinName }
 
-        // M2: Key declarations by unique `transformedRefName` so same-package private declarations
+        // Key declarations by unique `transformedRefName` so same-package private declarations
         // across multiple files never collide, and disambiguate canonical IR IDs when needed.
         private val allFunctionsByRef: Map<String, CheckedFunctionV1> =
             graph.functions.associateBy { it.transformedRefName }
@@ -102,6 +125,13 @@ object FrontendToIrLowerer {
             graph.properties.associateBy { it.transformedRefName }
         private val uniquePropertiesById: Map<String, CheckedPropertyV1>
         private val irIdByPropRef: Map<String, String>
+
+        private val classesByFqn: Map<String, CheckedClassV1> =
+            graph.classes.associateBy { it.fqn }
+        private val classesByName: Map<String, List<CheckedClassV1>> =
+            graph.classes.groupBy { it.name }
+        private val memberMethodById: Map<String, Pair<CheckedClassV1, CheckedFunctionV1>>
+        private val memberMethodByOwnerAndRef: Map<Pair<String, String>, Pair<CheckedClassV1, CheckedFunctionV1>>
 
         init {
             val fnIdCounts = graph.functions.groupingBy { it.id }.eachCount()
@@ -121,6 +151,18 @@ object FrontendToIrLowerer {
                 val irId = if ((propIdCounts[prop.id] ?: 0) > 1) "${prop.id}#${prop.transformedRefName}" else prop.id
                 prop.transformedRefName to irId
             }
+
+            val mById = LinkedHashMap<String, Pair<CheckedClassV1, CheckedFunctionV1>>()
+            val mByOwnerRef = LinkedHashMap<Pair<String, String>, Pair<CheckedClassV1, CheckedFunctionV1>>()
+            for (cls in graph.classes) {
+                for (m in cls.methods) {
+                    mById[m.id] = cls to m
+                    mByOwnerRef[cls.fqn to m.transformedRefName] = cls to m
+                    mByOwnerRef[cls.name to m.transformedRefName] = cls to m
+                }
+            }
+            memberMethodById = mById
+            memberMethodByOwnerAndRef = mByOwnerRef
         }
 
         private val scalarConstantGlobals = HashMap<String, Int>()
@@ -128,10 +170,144 @@ object FrontendToIrLowerer {
         private val loweredFunctions = mutableListOf<IrFunction>()
         private val prePruned = mutableListOf<IrSymbolDecision>()
 
+        // Phase 7 structs, string literals, caller-slot registry, callback slots, specializations
+        private val structsById = LinkedHashMap<String, IrStructDef>()
+        private val structIdByFqn = LinkedHashMap<String, String>()
+        private val structIdsBySimpleName = LinkedHashMap<String, MutableList<String>>()
+        private val checkedClassByStructId = LinkedHashMap<String, CheckedClassV1>()
+        private val isValueStructById = LinkedHashMap<String, Boolean>()
+        private val memberSigByMethodId = LinkedHashMap<String, FunctionSig>()
+
+        private val stringLiterals = mutableListOf<IrStringLiteral>()
+        private val literalIdByText = LinkedHashMap<String, Int>()
+
+        private val callerSlotFunctionIds = LinkedHashSet<String>()
+        private val callerSlotReturnByFnId = LinkedHashMap<String, IrCallerSlotReturn>()
+
+        private val callbackHandlersBySlot = LinkedHashMap<String, MutableList<IrCallbackHandlerEntry>>()
+        private val callbackSlotSpanBySlot = LinkedHashMap<String, SourceSpan>()
+        private var nextCallbackTag = 1
+        private var nextSpecOrdinal = 0
+
+        // Cache of monomorphized / higher-order specialized functions: specKey -> FunctionSig
+        private val specializedSigs = LinkedHashMap<String, FunctionSig>()
+        private val instantiatedTemplateRefs = LinkedHashSet<String>()
+
+        private val fnSignaturesByRef = LinkedHashMap<String, FunctionSig>()
+
         private val fallbackSpan: SourceSpan = graph.functions.firstOrNull()?.span
             ?: graph.properties.firstOrNull()?.span
+            ?: graph.classes.firstOrNull()?.span
             ?: graph.scriptStatements.firstOrNull()?.span
             ?: SourceSpan(file = "<module>", line = 1, col = 1, startOffset = 0, endOffset = 0)
+
+        private data class FunctionSig(
+            val irId: String,
+            val checked: CheckedFunctionV1,
+            val params: List<IrParam>,
+            val returnType: IrType,
+            val hasReceiverParam: Boolean = false,
+            val ownerStructId: String? = null,
+            val typeSubst: Map<String, CheckedTypeV1> = emptyMap(),
+            val lambdaBindings: Map<String, BoundLambdaParam> = emptyMap(),
+            val captureParamRefToIndex: Map<String, Pair<Int, IrType>> = emptyMap(),
+            val fixedArrayReturnLen: Int? = null,
+        )
+
+        private data class BoundLambdaParam(
+            val lambda: CheckedLambdaV1,
+            val captureBindings: Map<String, CaptureSource>,
+            val callLabel: String? = null,
+        )
+
+        private sealed interface CaptureSource {
+            /** Captured variable is passed as an extra parameter into the specialized function. */
+            data class ViaParam(val paramIndex: Int, val paramType: IrType, val isMutCell: Boolean) : CaptureSource
+        }
+
+        private fun internStringLiteral(text: String): IrAtom.ConstStr {
+            val id = literalIdByText.getOrPut(text) {
+                val newId = stringLiterals.size
+                val bytes = text.toByteArray(StandardCharsets.UTF_8).toList()
+                stringLiterals += IrStringLiteral(newId, bytes, text)
+                newId
+            }
+            val byteLen = stringLiterals[id].utf8Bytes.size
+            return IrAtom.ConstStr(id, byteLen)
+        }
+
+        private fun isTemplateOrHigherOrder(fn: CheckedFunctionV1): Boolean =
+            fn.typeParameters.isNotEmpty() || fn.parameters.any { it.type.isFunctionType }
+
+        /**
+         * M5: Structurally distinguishes Kotl Parser-synthesized `data class` `equals`/`hashCode`/`toString`
+         * from user-declared overrides! Any user-declared override on a `data class` returns `false` so it
+         * fails closed rather than silently diverging from structural lowering.
+         */
+        private fun isSyntheticDataClassObjectMethod(cls: CheckedClassV1, m: CheckedFunctionV1): Boolean {
+            if (!cls.isData) return false
+            val stmts = m.body?.statements ?: return false
+            val retExpr = when (val single = stmts.singleOrNull()) {
+                is CheckedReturnV1 -> single.value
+                is CheckedExprStmtV1 -> single.expr
+                else -> null
+            } ?: return false
+            val propNames = cls.primaryConstructorParams.filter { it.isProperty }.map { it.name }
+            return when {
+                m.name == "equals" && m.parameters.size == 1 && m.parameters[0].type.name == "Any" -> {
+                    // Synthetic: `other is Cls && p1 == other.p1 && ...`
+                    val otherRef = m.parameters[0].transformedRefName
+                    val terms = mutableListOf<CheckedExprV1>()
+                    fun flattenAnd(e: CheckedExprV1) {
+                        if (e is CheckedBinaryOpV1 && e.operator == "&&") {
+                            flattenAnd(e.left)
+                            flattenAnd(e.right)
+                        } else {
+                            terms += e
+                        }
+                    }
+                    flattenAnd(retExpr)
+                    if (terms.size != propNames.size + 1) return false
+                    val isCheck = terms[0] as? CheckedInfixOpV1 ?: return false
+                    val lhsIs = isCheck.left as? CheckedVarRefV1 ?: return false
+                    if (isCheck.name != "is" || lhsIs.transformedRefName != otherRef) return false
+                    val targetName = isCheck.targetType?.name ?: return false
+                    if (targetName != cls.name && targetName != cls.fqn) return false
+                    for (i in propNames.indices) {
+                        val eq = terms[i + 1] as? CheckedBinaryOpV1 ?: return false
+                        if (eq.operator != "==") return false
+                        val lv = eq.left as? CheckedVarRefV1 ?: return false
+                        val rv = eq.right as? CheckedNavigationV1 ?: return false
+                        val rvSubj = rv.subject as? CheckedVarRefV1 ?: return false
+                        if (!lv.isPropertyOfThis || lv.name != propNames[i]) return false
+                        if (rvSubj.transformedRefName != otherRef || rv.memberName != propNames[i]) return false
+                    }
+                    true
+                }
+                m.name == "hashCode" && m.parameters.isEmpty() -> {
+                    // Synthetic: `toString().hashCode()`
+                    val hc = retExpr as? CheckedCallV1 ?: return false
+                    val ts = hc.receiver as? CheckedCallV1 ?: return false
+                    hc.functionName == "hashCode" && hc.arguments.isEmpty() &&
+                        ts.functionName == "toString" && ts.arguments.isEmpty()
+                }
+                m.name == "toString" && m.parameters.isEmpty() -> {
+                    // Synthetic: `"Cls(p1=${p1}, p2=${p2})"`
+                    val tpl = retExpr as? CheckedStringTemplateV1 ?: return false
+                    val firstLit = tpl.parts.firstOrNull() as? CheckedStringLiteralV1 ?: return false
+                    val lastLit = tpl.parts.lastOrNull() as? CheckedStringLiteralV1 ?: return false
+                    if (!firstLit.value.startsWith("${cls.name}(") || lastLit.value != ")") return false
+                    val refProps = tpl.parts.filterIsInstance<CheckedVarRefV1>().map { it.name }
+                    refProps == propNames
+                }
+                else -> false
+            }
+        }
+
+        private fun isDataClassObjectMethodName(m: CheckedFunctionV1): Boolean =
+            (m.name == "equals" && m.parameters.size == 1 && m.parameters[0].type.name == "Any") ||
+                (m.name == "hashCode" && m.parameters.isEmpty()) ||
+                (m.name == "toString" && m.parameters.isEmpty())
 
         fun run(): IrModule {
             val explicitEntry = selectEntryFunction()
@@ -156,11 +332,15 @@ object FrontendToIrLowerer {
 
             val activeFunctionRefs: Set<String>
             val activeGlobalRefs: Set<String>
+            val activeClassFqns: Set<String>
+            val activeMethodIds: Set<String>?
 
             if (config.pruneUnreachableBeforeLowering) {
                 val discovery = discoverGraphReachability(explicitEntry, synthesizeScriptEntry)
                 activeFunctionRefs = discovery.reachableFunctionRefs
                 activeGlobalRefs = discovery.reachableGlobalRefs
+                activeClassFqns = if (isPhase7) discovery.reachableClassFqns else emptySet()
+                activeMethodIds = if (isPhase7) discovery.reachableMethodIds else emptySet()
                 for (fn in graph.functions) {
                     if (fn.transformedRefName !in activeFunctionRefs) {
                         prePruned += IrSymbolDecision(
@@ -186,25 +366,33 @@ object FrontendToIrLowerer {
                     }
                 }
                 for (cls in graph.classes) {
-                    prePruned += IrSymbolDecision(
-                        kind = IrSymbolKind.CLASS,
-                        id = cls.id,
-                        kotlinName = cls.name,
-                        moduleId = cls.moduleId,
-                        retained = false,
-                        reason = "unreachable class excluded before lowering",
-                    )
+                    if (cls.fqn !in activeClassFqns) {
+                        prePruned += IrSymbolDecision(
+                            kind = IrSymbolKind.CLASS,
+                            id = cls.id,
+                            kotlinName = cls.name,
+                            moduleId = cls.moduleId,
+                            retained = false,
+                            reason = "unreachable class excluded before lowering",
+                        )
+                    }
                 }
             } else {
-                for (cls in graph.classes) {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-CLASS-UNSUPPORTED",
-                        span = cls.span,
-                        reason = "Classes and objects ('${cls.fqn}') are rejected in Phase 5",
-                    )
+                if (!isPhase7) {
+                    for (cls in graph.classes) {
+                        errors += IrAllowlistError(
+                            code = "KOTL-IR-CLASS-UNSUPPORTED",
+                            span = cls.span,
+                            reason = "Classes and objects ('${cls.fqn}') are rejected in Phase 5",
+                        )
+                    }
+                    activeClassFqns = emptySet()
+                } else {
+                    activeClassFqns = graph.classes.mapTo(LinkedHashSet()) { it.fqn }
                 }
                 activeFunctionRefs = graph.functions.mapTo(LinkedHashSet()) { it.transformedRefName }
                 activeGlobalRefs = graph.properties.mapTo(LinkedHashSet()) { it.transformedRefName }
+                activeMethodIds = null
             }
 
             // Pre-index constant Int top-level vals so IntArray(CONST_SIZE) can resolve constant sizes.
@@ -217,6 +405,18 @@ object FrontendToIrLowerer {
                 }
             }
 
+            // Phase 7: Register active classes as IrStructDef (pre-register -> fixed-point value classification -> finalize fields).
+            if (isPhase7) {
+                val activeClasses = graph.classes.filter { it.fqn in activeClassFqns }
+                for (cls in activeClasses) {
+                    preRegisterStruct(cls)
+                }
+                computeValueStructsFixedPoint(activeClasses)
+                for (cls in activeClasses) {
+                    finalizeStructFields(cls)
+                }
+            }
+
             // Pre-register active top-level globals.
             val globalPropsToLower = graph.properties.filter { it.transformedRefName in activeGlobalRefs }
             for (prop in globalPropsToLower) {
@@ -224,13 +424,21 @@ object FrontendToIrLowerer {
                     errors += IrAllowlistError(
                         code = "KOTL-IR-GLOBAL-UNSUPPORTED",
                         span = prop.span,
-                        reason = "Top-level property '${prop.name}' with receiver, custom accessor, or delegate is rejected in Phase 5",
+                        reason = "Top-level property '${prop.name}' with receiver, custom accessor, or delegate is rejected",
                     )
                     continue
                 }
-                val irType = lowerType(prop.type, prop.span, allowUnit = false, allowArray = synthesizeScriptEntry) ?: continue
+                val irType = lowerType(prop.type, prop.span, allowUnit = false, allowArray = synthesizeScriptEntry, allowStructVal = isPhase7) ?: continue
                 if (irType is IrType.IntArray) {
                     // Top-level IntArray in synthetic script mode stays a local inside synthesized main().
+                    continue
+                }
+                if (irType is IrType.StructRef) {
+                    errors += IrAllowlistError(
+                        code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
+                        span = prop.span,
+                        reason = "Top-level mutable class reference '${prop.name}' is not permitted; use scalar/immutable value globals",
+                    )
                     continue
                 }
                 val irGlobalId = irIdByPropRef.getValue(prop.transformedRefName)
@@ -248,13 +456,56 @@ object FrontendToIrLowerer {
                 irGlobalsByRef[prop.transformedRefName] = g
             }
 
-            // Validate and build function signatures first so forward calls resolve cleanly.
+            // Register member method signatures on active structs (M5: always reject user-declared data-class overrides;
+            // prune uncalled synthetic/member methods when pre-pruning is enabled so e.g. unused `component2(): IntArray` doesn't block!).
+            if (isPhase7) {
+                for ((structId, cls) in checkedClassByStructId) {
+                    for (m in cls.methods) {
+                        if (isTemplateOrHigherOrder(m)) continue
+                        if (cls.isData && isDataClassObjectMethodName(m)) {
+                            if (isSyntheticDataClassObjectMethod(cls, m)) {
+                                continue
+                            } else {
+                                errors += IrAllowlistError(
+                                    code = "KOTL-IR-DATACLASS-OVERRIDE",
+                                    span = m.span,
+                                    reason = "User-declared override '${cls.name}.${m.name}' on data class is rejected (would diverge from structural equality/toString lowering)",
+                                )
+                                continue
+                            }
+                        }
+                        if (activeMethodIds != null && m.id !in activeMethodIds) {
+                            prePruned += IrSymbolDecision(
+                                kind = IrSymbolKind.FUNCTION,
+                                id = m.id,
+                                kotlinName = "${cls.name}.${m.name}",
+                                moduleId = cls.moduleId,
+                                retained = false,
+                                reason = "unreachable member method from entry [$entryId]",
+                            )
+                            continue
+                        }
+                        val sig = lowerMemberMethodSignature(structId, cls, m)
+                        if (sig != null) {
+                            memberSigByMethodId[m.id] = sig
+                        }
+                    }
+                }
+            }
+
+            // Validate and build non-template function signatures first so forward calls resolve cleanly.
             val activeFunctions = graph.functions.filter { it.transformedRefName in activeFunctionRefs }
-            val fnSignaturesByRef = LinkedHashMap<String, FunctionSig>()
+            val nonTemplateActiveFns = mutableListOf<CheckedFunctionV1>()
+            val templateFns = mutableListOf<CheckedFunctionV1>()
             for (fn in activeFunctions) {
+                if (isPhase7 && isTemplateOrHigherOrder(fn)) {
+                    templateFns += fn
+                    continue
+                }
                 val sig = lowerFunctionSignature(fn)
                 if (sig != null) {
                     fnSignaturesByRef[fn.transformedRefName] = sig
+                    nonTemplateActiveFns += fn
                 }
             }
 
@@ -263,7 +514,6 @@ object FrontendToIrLowerer {
             for (prop in globalPropsToLower) {
                 val baseGlobal = irGlobalsByRef[prop.transformedRefName] ?: continue
                 if (synthesizeScriptEntry) {
-                    // In synthetic script entry mode, scriptStatements execute the initialization in source order.
                     finalizedGlobals += baseGlobal
                     continue
                 }
@@ -293,7 +543,6 @@ object FrontendToIrLowerer {
                         isEntry = false,
                         isSyntheticInitializer = true,
                         fnSpan = prop.span,
-                        fnSignaturesByRef = fnSignaturesByRef,
                     )
                     val initVal = builder.lowerExprWithCoercion(initExpr, baseGlobal.type)
                     if (initVal != null) {
@@ -307,32 +556,26 @@ object FrontendToIrLowerer {
                 }
             }
 
-            // Lower all active user functions.
-            for (fn in activeFunctions) {
-                val sig = fnSignaturesByRef[fn.transformedRefName] ?: continue
-                val body = fn.body
+            // M6: Lower all concrete member methods & non-entry functions in call-graph post-order
+            // (callees before callers) so refined CALLER_SLOT fixed lengths propagate regardless of file order!
+            val postOrderUnits = computeConcreteLoweringPostOrder(nonTemplateActiveFns, entryId)
+            for (unit in postOrderUnits) {
+                val body = unit.checked.body
                 if (body == null) {
                     errors += IrAllowlistError(
                         code = "KOTL-IR-ABSTRACT-FN",
-                        span = fn.span,
-                        reason = "Function '${fn.name}' has no body",
+                        span = unit.checked.span,
+                        reason = "Function '${unit.checked.name}' has no body",
                     )
                     continue
                 }
-                val builder = FunctionLowerer(
-                    fnId = sig.irId,
-                    kotlinName = fn.name,
-                    moduleId = fn.moduleId,
-                    packageName = fn.packageName,
-                    params = sig.params,
-                    returnType = sig.returnType,
-                    isEntry = sig.irId == entryId,
-                    isSyntheticInitializer = false,
-                    fnSpan = fn.span,
-                    fnSignaturesByRef = fnSignaturesByRef,
+                lowerConcreteFunction(
+                    sig = unit.sig,
+                    body = body,
+                    isExpressionBody = unit.checked.isExpressionBody,
+                    isEntry = unit.isEntry,
+                    ownerStructId = unit.ownerStructId,
                 )
-                builder.lowerFunctionBody(body, fn.isExpressionBody)
-                loweredFunctions += builder.build()
             }
 
             // Synthesize script entry function if running a script without explicit `fun main`.
@@ -355,7 +598,6 @@ object FrontendToIrLowerer {
                     isEntry = true,
                     isSyntheticInitializer = false,
                     fnSpan = fallbackSpan,
-                    fnSignaturesByRef = fnSignaturesByRef,
                 )
                 val syntheticBlock = CheckedBlockV1(
                     statements = graph.scriptStatements,
@@ -367,11 +609,34 @@ object FrontendToIrLowerer {
                 loweredFunctions += builder.build()
             }
 
+            // Record any uninstantiated generic / higher-order templates as cleanly pruned.
+            for (tpl in templateFns) {
+                if (tpl.transformedRefName !in instantiatedTemplateRefs) {
+                    prePruned += IrSymbolDecision(
+                        kind = IrSymbolKind.FUNCTION,
+                        id = irIdByFnRef.getValue(tpl.transformedRefName),
+                        kotlinName = tpl.name,
+                        moduleId = tpl.moduleId,
+                        retained = false,
+                        reason = "uninstantiated generic/higher-order template pruned",
+                    )
+                }
+            }
+
             // Detect direct or mutual recursion right in the allowlist lowerer (fail closed).
             detectRecursion(loweredFunctions)
 
             if (errors.isNotEmpty()) {
                 throw IrLoweringException(errors)
+            }
+
+            val callbackSlots = callbackHandlersBySlot.map { (slotId, handlers) ->
+                IrCallbackSlot(
+                    slotId = slotId,
+                    maxRegistrations = 1,
+                    handlers = handlers.toList(),
+                    span = callbackSlotSpanBySlot[slotId] ?: fallbackSpan,
+                )
             }
 
             return IrModule(
@@ -381,8 +646,452 @@ object FrontendToIrLowerer {
                 intrinsics = config.intrinsics.toList(),
                 noFloat = !config.allowFloatingPoint,
                 prePrunedSymbols = prePruned.toList(),
+                structs = structsById.values.toList(),
+                stringLiterals = stringLiterals.toList(),
+                callbackSlots = callbackSlots,
+                callerSlotFunctionIds = callerSlotFunctionIds.toSet(),
             )
         }
+
+        private fun lowerConcreteFunction(
+            sig: FunctionSig,
+            body: CheckedBlockV1,
+            isExpressionBody: Boolean,
+            isEntry: Boolean,
+            ownerStructId: String? = sig.ownerStructId,
+        ): IrFunction {
+            val builder = FunctionLowerer(
+                fnId = sig.irId,
+                kotlinName = sig.checked.name,
+                moduleId = sig.checked.moduleId,
+                packageName = sig.checked.packageName,
+                params = sig.params,
+                returnType = sig.returnType,
+                isEntry = isEntry,
+                isSyntheticInitializer = false,
+                fnSpan = sig.checked.span,
+                ownerStructId = ownerStructId,
+                typeSubst = sig.typeSubst,
+                lambdaBindings = sig.lambdaBindings,
+                captureParamRefToIndex = sig.captureParamRefToIndex,
+            )
+            builder.lowerFunctionBody(body, isExpressionBody)
+            var irFn = builder.build()
+
+            // Phase 7: Detect and verify CALLER_SLOT returns for functions returning IntArray or StructRef!
+            if (isPhase7 && (irFn.returnType is IrType.IntArray || irFn.returnType is IrType.StructRef)) {
+                val detected = detectCallerSlotReturn(irFn)
+                if (detected != null) {
+                    val refinedReturnType = when (detected) {
+                        is IrCallerSlotReturn.IntArraySlot -> IrType.IntArray(fixedLength = detected.length)
+                        is IrCallerSlotReturn.StructSlot -> IrType.StructRef(detected.structId)
+                    }
+                    irFn = irFn.copy(returnType = refinedReturnType, callerSlotReturn = detected)
+                    callerSlotFunctionIds += irFn.id
+                    callerSlotReturnByFnId[irFn.id] = detected
+                    if (detected is IrCallerSlotReturn.IntArraySlot) {
+                        val refinedSig = sig.copy(returnType = refinedReturnType, fixedArrayReturnLen = detected.length)
+                        if (sig.checked.transformedRefName in fnSignaturesByRef) {
+                            fnSignaturesByRef[sig.checked.transformedRefName] = refinedSig
+                        }
+                        if (sig.checked.id in memberSigByMethodId) {
+                            memberSigByMethodId[sig.checked.id] = refinedSig
+                        }
+                    }
+                } else {
+                    errors += IrAllowlistError(
+                        code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
+                        span = irFn.span,
+                        reason = "Function '${irFn.kotlinName}' returns ${irFn.returnType.displayName} without a single non-loop newly constructed CALLER_SLOT allocation (local storage would escape)",
+                    )
+                }
+            }
+            loweredFunctions += irFn
+            return irFn
+        }
+
+        /**
+         * Inspects a lowered function returning `IntArray` or `StructRef` to determine whether
+         * every return path strictly returns ONE single non-loop newly allocated slot
+         * (`AllocIntArray` or `AllocStruct`) suitable for verified `CALLER_SLOT` lowering.
+         */
+        private fun detectCallerSlotReturn(fn: IrFunction): IrCallerSlotReturn? {
+            // Simple points-to over temps/locals inside fn (detecting loops via Tarjan SCC).
+            val blockById = fn.blocks.associateBy { it.id }
+            val succs = LinkedHashMap<Int, List<Int>>()
+            for (b in fn.blocks) {
+                succs[b.id] = when (val t = b.terminator) {
+                    is IrTerminator.Goto -> listOf(t.targetBlockId)
+                    is IrTerminator.Branch -> listOf(t.trueBlockId, t.falseBlockId)
+                    else -> emptyList()
+                }
+            }
+            val loopBlocks = com.sunnychung.lib.multiplatform.kotlite.compiler.storage.CfgLoopDetector
+                .analyze(fn.blocks.first().id, fn.blocks.map { it.id }, succs).loopBlocks
+
+            val tempOrigins = HashMap<Int, MutableSet<String>>()
+            val localOrigins = HashMap<Int, MutableSet<String>>()
+            val slotMeta = HashMap<String, Pair<IrCallerSlotReturn, Boolean>>() // originKey -> (retSpec, inLoop)
+
+            fun atomOrigins(a: IrAtom): Set<String> = when (a) {
+                is IrAtom.TempRef -> tempOrigins[a.tempId].orEmpty()
+                is IrAtom.LocalRef -> localOrigins[a.localId].orEmpty()
+                is IrAtom.ParamRef -> setOf("param:${a.paramIndex}")
+                is IrAtom.GlobalRef -> setOf("global:${a.globalId}")
+                else -> emptySet()
+            }
+
+            // Fixed-point propagation across blocks
+            for (pass in 0 until (fn.blocks.size + 4)) {
+                for (blk in fn.blocks) {
+                    val inLoop = blk.id in loopBlocks
+                    for (stmt in blk.statements) {
+                        when (stmt) {
+                            is IrStmt.AllocIntArray -> {
+                                val key = "arr:${stmt.slotId}"
+                                slotMeta[key] = IrCallerSlotReturn.IntArraySlot(stmt.slotId, stmt.length) to inLoop
+                                tempOrigins.getOrPut(stmt.destTempId) { LinkedHashSet() }.add(key)
+                            }
+                            is IrStmt.AllocStruct -> {
+                                val key = "struct:${stmt.slotId}"
+                                slotMeta[key] = IrCallerSlotReturn.StructSlot(stmt.slotId, stmt.structId) to inLoop
+                                tempOrigins.getOrPut(stmt.destTempId) { LinkedHashSet() }.add(key)
+                            }
+                            is IrStmt.AssignTemp -> {
+                                tempOrigins.getOrPut(stmt.tempId) { LinkedHashSet() }.addAll(atomOrigins(stmt.value))
+                            }
+                            is IrStmt.EvalTemp -> {
+                                val src = when (val e = stmt.expr) {
+                                    is IrExpr.Atom -> atomOrigins(e.atom)
+                                    is IrExpr.SliceView -> atomOrigins(e.array)
+                                    else -> emptySet()
+                                }
+                                tempOrigins.getOrPut(stmt.tempId) { LinkedHashSet() }.addAll(src)
+                            }
+                            is IrStmt.StoreLocal -> {
+                                localOrigins.getOrPut(stmt.localId) { LinkedHashSet() }.addAll(atomOrigins(stmt.value))
+                            }
+                            is IrStmt.Call -> {
+                                stmt.destTempId?.let { tid ->
+                                    tempOrigins.getOrPut(tid) { LinkedHashSet() }.add("call:${stmt.targetFunctionId}")
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+
+            val returnedOrigins = LinkedHashSet<String>()
+            for (blk in fn.blocks) {
+                val t = blk.terminator
+                if (t is IrTerminator.Return && t.value != null) {
+                    returnedOrigins.addAll(atomOrigins(t.value))
+                }
+            }
+            if (returnedOrigins.size != 1) return null
+            val single = returnedOrigins.single()
+            val (spec, inLoop) = slotMeta[single] ?: return null
+            if (inLoop) return null
+            return spec
+        }
+
+        private data class ConcreteLoweringUnit(
+            val key: String,
+            val sig: FunctionSig,
+            val checked: CheckedFunctionV1,
+            val isEntry: Boolean,
+            val ownerStructId: String?,
+        )
+
+        /**
+         * M6: Computes deterministic call-graph post-order across all non-entry concrete functions
+         * and member methods so callees are ALWAYS lowered before callers (propagating CALLER_SLOT
+         * fixed array lengths regardless of declaration order), followed by the entry function last.
+         */
+        private fun computeConcreteLoweringPostOrder(
+            nonTemplateActiveFns: List<CheckedFunctionV1>,
+            entryId: String,
+        ): List<ConcreteLoweringUnit> {
+            val unitsByKey = LinkedHashMap<String, ConcreteLoweringUnit>()
+            val keyByFnRef = HashMap<String, String>()
+            val keyByMethodId = HashMap<String, String>()
+            var entryUnit: ConcreteLoweringUnit? = null
+
+            if (isPhase7) {
+                for ((structId, cls) in checkedClassByStructId) {
+                    for (m in cls.methods) {
+                        val sig = memberSigByMethodId[m.id] ?: continue
+                        if (m.body == null) continue
+                        val key = "m:${m.id}"
+                        unitsByKey[key] = ConcreteLoweringUnit(key, sig, m, isEntry = false, ownerStructId = structId)
+                        keyByMethodId[m.id] = key
+                    }
+                }
+            }
+            for (fn in nonTemplateActiveFns) {
+                val sig = fnSignaturesByRef[fn.transformedRefName] ?: continue
+                val isEntryFn = sig.irId == entryId
+                val key = "f:${fn.transformedRefName}"
+                val unit = ConcreteLoweringUnit(key, sig, fn, isEntry = isEntryFn, ownerStructId = null)
+                if (isEntryFn) {
+                    entryUnit = unit
+                } else {
+                    unitsByKey[key] = unit
+                    keyByFnRef[fn.transformedRefName] = key
+                }
+            }
+
+            fun collectCalleeKeys(block: CheckedBlockV1?): Set<String> {
+                val out = LinkedHashSet<String>()
+                val walker = object {
+                    fun visitExpr(e: CheckedExprV1?) {
+                        if (e == null) return
+                        when (e) {
+                            is CheckedCallV1 -> {
+                                e.targetId?.let { keyByMethodId[it]?.let { k -> out += k } }
+                                e.transformedRefName?.let { keyByFnRef[it]?.let { k -> out += k } }
+                                e.targetId?.let { uniqueFunctionsById[it]?.transformedRefName?.let { ref -> keyByFnRef[ref]?.let { k -> out += k } } }
+                                visitExpr(e.receiver)
+                                e.arguments.forEach { visitExpr(it.value) }
+                            }
+                            is CheckedUnaryOpV1 -> { visitExpr(e.operand); visitExpr(e.operatorCall) }
+                            is CheckedBinaryOpV1 -> { visitExpr(e.left); visitExpr(e.right); visitExpr(e.operatorCall) }
+                            is CheckedInfixOpV1 -> { visitExpr(e.left); visitExpr(e.right); visitExpr(e.call) }
+                            is CheckedElvisV1 -> { visitExpr(e.primary); visitExpr(e.fallback) }
+                            is CheckedAsOpV1 -> visitExpr(e.expression)
+                            is CheckedIndexOpV1 -> { visitExpr(e.subject); e.indices.forEach { visitExpr(it) }; visitExpr(e.getCall) }
+                            is CheckedNavigationV1 -> visitExpr(e.subject)
+                            is CheckedStringTemplateV1 -> e.parts.forEach { visitExpr(it) }
+                            is CheckedIfV1 -> { visitExpr(e.condition); visitBlock(e.trueBlock); visitBlock(e.falseBlock) }
+                            is CheckedWhenV1 -> {
+                                visitExpr(e.subjectExpr)
+                                e.entries.forEach { entry ->
+                                    entry.conditions.forEach { c -> visitExpr(c.expression); visitExpr(c.call) }
+                                    visitBlock(entry.body)
+                                }
+                            }
+                            is CheckedLambdaV1 -> visitBlock(e.body)
+                            is CheckedThrowV1 -> visitExpr(e.value)
+                            is CheckedTryV1 -> { visitBlock(e.mainBlock); e.catches.forEach { visitBlock(it.body) }; visitBlock(e.finallyBlock) }
+                            is CheckedBlockExprV1 -> visitBlock(e.block)
+                            else -> Unit
+                        }
+                    }
+
+                    fun visitBlock(b: CheckedBlockV1?) {
+                        if (b == null) return
+                        for (s in b.statements) {
+                            when (s) {
+                                is CheckedVarDeclV1 -> visitExpr(s.initialValue)
+                                is CheckedAssignV1 -> {
+                                    visitExpr(s.target); visitExpr(s.value)
+                                    visitExpr(s.wholeCall); visitExpr(s.preAssignCall); visitExpr(s.assignCall)
+                                }
+                                is CheckedReturnV1 -> visitExpr(s.value)
+                                is CheckedWhileV1 -> { visitExpr(s.condition); visitBlock(s.body) }
+                                is CheckedDoWhileV1 -> { visitExpr(s.condition); visitBlock(s.body) }
+                                is CheckedForV1 -> { visitExpr(s.subject); visitBlock(s.body) }
+                                is CheckedExprStmtV1 -> visitExpr(s.expr)
+                                is CheckedBlockStmtV1 -> visitBlock(s.block)
+                                else -> Unit
+                            }
+                        }
+                    }
+                }
+                walker.visitBlock(block)
+                return out
+            }
+
+            val edges = unitsByKey.mapValues { (_, u) -> collectCalleeKeys(u.checked.body) }
+            val state = HashMap<String, Int>()
+            val ordered = mutableListOf<ConcreteLoweringUnit>()
+            fun dfs(k: String) {
+                if ((state[k] ?: 0) != 0) return
+                state[k] = 1
+                for (callee in edges[k].orEmpty()) {
+                    if (callee in unitsByKey) dfs(callee)
+                }
+                state[k] = 2
+                ordered += unitsByKey.getValue(k)
+            }
+            for (k in unitsByKey.keys) dfs(k)
+            entryUnit?.let { ordered += it }
+            return ordered
+        }
+
+        private fun preRegisterStruct(cls: CheckedClassV1) {
+            if (cls.isInterface || cls.isSealed || cls.isEnum || cls.isAbstract || cls.isOpen || cls.isObject ||
+                cls.superClassFqn != null || cls.superInterfaceFqns.isNotEmpty() || cls.typeParameters.isNotEmpty()
+            ) {
+                errors += IrAllowlistError(
+                    code = "KOTL-IR-CLASS-UNSUPPORTED",
+                    span = cls.span,
+                    reason = "Only simple final/data classes without inheritance or class type parameters are supported in Phase 7 ('${cls.fqn}')",
+                )
+                return
+            }
+            for (p in cls.properties) {
+                if (p.hasCustomAccessor || p.hasDelegate || p.receiverType != null) {
+                    errors += IrAllowlistError(
+                        code = "KOTL-IR-CLASS-PROP-UNSUPPORTED",
+                        span = p.span,
+                        reason = "Member property '${cls.name}.${p.name}' with custom accessor, delegate, or receiver is rejected",
+                    )
+                    return
+                }
+            }
+            val structId = cls.id
+            structIdByFqn[cls.fqn] = structId
+            structIdsBySimpleName.getOrPut(cls.name) { mutableListOf() }.add(structId)
+            checkedClassByStructId[structId] = cls
+            val hasMut = cls.primaryConstructorParams.any { it.isProperty && it.isMutable } ||
+                cls.properties.any { it.isMutable }
+            // Preliminarily mark immutable data classes as value structs; converged in computeValueStructsFixedPoint!
+            isValueStructById[structId] = cls.isData && !hasMut
+        }
+
+        /**
+         * H2 + C1: Fixed-point classification of `StructVal` vs `StructRef` over raw field types BEFORE
+         * lowering any struct fields (so forward declaration order `data class A(val b: B); data class B(val arr: IntArray)`
+         * classifies BOTH as `StructRef`, and `StrView`-bearing structs are NEVER `StructVal`!).
+         */
+        private fun computeValueStructsFixedPoint(activeClasses: List<CheckedClassV1>) {
+            val scalarRawNames = setOf("Int", "Long", "UInt", "ULong", "Boolean")
+            val rawFieldTypesByStruct = LinkedHashMap<String, List<CheckedTypeV1>>()
+            for (cls in activeClasses) {
+                val sid = structIdByFqn[cls.fqn] ?: continue
+                val rawTypes = mutableListOf<CheckedTypeV1>()
+                val seen = HashSet<String>()
+                for (cp in cls.primaryConstructorParams) {
+                    if (!cp.isProperty) continue
+                    seen += cp.name
+                    rawTypes += cp.type
+                }
+                for (mp in cls.properties) {
+                    if (mp.name in seen) continue
+                    rawTypes += mp.type
+                }
+                rawFieldTypesByStruct[sid] = rawTypes
+            }
+
+            var changed = true
+            while (changed) {
+                changed = false
+                for (cls in activeClasses) {
+                    val sid = structIdByFqn[cls.fqn] ?: continue
+                    if (isValueStructById[sid] != true) continue
+                    val rawTypes = rawFieldTypesByStruct[sid].orEmpty()
+                    val allEmbeddable = rawTypes.all { ft ->
+                        if (ft.isFunctionType || ft.arguments.isNotEmpty()) false
+                        else if (ft.name in scalarRawNames) true
+                        else {
+                            val depSid = resolveStructId(ft.name, cls.packageName)
+                            depSid != null && depSid != sid && isValueStructById[depSid] == true
+                        }
+                    }
+                    if (!allEmbeddable) {
+                        isValueStructById[sid] = false
+                        changed = true
+                    }
+                }
+            }
+
+            // Demote any cyclic value-struct dependencies to StructRef so C struct layouts stay finite!
+            val state = HashMap<String, Int>()
+            fun hasCycle(sid: String): Boolean {
+                when (state[sid] ?: 0) {
+                    1 -> return true
+                    2 -> return false
+                }
+                state[sid] = 1
+                val cls = checkedClassByStructId[sid]
+                val pkg = cls?.packageName
+                var cyclic = false
+                for (ft in rawFieldTypesByStruct[sid].orEmpty()) {
+                    val dep = resolveStructId(ft.name, pkg) ?: continue
+                    if (isValueStructById[dep] == true && hasCycle(dep)) {
+                        cyclic = true
+                    }
+                }
+                state[sid] = 2
+                if (cyclic) isValueStructById[sid] = false
+                return cyclic
+            }
+            for (sid in rawFieldTypesByStruct.keys) {
+                if (isValueStructById[sid] == true) hasCycle(sid)
+            }
+        }
+
+        private fun finalizeStructFields(cls: CheckedClassV1) {
+            val structId = structIdByFqn[cls.fqn] ?: return
+            val fields = mutableListOf<IrStructField>()
+            val seenNames = HashSet<String>()
+            for (cp in cls.primaryConstructorParams) {
+                if (!cp.isProperty) continue
+                val fType = lowerType(cp.type, cp.span, allowUnit = false, allowArray = true, allowStructVal = true, packageHint = cls.packageName) ?: return
+                seenNames += cp.name
+                fields += IrStructField(
+                    index = fields.size,
+                    name = cp.name,
+                    refName = cp.transformedRefName,
+                    type = fType,
+                    isMutable = cp.isMutable,
+                    span = cp.span,
+                )
+            }
+            for (mp in cls.properties) {
+                if (mp.name in seenNames) continue
+                val fType = lowerType(mp.type, mp.span, allowUnit = false, allowArray = true, allowStructVal = true, packageHint = cls.packageName) ?: return
+                fields += IrStructField(
+                    index = fields.size,
+                    name = mp.name,
+                    refName = mp.transformedRefName,
+                    type = fType,
+                    isMutable = mp.isMutable,
+                    span = mp.span,
+                )
+            }
+            val hasMut = fields.any { it.isMutable }
+            val allValueEmbeddable = fields.all { isValueEmbeddableType(it.type) }
+            val isVal = cls.isData && !hasMut && allValueEmbeddable && isValueStructById[structId] == true
+            isValueStructById[structId] = isVal
+            structsById[structId] = IrStructDef(
+                id = structId,
+                kotlinName = cls.name,
+                fqn = cls.fqn,
+                moduleId = cls.moduleId,
+                isData = cls.isData,
+                hasMutableFields = hasMut,
+                fields = fields,
+                span = cls.span,
+            )
+        }
+
+        // C1: StrView is EXCLUDED from value-embeddable types so String-bearing data classes are StructRef
+        // and never launder stack-backed string buffer origins via ConstructStructVal!
+        private fun isValueEmbeddableType(t: IrType): Boolean = when (t) {
+            IrType.I32, IrType.I64, IrType.U32, IrType.U64, IrType.BOOL -> true
+            is IrType.StructVal -> true
+            is IrType.Nullable -> isValueEmbeddableType(t.inner)
+            else -> false
+        }
+
+        private fun isStructTypeName(name: String, packageHint: String? = null): Boolean =
+            resolveStructId(name, packageHint) != null
+
+        // L5: Key struct resolution by FQN first (then current package FQN) to avoid cross-package simple-name collisions!
+        private fun resolveStructId(typeName: String, packageHint: String? = null): String? {
+            structIdByFqn[typeName]?.let { return it }
+            if (!packageHint.isNullOrEmpty()) {
+                structIdByFqn["$packageHint.$typeName"]?.let { return it }
+            }
+            val candidates = structIdsBySimpleName[typeName] ?: return null
+            return candidates.singleOrNull() ?: candidates.firstOrNull()
+        }
+
+        private fun irTypeForStruct(structId: String): IrType =
+            if (isValueStructById[structId] == true) IrType.StructVal(structId) else IrType.StructRef(structId)
 
         private fun selectEntryFunction(): CheckedFunctionV1? {
             val zeroArgMatches = graph.functions.filter {
@@ -394,7 +1103,6 @@ object FrontendToIrLowerer {
             if (zeroArgMatches.size > 1) {
                 return zeroArgMatches.firstOrNull { it.moduleId == "app" } ?: zeroArgMatches.last()
             }
-            // H3: Fail closed if an entry function with the configured name exists but takes parameters.
             val parameterized = graph.functions.firstOrNull {
                 it.name == config.entryFunctionName && it.receiverType == null
             }
@@ -402,7 +1110,7 @@ object FrontendToIrLowerer {
                 errors += IrAllowlistError(
                     code = "KOTL-IR-ENTRY-PARAMS",
                     span = parameterized.span,
-                    reason = "Entry function '${parameterized.name}' must take 0 parameters in Phase 5, got ${parameterized.parameters.size}",
+                    reason = "Entry function '${parameterized.name}' must take 0 parameters, got ${parameterized.parameters.size}",
                 )
             }
             return null
@@ -425,6 +1133,8 @@ object FrontendToIrLowerer {
         private data class GraphReachability(
             val reachableFunctionRefs: Set<String>,
             val reachableGlobalRefs: Set<String>,
+            val reachableClassFqns: Set<String>,
+            val reachableMethodIds: Set<String>,
         )
 
         private fun discoverGraphReachability(
@@ -433,11 +1143,41 @@ object FrontendToIrLowerer {
         ): GraphReachability {
             val reachedFnRefs = LinkedHashSet<String>()
             val reachedGlobalRefs = LinkedHashSet<String>()
+            val reachedClassFqns = LinkedHashSet<String>()
+            val reachedMethodIds = LinkedHashSet<String>()
             val activeModules = LinkedHashSet<String>()
             val fnQueue = ArrayDeque<CheckedFunctionV1>()
             val propQueue = ArrayDeque<CheckedPropertyV1>()
+            val classQueue = ArrayDeque<CheckedClassV1>()
+            val methodQueue = ArrayDeque<Pair<CheckedClassV1, CheckedFunctionV1>>()
 
             val scanner = object {
+                var currentClass: CheckedClassV1? = null
+
+                fun enqueueType(t: CheckedTypeV1?) {
+                    if (t == null) return
+                    val cls = classesByFqn[t.name] ?: classesByName[t.name]?.singleOrNull()
+                    if (cls != null) enqueueClass(cls)
+                    t.arguments.forEach(::enqueueType)
+                    enqueueType(t.receiverType)
+                    t.parameterTypes.forEach(::enqueueType)
+                    enqueueType(t.returnType)
+                }
+
+                fun enqueueClass(cls: CheckedClassV1) {
+                    if (reachedClassFqns.add(cls.fqn)) {
+                        activeModules += cls.moduleId
+                        classQueue.addLast(cls)
+                    }
+                }
+
+                fun enqueueMethod(cls: CheckedClassV1, m: CheckedFunctionV1) {
+                    enqueueClass(cls)
+                    if (reachedMethodIds.add(m.id)) {
+                        methodQueue.addLast(cls to m)
+                    }
+                }
+
                 fun enqueueFn(fn: CheckedFunctionV1) {
                     if (reachedFnRefs.add(fn.transformedRefName)) {
                         activeModules += fn.moduleId
@@ -445,11 +1185,42 @@ object FrontendToIrLowerer {
                     }
                 }
 
-                fun enqueueFnByTarget(targetId: String?, refName: String?) {
+                fun enqueueFnByTarget(
+                    targetId: String?,
+                    refName: String?,
+                    ownerTypeName: String?,
+                    fnName: String?,
+                    recvTypeName: String? = null,
+                ) {
                     val fn = refName?.let { allFunctionsByRef[it] }
                         ?: targetId?.let { uniqueFunctionsById[it] }
-                        ?: return
-                    enqueueFn(fn)
+                    if (fn != null) {
+                        enqueueFn(fn)
+                        return
+                    }
+                    // Check member methods & constructors on classes!
+                    val memberPair = targetId?.let { memberMethodById[it] }
+                        ?: (if (ownerTypeName != null && refName != null) memberMethodByOwnerAndRef[ownerTypeName to refName] else null)
+                        ?: (if (recvTypeName != null && refName != null) memberMethodByOwnerAndRef[recvTypeName to refName] else null)
+                    if (memberPair != null) {
+                        enqueueMethod(memberPair.first, memberPair.second)
+                        return
+                    }
+                    // Implicit `this` member call or name-resolved member method on owner/receiver class
+                    val ownerCls = (ownerTypeName?.let { classesByFqn[it] ?: classesByName[it]?.singleOrNull() })
+                        ?: (recvTypeName?.let { classesByFqn[it] ?: classesByName[it]?.singleOrNull() })
+                        ?: currentClass
+                    if (ownerCls != null && fnName != null) {
+                        val matched = ownerCls.methods.filter { it.name == fnName }
+                        if (matched.isNotEmpty()) {
+                            matched.forEach { enqueueMethod(ownerCls, it) }
+                            return
+                        }
+                    }
+                    if (fnName != null) {
+                        val cls = classesByFqn[fnName] ?: classesByName[fnName]?.singleOrNull()
+                        if (cls != null) enqueueClass(cls)
+                    }
                 }
 
                 fun enqueueGlobal(prop: CheckedPropertyV1) {
@@ -465,8 +1236,6 @@ object FrontendToIrLowerer {
                 }
 
                 fun enqueueImpureGlobalsInActiveModules() {
-                    // H5: Never drop an unreferenced global in an active module whose initializer
-                    // is not proven pure & fault-free.
                     for (prop in graph.properties) {
                         if (prop.moduleId in activeModules &&
                             prop.transformedRefName !in reachedGlobalRefs &&
@@ -483,7 +1252,10 @@ object FrontendToIrLowerer {
 
                 fun visitStmt(stmt: CheckedStmtV1) {
                     when (stmt) {
-                        is CheckedVarDeclV1 -> visitExpr(stmt.initialValue)
+                        is CheckedVarDeclV1 -> {
+                            enqueueType(stmt.type)
+                            visitExpr(stmt.initialValue)
+                        }
                         is CheckedAssignV1 -> {
                             visitExpr(stmt.target)
                             visitExpr(stmt.value)
@@ -512,6 +1284,7 @@ object FrontendToIrLowerer {
 
                 fun visitExpr(expr: CheckedExprV1?) {
                     if (expr == null) return
+                    enqueueType(expr.type)
                     when (expr) {
                         is CheckedVarRefV1 -> enqueueGlobalByRef(expr.transformedRefName)
                         is CheckedUnaryOpV1 -> {
@@ -540,7 +1313,8 @@ object FrontendToIrLowerer {
                         }
                         is CheckedNavigationV1 -> visitExpr(expr.subject)
                         is CheckedCallV1 -> {
-                            enqueueFnByTarget(expr.targetId, expr.transformedRefName)
+                            enqueueFnByTarget(expr.targetId, expr.transformedRefName, expr.ownerTypeName, expr.functionName, expr.receiver?.type?.name)
+                            expr.typeArguments.forEach(::enqueueType)
                             visitExpr(expr.receiver)
                             expr.arguments.forEach { visitExpr(it.value) }
                         }
@@ -560,7 +1334,10 @@ object FrontendToIrLowerer {
                             }
                         }
                         is CheckedLambdaV1 -> {
-                            expr.parameters.forEach { visitExpr(it.defaultValue) }
+                            expr.parameters.forEach {
+                                enqueueType(it.type)
+                                visitExpr(it.defaultValue)
+                            }
                             visitBlock(expr.body)
                         }
                         is CheckedThrowV1 -> visitExpr(expr.value)
@@ -597,30 +1374,97 @@ object FrontendToIrLowerer {
             graph.entryExpression?.let { scanner.visitExpr(it) }
             scanner.enqueueImpureGlobalsInActiveModules()
 
-            while (fnQueue.isNotEmpty() || propQueue.isNotEmpty()) {
+            while (fnQueue.isNotEmpty() || propQueue.isNotEmpty() || classQueue.isNotEmpty() || methodQueue.isNotEmpty()) {
                 while (fnQueue.isNotEmpty()) {
                     val fn = fnQueue.removeFirst()
-                    fn.parameters.forEach { scanner.visitExpr(it.defaultValue) }
+                    scanner.currentClass = null
+                    scanner.enqueueType(fn.receiverType)
+                    scanner.enqueueType(fn.returnType)
+                    fn.parameters.forEach {
+                        scanner.enqueueType(it.type)
+                        scanner.visitExpr(it.defaultValue)
+                    }
                     scanner.visitBlock(fn.body)
                 }
                 while (propQueue.isNotEmpty()) {
                     val prop = propQueue.removeFirst()
+                    scanner.currentClass = null
+                    scanner.enqueueType(prop.type)
                     scanner.visitExpr(prop.initialValue)
                 }
+                while (classQueue.isNotEmpty()) {
+                    val cls = classQueue.removeFirst()
+                    scanner.currentClass = cls
+                    cls.primaryConstructorParams.forEach {
+                        scanner.enqueueType(it.type)
+                        scanner.visitExpr(it.defaultValue)
+                    }
+                    cls.properties.forEach {
+                        scanner.enqueueType(it.type)
+                        scanner.visitExpr(it.initialValue)
+                    }
+                }
+                while (methodQueue.isNotEmpty()) {
+                    val (cls, m) = methodQueue.removeFirst()
+                    if (isSyntheticDataClassObjectMethod(cls, m)) continue
+                    scanner.currentClass = cls
+                    scanner.enqueueType(m.returnType)
+                    m.parameters.forEach {
+                        scanner.enqueueType(it.type)
+                        scanner.visitExpr(it.defaultValue)
+                    }
+                    scanner.visitBlock(m.body)
+                }
+                scanner.currentClass = null
                 scanner.enqueueImpureGlobalsInActiveModules()
             }
-            return GraphReachability(reachedFnRefs, reachedGlobalRefs)
+            return GraphReachability(reachedFnRefs, reachedGlobalRefs, reachedClassFqns, reachedMethodIds)
         }
 
-        private data class FunctionSig(
-            val irId: String,
-            val checked: CheckedFunctionV1,
-            val params: List<IrParam>,
-            val returnType: IrType,
-        )
+        private fun lowerMemberMethodSignature(
+            structId: String,
+            cls: CheckedClassV1,
+            m: CheckedFunctionV1,
+        ): FunctionSig? {
+            if (m.receiverType != null || m.typeParameters.isNotEmpty()) {
+                errors += IrAllowlistError(
+                    code = "KOTL-IR-MEMBER-UNSUPPORTED",
+                    span = m.span,
+                    reason = "Generic or extension member method '${cls.name}.${m.name}' is rejected",
+                )
+                return null
+            }
+            val thisType = irTypeForStruct(structId)
+            val irParams = mutableListOf(
+                IrParam(index = 0, name = "__this", refName = "this", type = thisType, span = m.span)
+            )
+            for (p in m.parameters) {
+                if (p.isVararg) {
+                    errors += IrAllowlistError("KOTL-IR-VARARG", p.span, "Vararg parameter '${p.name}' is rejected")
+                    return null
+                }
+                val pType = lowerType(p.type, p.span, allowUnit = false, allowArray = true) ?: return null
+                irParams += IrParam(irParams.size, p.name, p.transformedRefName, pType, p.span)
+            }
+            val retType = lowerType(m.returnType, m.span, allowUnit = true, allowArray = isPhase7) ?: return null
+            return FunctionSig(
+                irId = m.id,
+                checked = m,
+                params = irParams,
+                returnType = retType,
+                hasReceiverParam = true,
+                ownerStructId = structId,
+            )
+        }
 
-        private fun lowerFunctionSignature(fn: CheckedFunctionV1): FunctionSig? {
-            if (fn.receiverType != null) {
+        private fun lowerFunctionSignature(
+            fn: CheckedFunctionV1,
+            typeSubst: Map<String, CheckedTypeV1> = emptyMap(),
+            customIrId: String? = null,
+            lambdaParamNames: Set<String> = emptySet(),
+            extraCaptureParams: List<Triple<String, String, IrType>> = emptyList(),
+        ): FunctionSig? {
+            if (!isPhase7 && fn.receiverType != null) {
                 errors += IrAllowlistError(
                     code = "KOTL-IR-EXT-FN",
                     span = fn.span,
@@ -628,7 +1472,7 @@ object FrontendToIrLowerer {
                 )
                 return null
             }
-            if (fn.typeParameters.isNotEmpty()) {
+            if (!isPhase7 && fn.typeParameters.isNotEmpty()) {
                 errors += IrAllowlistError(
                     code = "KOTL-IR-GENERIC-FN",
                     span = fn.span,
@@ -637,27 +1481,83 @@ object FrontendToIrLowerer {
                 return null
             }
             val irParams = mutableListOf<IrParam>()
-            for ((idx, p) in fn.parameters.withIndex()) {
+            val hasReceiver = fn.receiverType != null
+            if (fn.receiverType != null) {
+                val recvType = lowerType(
+                    substituteType(fn.receiverType!!, typeSubst),
+                    fn.span,
+                    allowUnit = false,
+                    allowArray = true,
+                ) ?: return null
+                irParams += IrParam(
+                    index = 0,
+                    name = "__this",
+                    refName = "this",
+                    type = recvType,
+                    span = fn.span,
+                )
+            }
+            for (p in fn.parameters) {
                 if (p.isVararg) {
                     errors += IrAllowlistError(
                         code = "KOTL-IR-VARARG",
                         span = p.span,
-                        reason = "Vararg parameter '${p.name}' is rejected in Phase 5",
+                        reason = "Vararg parameter '${p.name}' is rejected",
                     )
                     return null
                 }
-                val pType = lowerType(p.type, p.span, allowUnit = false, allowArray = true) ?: return null
+                if (p.transformedRefName in lambdaParamNames) continue
+                val substPType = substituteType(p.type, typeSubst)
+                val pType = lowerType(substPType, p.span, allowUnit = false, allowArray = true) ?: return null
                 irParams += IrParam(
-                    index = idx,
+                    index = irParams.size,
                     name = p.name,
                     refName = p.transformedRefName,
                     type = pType,
                     span = p.span,
                 )
             }
-            val retType = lowerType(fn.returnType, fn.span, allowUnit = true, allowArray = false) ?: return null
-            val irId = irIdByFnRef.getValue(fn.transformedRefName)
-            return FunctionSig(irId, fn, irParams, retType)
+            val captureMap = LinkedHashMap<String, Pair<Int, IrType>>()
+            for ((capRef, capName, capType) in extraCaptureParams) {
+                val idx = irParams.size
+                irParams += IrParam(idx, "__cap_$capName", "__cap_$idx", capType, fn.span)
+                captureMap[capRef] = idx to capType
+            }
+            val substRet = substituteType(fn.returnType, typeSubst)
+            // Phase 7: Returning a lazy Sequence fails closed with KOTL-XMM-004 (escaping local reference)!
+            if (isPhase7 && substRet.name == "Sequence") {
+                errors += IrAllowlistError(
+                    code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
+                    span = fn.span,
+                    reason = "Function '${fn.name}' cannot return lazy Sequence '${substRet.descriptiveName()}' without a proven bounded outer owner (backing storage would escape)",
+                )
+                return null
+            }
+            val retType = lowerType(substRet, fn.span, allowUnit = true, allowArray = isPhase7) ?: return null
+            val irId = customIrId ?: irIdByFnRef.getValue(fn.transformedRefName)
+            return FunctionSig(
+                irId = irId,
+                checked = fn,
+                params = irParams,
+                returnType = retType,
+                hasReceiverParam = hasReceiver,
+                typeSubst = typeSubst,
+                captureParamRefToIndex = captureMap,
+            )
+        }
+
+        private fun substituteType(type: CheckedTypeV1, subst: Map<String, CheckedTypeV1>): CheckedTypeV1 {
+            if (subst.isEmpty()) return type
+            if (!type.isFunctionType && type.arguments.isEmpty() && type.name in subst) {
+                val mapped = subst.getValue(type.name)
+                return if (type.isNullable) mapped.copy(isNullable = true) else mapped
+            }
+            return type.copy(
+                arguments = type.arguments.map { substituteType(it, subst) },
+                receiverType = type.receiverType?.let { substituteType(it, subst) },
+                parameterTypes = type.parameterTypes.map { substituteType(it, subst) },
+                returnType = type.returnType?.let { substituteType(it, subst) },
+            )
         }
 
         private fun lowerType(
@@ -665,32 +1565,70 @@ object FrontendToIrLowerer {
             span: SourceSpan,
             allowUnit: Boolean,
             allowArray: Boolean,
+            allowStructVal: Boolean = true,
+            typeSubst: Map<String, CheckedTypeV1> = emptyMap(),
+            packageHint: String? = null,
         ): IrType? {
-            if (type.isNullable) {
-                errors += IrAllowlistError(
-                    code = "KOTL-IR-NULLABLE",
-                    span = span,
-                    reason = "Nullable type '${type.descriptiveName()}' is rejected in Phase 5",
-                )
-                return null
+            val resolved = substituteType(type, typeSubst)
+            if (resolved.isNullable) {
+                if (!isPhase7) {
+                    errors += IrAllowlistError(
+                        code = "KOTL-IR-NULLABLE",
+                        span = span,
+                        reason = "Nullable type '${resolved.descriptiveName()}' is rejected in Phase 5",
+                    )
+                    return null
+                }
+                if (resolved.name == "Nothing") {
+                    // Bare `Nothing?` (e.g. `null` literal without expected type)
+                    return IrType.Nullable(IrType.I32)
+                }
+                val inner = lowerType(
+                    resolved.copy(isNullable = false),
+                    span,
+                    allowUnit = false,
+                    allowArray = false,
+                    allowStructVal = allowStructVal,
+                    packageHint = packageHint,
+                ) ?: return null
+                return IrType.Nullable(inner)
             }
-            if (type.isFunctionType) {
+            if (resolved.isFunctionType) {
                 errors += IrAllowlistError(
                     code = "KOTL-IR-FUNCTION-TYPE",
                     span = span,
-                    reason = "Function/lambda type '${type.descriptiveName()}' is rejected in Phase 5",
+                    reason = "First-class escaping function type '${resolved.descriptiveName()}' is rejected (use inline/specialized higher-order call or bounded callback)",
                 )
                 return null
             }
-            if (type.arguments.isNotEmpty()) {
+            if (resolved.arguments.isNotEmpty()) {
+                if (isPhase7 && resolved.name == "Sequence") {
+                    errors += IrAllowlistError(
+                        code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
+                        span = span,
+                        reason = "Lazy Sequence type '${resolved.descriptiveName()}' cannot escape function or storage boundary",
+                    )
+                    return null
+                }
+                if (isPhase7 && resolved.name == "List" && resolved.arguments.singleOrNull()?.name == "Int") {
+                    // Bounded eager List<Int> backed by static IntArray slot
+                    return if (allowArray) IrType.IntArray(fixedLength = null) else {
+                        errors += IrAllowlistError(
+                            code = StorageDiagnosticCodes.UNBOUNDED_ALLOCATION,
+                            span = span,
+                            reason = "Dynamic List<Int> cannot escape in this position without proven static bound",
+                        )
+                        null
+                    }
+                }
                 errors += IrAllowlistError(
                     code = "KOTL-IR-GENERIC-TYPE",
                     span = span,
-                    reason = "Generic type '${type.descriptiveName()}' is rejected in Phase 5",
+                    reason = "Generic type '${resolved.descriptiveName()}' is rejected",
                 )
                 return null
             }
-            return when (type.name) {
+            return when (resolved.name) {
                 "Int" -> IrType.I32
                 "Long" -> IrType.I64
                 "UInt" -> IrType.U32
@@ -702,7 +1640,7 @@ object FrontendToIrLowerer {
                     errors += IrAllowlistError(
                         code = "KOTL-IR-UNIT-VALUE",
                         span = span,
-                        reason = "Type 'Unit' is not allowed as a value/parameter/variable type in Phase 5",
+                        reason = "Type 'Unit' is not allowed as a value/parameter/variable type",
                     )
                     null
                 }
@@ -717,19 +1655,39 @@ object FrontendToIrLowerer {
                     )
                     null
                 }
+                "String" -> if (isPhase7) {
+                    IrType.StrView()
+                } else {
+                    errors += IrAllowlistError(
+                        code = "KOTL-IR-DISALLOWED-TYPE",
+                        span = span,
+                        reason = "Type 'String' is outside the Phase 5 allowlist",
+                    )
+                    null
+                }
                 "Float", "Double" -> {
                     errors += IrAllowlistError(
                         code = "KOTL-IR-NO-FLOAT",
                         span = span,
-                        reason = "Floating-point type '${type.name}' is rejected under no-float profile",
+                        reason = "Floating-point type '${resolved.name}' is rejected under no-float profile",
                     )
                     null
                 }
                 else -> {
+                    if (isPhase7) {
+                        val sid = resolveStructId(resolved.name, packageHint)
+                        if (sid != null) {
+                            return if (allowStructVal || isValueStructById[sid] != true) {
+                                irTypeForStruct(sid)
+                            } else {
+                                irTypeForStruct(sid)
+                            }
+                        }
+                    }
                     errors += IrAllowlistError(
                         code = "KOTL-IR-DISALLOWED-TYPE",
                         span = span,
-                        reason = "Type '${type.descriptiveName()}' is outside the Phase 5 allowlist",
+                        reason = "Type '${resolved.descriptiveName()}' is outside the allowlist",
                     )
                     null
                 }
@@ -746,6 +1704,8 @@ object FrontendToIrLowerer {
             is CheckedUIntLiteralV1 -> if (targetType === IrType.U32) IrAtom.ConstU32(expr.value) else null
             is CheckedULongLiteralV1 -> if (targetType === IrType.U64) IrAtom.ConstU64(expr.value) else null
             is CheckedBooleanLiteralV1 -> if (targetType === IrType.BOOL) IrAtom.ConstBool(expr.value) else null
+            is CheckedNullLiteralV1 -> if (targetType is IrType.Nullable) IrAtom.ConstNull(targetType.inner) else null
+            is CheckedStringLiteralV1 -> if (isPhase7 && targetType is IrType.StrView) internStringLiteral(expr.value) else null
             is CheckedUnaryOpV1 -> if (expr.operator == "-") {
                 when (val inner = expr.operand) {
                     is CheckedIntLiteralV1 -> when (targetType) {
@@ -802,6 +1762,10 @@ object FrontendToIrLowerer {
                     for (stmt in blk.statements) {
                         if (stmt is IrStmt.Call && stmt.targetFunctionId in fnById) {
                             callees += stmt.targetFunctionId
+                        } else if (stmt is IrStmt.DispatchCallback) {
+                            for (h in callbackHandlersBySlot[stmt.slotId].orEmpty()) {
+                                if (h.handlerFunctionId in fnById) callees += h.handlerFunctionId
+                            }
                         }
                     }
                 }
@@ -819,7 +1783,7 @@ object FrontendToIrLowerer {
                         errors += IrAllowlistError(
                             code = "KOTL-IR-RECURSION",
                             span = fnById[id]?.span ?: fallbackSpan,
-                            reason = "Direct or mutual recursion is rejected in Phase 5: $cycle",
+                            reason = "Direct or mutual recursion is rejected: $cycle",
                         )
                         return
                     }
@@ -837,6 +1801,37 @@ object FrontendToIrLowerer {
             }
         }
 
+        // =========================================================================
+        // Sequence pipeline compile-time plan (reusable local val & fused/unfused lowering)
+        // =========================================================================
+        private sealed interface SeqStage {
+            val span: SourceSpan
+            data class Filter(val lambda: CheckedLambdaV1, val negate: Boolean, override val span: SourceSpan) : SeqStage
+            data class MapStage(val lambda: CheckedLambdaV1, val outElemType: IrType, override val span: SourceSpan) : SeqStage
+            data class Take(val limitAtom: IrAtom, val constLimit: Int?, override val span: SourceSpan) : SeqStage
+            data class Drop(val countAtom: IrAtom, override val span: SourceSpan) : SeqStage
+        }
+
+        private data class SeqPipelinePlan(
+            val sourceArrayAtom: IrAtom,
+            val sourceFixedBound: Int?,
+            val elemType: IrType,
+            val stages: List<SeqStage>,
+            val singleUse: Boolean = false,
+            val span: SourceSpan,
+        ) {
+            fun provenUpperBound(): Int? {
+                var bound: Int? = sourceFixedBound
+                for (st in stages) {
+                    if (st is SeqStage.Take && st.constLimit != null) {
+                        val k = st.constLimit.coerceAtLeast(0)
+                        bound = if (bound == null) k else minOf(bound, k)
+                    }
+                }
+                return bound
+            }
+        }
+
         private inner class FunctionLowerer(
             private val fnId: String,
             private val kotlinName: String,
@@ -847,11 +1842,16 @@ object FrontendToIrLowerer {
             private val isEntry: Boolean,
             private val isSyntheticInitializer: Boolean,
             private val fnSpan: SourceSpan,
-            private val fnSignaturesByRef: Map<String, FunctionSig>,
+            private val ownerStructId: String? = null,
+            private val typeSubst: Map<String, CheckedTypeV1> = emptyMap(),
+            private val lambdaBindings: Map<String, BoundLambdaParam> = emptyMap(),
+            private val captureParamRefToIndex: Map<String, Pair<Int, IrType>> = emptyMap(),
         ) {
             private val locals = mutableListOf<IrLocal>()
             private val temps = mutableListOf<IrTempDecl>()
             private val arraySlots = mutableListOf<IrArraySlot>()
+            private val structSlots = mutableListOf<IrStructSlot>()
+            private val byteBufSlots = mutableListOf<IrByteBufSlot>()
             private val finishedBlocks = mutableListOf<IrBlock>()
 
             private var nextBlockId = 0
@@ -863,10 +1863,19 @@ object FrontendToIrLowerer {
             // Lexical scope stack for local variables (keyed strictly by transformedRefName!).
             private val scopeStack = ArrayDeque<LinkedHashMap<String, IrLocal>>()
             private val paramsByRef: Map<String, IrParam> = params.associateBy { it.refName }
-            // C1: Isolated scope stack active while lowering callee default parameter expressions.
             private val defaultEvalStack = ArrayDeque<DefaultEvalScope>()
-
             private val loopStack = ArrayDeque<LoopTarget>()
+
+            // Phase 7 compile-time bindings inside this function
+            private val localSeqPlans = LinkedHashMap<String, SeqPipelinePlan>()
+            private val localLambdaVals = LinkedHashMap<String, CheckedLambdaV1>()
+            private val inlineParamBindings = ArrayDeque<LinkedHashMap<String, IrAtom>>()
+            private val fixedLenByLocalId = HashMap<Int, Int>()
+            private val fixedLenByTempId = HashMap<Int, Int>()
+            private val maxStrBytesByLocalId = HashMap<Int, Int>()
+            private val maxStrBytesByTempId = HashMap<Int, Int>()
+            private val localConstInts = HashMap<String, Int>()
+            private val inlineReturnTargetStack = ArrayDeque<InlineReturnTarget>()
 
             init {
                 scopeStack.addLast(LinkedHashMap())
@@ -903,6 +1912,8 @@ object FrontendToIrLowerer {
             private fun newTemp(type: IrType): Int {
                 val id = temps.size
                 temps += IrTempDecl(id, type)
+                if (type is IrType.IntArray && type.fixedLength != null) fixedLenByTempId[id] = type.fixedLength
+                if (type is IrType.StrView && type.maxByteLength != null) maxStrBytesByTempId[id] = type.maxByteLength
                 return id
             }
 
@@ -923,17 +1934,52 @@ object FrontendToIrLowerer {
                 val local = IrLocal(id, name, refName, type, isMutable, span)
                 locals += local
                 scopeStack.last()[refName] = local
+                if (type is IrType.IntArray && type.fixedLength != null) fixedLenByLocalId[id] = type.fixedLength
+                if (type is IrType.StrView && type.maxByteLength != null) maxStrBytesByLocalId[id] = type.maxByteLength
                 return local
             }
 
-            // C1 & C2: Resolve local strictly by `transformedRefName` within the active lexical
-            // boundary (never crossing into caller locals while evaluating a callee default!).
+            private fun markLocalCapturedCell(localId: Int) {
+                val cur = locals[localId]
+                if (!cur.isCapturedCell) {
+                    locals[localId] = cur.copy(isCapturedCell = true)
+                }
+            }
+
             private fun resolveLocalByRef(refName: String): IrLocal? {
                 val minDepth = defaultEvalStack.lastOrNull()?.baseScopeDepth ?: 0
                 for (i in scopeStack.size - 1 downTo minDepth) {
                     scopeStack[i][refName]?.let { return it }
                 }
                 return null
+            }
+
+            private fun resolveInlineParam(refName: String): IrAtom? {
+                for (i in inlineParamBindings.size - 1 downTo 0) {
+                    inlineParamBindings[i][refName]?.let { return it }
+                }
+                return null
+            }
+
+            private fun fixedArrayLengthOf(atom: IrAtom): Int? {
+                val t = atom.type
+                if (t is IrType.IntArray && t.fixedLength != null) return t.fixedLength
+                return when (atom) {
+                    is IrAtom.LocalRef -> fixedLenByLocalId[atom.localId]
+                    is IrAtom.TempRef -> fixedLenByTempId[atom.tempId]
+                    else -> null
+                }
+            }
+
+            private fun maxStrBytesOf(atom: IrAtom): Int? {
+                val t = atom.type
+                if (t is IrType.StrView && t.maxByteLength != null) return t.maxByteLength
+                return when (atom) {
+                    is IrAtom.ConstStr -> atom.byteLen
+                    is IrAtom.LocalRef -> maxStrBytesByLocalId[atom.localId]
+                    is IrAtom.TempRef -> maxStrBytesByTempId[atom.tempId]
+                    else -> null
+                }
             }
 
             fun finishUnitBody(span: SourceSpan) {
@@ -983,7 +2029,6 @@ object FrontendToIrLowerer {
                         terminate(IrTerminator.Fault(IrFaultKind.UNREACHABLE, "Unclosed block", fnSpan))
                     }
                 }
-                // Prune unreachable CFG blocks within the function (e.g. dead fallthroughs after return/break).
                 val byId = finishedBlocks.associateBy { it.id }
                 val reachable = LinkedHashSet<Int>()
                 val q = ArrayDeque<Int>()
@@ -1019,6 +2064,8 @@ object FrontendToIrLowerer {
                     isEntry = isEntry,
                     isSyntheticInitializer = isSyntheticInitializer,
                     span = fnSpan,
+                    structSlots = structSlots.toList(),
+                    byteBufSlots = byteBufSlots.toList(),
                 )
             }
 
@@ -1082,8 +2129,6 @@ object FrontendToIrLowerer {
                     is CheckedDoWhileV1 -> lowerDoWhile(stmt)
                     is CheckedForV1 -> lowerFor(stmt)
                     is CheckedExprStmtV1 -> {
-                        // H6: Unconditionally lower statement-position `if`/`when` as statements
-                        // even when branches have mixed types (e.g. `Int` and `Unit` -> `Any`).
                         when (val expr = stmt.expr) {
                             is CheckedIfV1 -> lowerIfStmt(expr)
                             is CheckedWhenV1 -> lowerWhenStmt(expr)
@@ -1105,23 +2150,59 @@ object FrontendToIrLowerer {
 
             private fun lowerVarDecl(decl: CheckedVarDeclV1) {
                 val initExpr = decl.initialValue
-                val irType = if (decl.type.name == "<Unknown>" && initExpr != null) {
-                    lowerType(initExpr.type, decl.span, allowUnit = false, allowArray = true)
-                } else {
-                    lowerType(decl.type, decl.span, allowUnit = false, allowArray = true)
-                } ?: return
 
-                // C3: Fail closed on mutable `var` IntArray locals in Phase 5 to prevent loop-slot aliasing.
+                // Phase 7: Local reusable lazy Sequence variable: `val seq = samples.asSequence().filter { ... }`
+                if (isPhase7 && initExpr != null && (decl.type.name == "Sequence" || initExpr.type.name == "Sequence")) {
+                    if (decl.isMutable) {
+                        errors += IrAllowlistError(
+                            code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
+                            span = decl.span,
+                            reason = "Mutable 'var' Sequence local '${decl.name}' is rejected; use immutable 'val' sequence pipeline",
+                        )
+                        return
+                    }
+                    val plan = tryLowerSequenceExpr(initExpr) ?: return
+                    localSeqPlans[decl.transformedRefName] = plan
+                    return
+                }
+
+                // Phase 7: Local synchronous lambda binding: `val f = { acc += 1 }`
+                if (isPhase7 && initExpr is CheckedLambdaV1) {
+                    if (decl.isMutable) {
+                        errors += IrAllowlistError(
+                            code = "KOTL-IR-FUNCTION-TYPE",
+                            span = decl.span,
+                            reason = "Mutable 'var' lambda variable '${decl.name}' is rejected; use immutable 'val' or bounded callback",
+                        )
+                        return
+                    }
+                    localLambdaVals[decl.transformedRefName] = initExpr
+                    return
+                }
+
+                val declCheckedType = if (decl.type.name == "<Unknown>" && initExpr != null) initExpr.type else decl.type
+                val irType = lowerType(
+                    declCheckedType,
+                    decl.span,
+                    allowUnit = false,
+                    allowArray = true,
+                    typeSubst = typeSubst,
+                ) ?: return
+
                 if (irType is IrType.IntArray && decl.isMutable) {
                     errors += IrAllowlistError(
                         code = "KOTL-IR-ARRAY-REASSIGN",
                         span = decl.span,
-                        reason = "Mutable 'var' local of type IntArray ('${decl.name}') is rejected in Phase 5 to prevent loop-slot aliasing across iterations",
+                        reason = "Mutable 'var' local of type IntArray ('${decl.name}') is rejected to prevent loop-slot aliasing across iterations",
                     )
                     return
                 }
 
-                // In synthetic script entry mode, top-level scalar declarations map directly to globals.
+                // Track compile-time const local Int val for IntArray(n) / take(n)
+                if (!decl.isMutable && initExpr != null && irType === IrType.I32) {
+                    evalConstIntWithLocals(initExpr)?.let { localConstInts[decl.transformedRefName] = it }
+                }
+
                 val matchingGlobal = if (isEntry && defaultEvalStack.isEmpty() && scopeStack.size <= 2) {
                     irGlobalsByRef[decl.transformedRefName]
                 } else null
@@ -1138,36 +2219,143 @@ object FrontendToIrLowerer {
                     return
                 }
                 val initVal = lowerExprWithCoercion(initExpr, irType) ?: return
-                val effectiveType = if (irType is IrType.IntArray && initVal.type is IrType.IntArray) {
-                    initVal.type
-                } else {
-                    irType
+                val effectiveType = when {
+                    irType is IrType.IntArray && initVal.type is IrType.IntArray -> initVal.type
+                    irType is IrType.StrView && initVal.type is IrType.StrView -> {
+                        if (decl.isMutable) IrType.StrView(maxByteLength = null) else initVal.type
+                    }
+                    else -> irType
                 }
                 val local = declareLocal(decl.name, decl.transformedRefName, effectiveType, decl.isMutable, decl.span)
+                fixedArrayLengthOf(initVal)?.let { fixedLenByLocalId[local.id] = it }
+                if (!decl.isMutable) {
+                    maxStrBytesOf(initVal)?.let { maxStrBytesByLocalId[local.id] = it }
+                }
                 emitStmt(IrStmt.StoreLocal(local.id, initVal, decl.span))
             }
 
+            private fun evalConstIntWithLocals(expr: CheckedExprV1): Int? = when (expr) {
+                is CheckedVarRefV1 -> localConstInts[expr.transformedRefName] ?: scalarConstantGlobals[expr.transformedRefName]
+                else -> evalConstIntOrNull(expr)
+            }
+
             private fun lowerAssign(assign: CheckedAssignV1) {
-                if (assign.wholeCall != null || assign.preAssignCall != null) {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-OVERLOADED-ASSIGN",
-                        span = assign.span,
-                        reason = "Operator-overloaded assignment '${assign.operator}' is rejected in Phase 5",
-                    )
+                // Phase 7: Support operator-overloaded assignments (`a[i] = v` via user `set`, `a += b` via `plusAssign` / `plus`)!
+                if (assign.wholeCall != null) {
+                    if (!isPhase7) {
+                        errors += IrAllowlistError(
+                            code = "KOTL-IR-OVERLOADED-ASSIGN",
+                            span = assign.span,
+                            reason = "Operator-overloaded assignment '${assign.operator}' is rejected in Phase 5",
+                        )
+                        return
+                    }
+                    lowerCall(assign.wholeCall!!)
                     return
                 }
+                if (assign.preAssignCall != null) {
+                    if (!isPhase7) {
+                        errors += IrAllowlistError(
+                            code = "KOTL-IR-OVERLOADED-ASSIGN",
+                            span = assign.span,
+                            reason = "Operator-overloaded assignment '${assign.operator}' is rejected in Phase 5",
+                        )
+                        return
+                    }
+                    // M3: Evaluate compound-assignment target subject (and index) ONCE into temps so
+                    // side-effecting targets like `getBox().v += Vec2(1, 2)` never double-evaluate!
+                    val preCall = assign.preAssignCall!!
+                    when (val target = assign.target) {
+                        is CheckedNavigationV1 -> {
+                            if (target.operator != ".") {
+                                errors += IrAllowlistError("KOTL-IR-ASSIGN-TARGET", assign.span, "Unsupported compound assignment target '.${target.memberName}'")
+                                return
+                            }
+                            val subj = lowerExpr(target.subject) ?: return
+                            val sType = subj.type as? IrType.StructRef ?: run {
+                                errors += IrAllowlistError("KOTL-IR-ASSIGN-TARGET", target.span, "Cannot mutate property '.${target.memberName}' on ${subj.type.displayName}")
+                                return
+                            }
+                            val sdef = structsById[sType.structId] ?: return
+                            val field = sdef.fields.firstOrNull { it.name == target.memberName } ?: return
+                            if (!field.isMutable) {
+                                errors += IrAllowlistError("KOTL-IR-IMMUT-FIELD", assign.span, "Cannot reassign val field '${sdef.kotlinName}.${field.name}'")
+                                return
+                            }
+                            val curVal = evalTemp(IrExpr.FieldGet(subj, sType.structId, field.index, field.type, target.span))
+                            val argAtoms = preCall.arguments.map { lowerExpr(it.value) ?: return }
+                            val computed = lowerResolvedOperatorCall(preCall, curVal, argAtoms) ?: return
+                            emitStmt(IrStmt.FieldSet(subj, sType.structId, field.index, ensureExactOrAssignable(computed, field.type, assign.span), assign.span))
+                            return
+                        }
+                        is CheckedIndexOpV1 -> {
+                            if (target.indices.size != 1) {
+                                errors += IrAllowlistError("KOTL-IR-MULTI-INDEX", target.span, "Multi-dimensional indexing is rejected")
+                                return
+                            }
+                            val subj = lowerExpr(target.subject) ?: return
+                            val idx = lowerExpr(target.indices[0]) ?: return
+                            val curVal = if (subj.type is IrType.IntArray) {
+                                evalTemp(IrExpr.ArrayGet(subj, ensureExactOrAssignable(idx, IrType.I32, target.span), target.span))
+                            } else if (target.getCall != null) {
+                                lowerResolvedOperatorCall(target.getCall!!, subj, listOf(idx)) ?: return
+                            } else {
+                                errors += IrAllowlistError("KOTL-IR-INDEX-TARGET", target.span, "Unsupported indexed compound assignment on ${subj.type.displayName}")
+                                return
+                            }
+                            val argAtoms = preCall.arguments.map { lowerExpr(it.value) ?: return }
+                            val computed = lowerResolvedOperatorCall(preCall, curVal, argAtoms) ?: return
+                            if (subj.type is IrType.IntArray) {
+                                emitStmt(IrStmt.ArraySet(subj, ensureExactOrAssignable(idx, IrType.I32, assign.span), ensureExactOrAssignable(computed, IrType.I32, assign.span), assign.span))
+                            } else if (assign.assignCall != null) {
+                                lowerResolvedOperatorCall(assign.assignCall!!, subj, listOf(idx, computed))
+                            } else {
+                                errors += IrAllowlistError("KOTL-IR-ASSIGN-TARGET", assign.span, "Missing set operator for indexed compound assignment")
+                            }
+                            return
+                        }
+                        else -> {
+                            val computed = lowerCall(preCall) ?: return
+                            lowerDirectAssignValue(target, computed, assign.span)
+                            return
+                        }
+                    }
+                }
+
                 val op = assign.operator
                 when (val target = assign.target) {
                     is CheckedVarRefV1 -> {
+                        // Phase 7: Member property write on `this` inside class method (`count = 3`, `count += 1`)!
                         if (target.isPropertyOfThis) {
-                            errors += IrAllowlistError(
-                                code = "KOTL-IR-THIS-PROP",
-                                span = target.span,
-                                reason = "Member property assignment '${target.name}' is rejected in Phase 5",
-                            )
+                            if (!isPhase7 || ownerStructId == null) {
+                                errors += IrAllowlistError(
+                                    code = "KOTL-IR-THIS-PROP",
+                                    span = target.span,
+                                    reason = "Member property assignment '${target.name}' is rejected in Phase 5",
+                                )
+                                return
+                            }
+                            val thisAtom = paramsByRef["this"]?.let { IrAtom.ParamRef(it.index, it.name, it.type) } ?: return
+                            lowerStructFieldAssign(thisAtom, ownerStructId, target.name, op, assign.value, assign.span)
                             return
                         }
-                        // C2: Resolve strictly by transformedRefName (locals -> globals).
+
+                        // Phase 7: Write to a captured mutable cell parameter (`*cap_acc = ...`)!
+                        val capEntry = captureParamRefToIndex[target.transformedRefName]
+                        if (capEntry != null && capEntry.second is IrType.MutCell) {
+                            val cellAtom = IrAtom.ParamRef(capEntry.first, "__cap_${capEntry.first}", capEntry.second)
+                            val innerType = (capEntry.second as IrType.MutCell).inner
+                            val finalVal = if (op == "=") {
+                                lowerExprWithCoercion(assign.value, innerType) ?: return
+                            } else {
+                                val curTemp = evalTemp(IrExpr.LoadCell(cellAtom, target.span))
+                                val rhsAtom = lowerExprWithCoercion(assign.value, innerType) ?: return
+                                lowerCompoundArith(op, curTemp, rhsAtom, innerType, assign.span) ?: return
+                            }
+                            emitStmt(IrStmt.StoreCell(cellAtom, finalVal, assign.span))
+                            return
+                        }
+
                         val local = resolveLocalByRef(target.transformedRefName)
                         val global = if (local == null) irGlobalsByRef[target.transformedRefName] else null
                         if (local == null && global == null) {
@@ -1179,12 +2367,11 @@ object FrontendToIrLowerer {
                             return
                         }
                         val targetType = local?.type ?: global!!.type
-                        // C3: Never allow reassigning an IntArray reference.
                         if (targetType is IrType.IntArray) {
                             errors += IrAllowlistError(
                                 code = "KOTL-IR-ARRAY-REASSIGN",
                                 span = assign.span,
-                                reason = "Reassigning IntArray variable '${target.name}' is rejected in Phase 5",
+                                reason = "Reassigning IntArray variable '${target.name}' is rejected",
                             )
                             return
                         }
@@ -1203,21 +2390,59 @@ object FrontendToIrLowerer {
                             emitStmt(IrStmt.StoreGlobal(global!!.id, finalVal, assign.span))
                         }
                     }
+                    is CheckedNavigationV1 -> {
+                        if (!isPhase7 || target.operator != ".") {
+                            errors += IrAllowlistError(
+                                code = "KOTL-IR-ASSIGN-TARGET",
+                                span = assign.span,
+                                reason = "Property assignment '.${target.memberName}' is rejected",
+                            )
+                            return
+                        }
+                        val subjAtom = lowerExpr(target.subject) ?: return
+                        val sType = subjAtom.type
+                        if (sType !is IrType.StructRef) {
+                            errors += IrAllowlistError(
+                                code = "KOTL-IR-ASSIGN-TARGET",
+                                span = target.span,
+                                reason = "Cannot mutate property '.${target.memberName}' on non-mutable-ref type ${sType.displayName}",
+                            )
+                            return
+                        }
+                        lowerStructFieldAssign(subjAtom, sType.structId, target.memberName, op, assign.value, assign.span)
+                    }
                     is CheckedIndexOpV1 -> {
                         if (target.indices.size != 1) {
                             errors += IrAllowlistError(
                                 code = "KOTL-IR-MULTI-INDEX",
                                 span = target.span,
-                                reason = "Multi-dimensional indexing is rejected in Phase 5",
+                                reason = "Multi-dimensional indexing is rejected",
                             )
                             return
                         }
+                        // Phase 7: User-defined `operator fun set` on custom class!
+                        val assignCall = assign.assignCall
+                        if (isPhase7 && assignCall != null && target.subject.type.name != "IntArray") {
+                            if (op == "=") {
+                                lowerCall(assignCall)
+                                return
+                            } else if (target.getCall != null) {
+                                val recvAtom = lowerExpr(target.subject) ?: return
+                                val idxAtom = lowerExpr(target.indices[0]) ?: return
+                                val curVal = lowerResolvedOperatorCall(target.getCall!!, recvAtom, listOf(idxAtom)) ?: return
+                                val rhsAtom = lowerExprWithCoercion(assign.value, curVal.type) ?: return
+                                val newVal = lowerCompoundArith(op, curVal, rhsAtom, curVal.type, assign.span) ?: return
+                                lowerResolvedOperatorCall(assignCall, recvAtom, listOf(idxAtom, newVal))
+                                return
+                            }
+                        }
+
                         val arrAtom = lowerExpr(target.subject) ?: return
                         if (arrAtom.type !is IrType.IntArray) {
                             errors += IrAllowlistError(
                                 code = "KOTL-IR-INDEX-TARGET",
                                 span = target.span,
-                                reason = "Indexed assignment is only supported on IntArray in Phase 5, got ${arrAtom.type.displayName}",
+                                reason = "Indexed assignment is only supported on IntArray or classes with operator fun set, got ${arrAtom.type.displayName}",
                             )
                             return
                         }
@@ -1235,10 +2460,76 @@ object FrontendToIrLowerer {
                         errors += IrAllowlistError(
                             code = "KOTL-IR-ASSIGN-TARGET",
                             span = assign.span,
-                            reason = "Unsupported assignment target in Phase 5",
+                            reason = "Unsupported assignment target",
                         )
                     }
                 }
+            }
+
+            private fun lowerDirectAssignValue(target: CheckedExprV1, valueAtom: IrAtom, span: SourceSpan) {
+                when (target) {
+                    is CheckedVarRefV1 -> {
+                        if (target.isPropertyOfThis && ownerStructId != null) {
+                            val thisAtom = paramsByRef["this"]?.let { IrAtom.ParamRef(it.index, it.name, it.type) } ?: return
+                            val sdef = structsById[ownerStructId] ?: return
+                            val field = sdef.fields.firstOrNull { it.name == target.name } ?: return
+                            emitStmt(IrStmt.FieldSet(thisAtom, ownerStructId, field.index, ensureExactOrAssignable(valueAtom, field.type, span), span))
+                            return
+                        }
+                        val cap = captureParamRefToIndex[target.transformedRefName]
+                        if (cap != null && cap.second is IrType.MutCell) {
+                            val cellAtom = IrAtom.ParamRef(cap.first, "__cap_${cap.first}", cap.second)
+                            emitStmt(IrStmt.StoreCell(cellAtom, ensureExactOrAssignable(valueAtom, (cap.second as IrType.MutCell).inner, span), span))
+                            return
+                        }
+                        val local = resolveLocalByRef(target.transformedRefName)
+                        if (local != null) {
+                            emitStmt(IrStmt.StoreLocal(local.id, ensureExactOrAssignable(valueAtom, local.type, span), span))
+                            return
+                        }
+                        val global = irGlobalsByRef[target.transformedRefName]
+                        if (global != null) {
+                            emitStmt(IrStmt.StoreGlobal(global.id, ensureExactOrAssignable(valueAtom, global.type, span), span))
+                            return
+                        }
+                    }
+                    is CheckedNavigationV1 -> {
+                        val subj = lowerExpr(target.subject) ?: return
+                        val sType = subj.type as? IrType.StructRef ?: return
+                        val sdef = structsById[sType.structId] ?: return
+                        val field = sdef.fields.firstOrNull { it.name == target.memberName } ?: return
+                        emitStmt(IrStmt.FieldSet(subj, sType.structId, field.index, ensureExactOrAssignable(valueAtom, field.type, span), span))
+                    }
+                    else -> errors += IrAllowlistError("KOTL-IR-ASSIGN-TARGET", span, "Unsupported direct assignment target")
+                }
+            }
+
+            private fun lowerStructFieldAssign(
+                targetAtom: IrAtom,
+                structId: String,
+                fieldName: String,
+                op: String,
+                rhsExpr: CheckedExprV1,
+                span: SourceSpan,
+            ) {
+                val sdef = structsById[structId]
+                val field = sdef?.fields?.firstOrNull { it.name == fieldName }
+                if (sdef == null || field == null) {
+                    errors += IrAllowlistError("KOTL-IR-UNKNOWN-FIELD", span, "Unknown field '$fieldName' on struct '$structId'")
+                    return
+                }
+                if (!field.isMutable) {
+                    errors += IrAllowlistError("KOTL-IR-IMMUT-FIELD", span, "Cannot reassign val field '${sdef.kotlinName}.$fieldName'")
+                    return
+                }
+                val finalVal = if (op == "=") {
+                    lowerExprWithCoercion(rhsExpr, field.type) ?: return
+                } else {
+                    val curVal = evalTemp(IrExpr.FieldGet(targetAtom, structId, field.index, field.type, span))
+                    val rhsAtom = lowerExprWithCoercion(rhsExpr, field.type) ?: return
+                    lowerCompoundArith(op, curVal, rhsAtom, field.type, span) ?: return
+                }
+                emitStmt(IrStmt.FieldSet(targetAtom, structId, field.index, finalVal, span))
             }
 
             private fun lowerCompoundArith(
@@ -1269,11 +2560,40 @@ object FrontendToIrLowerer {
             }
 
             private fun lowerReturn(ret: CheckedReturnV1) {
-                if (ret.label.isNotEmpty() && ret.label != kotlinName) {
+                // M4: Match labeled return accurately against inlineReturnTargetStack from top down!
+                if (ret.label.isNotEmpty()) {
+                    var matched: InlineReturnTarget? = null
+                    for (i in inlineReturnTargetStack.size - 1 downTo 0) {
+                        if (inlineReturnTargetStack[i].label == ret.label) {
+                            matched = inlineReturnTargetStack[i]
+                            break
+                        }
+                    }
+                    if (matched != null) {
+                        val resTid = matched.resultTempId
+                        if (resTid != null && ret.value != null) {
+                            val expectedT = temps[resTid].type
+                            val atom = lowerExprWithCoercion(ret.value!!, expectedT) ?: return
+                            emitStmt(IrStmt.AssignTemp(resTid, expectedT, atom, ret.span))
+                        } else if (ret.value != null) {
+                            lowerExpr(ret.value!!)
+                        }
+                        terminate(IrTerminator.Goto(matched.exitBlockId, ret.span))
+                        return
+                    }
+                    if (ret.label != kotlinName || inlineReturnTargetStack.any { !it.allowNonLocal }) {
+                        errors += IrAllowlistError(
+                            code = "KOTL-IR-LABELED-RETURN",
+                            span = ret.span,
+                            reason = "Unmatched or unsupported labeled return '@${ret.label}'",
+                        )
+                        return
+                    }
+                } else if (inlineReturnTargetStack.any { !it.allowNonLocal }) {
                     errors += IrAllowlistError(
-                        code = "KOTL-IR-LABELED-RETURN",
+                        code = "KOTL-IR-NONLOCAL-RETURN",
                         span = ret.span,
-                        reason = "Labeled non-local return '@${ret.label}' is rejected in Phase 5",
+                        reason = "Non-local bare 'return' inside non-inline lambda is rejected; use labeled 'return@<label>'",
                     )
                     return
                 }
@@ -1300,22 +2620,14 @@ object FrontendToIrLowerer {
 
             private fun resolveLoop(label: String, span: SourceSpan, kind: String): LoopTarget? {
                 if (loopStack.isEmpty()) {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-LOOP-CONTROL",
-                        span = span,
-                        reason = "'$kind' outside of loop",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-LOOP-CONTROL", span, "'$kind' outside of loop")
                     return null
                 }
                 if (label.isEmpty()) return loopStack.last()
                 for (i in loopStack.size - 1 downTo 0) {
                     if (loopStack[i].label == label) return loopStack[i]
                 }
-                errors += IrAllowlistError(
-                    code = "KOTL-IR-LOOP-LABEL",
-                    span = span,
-                    reason = "Unknown loop label '@$label' for '$kind'",
-                )
+                errors += IrAllowlistError("KOTL-IR-LOOP-LABEL", span, "Unknown loop label '@$label' for '$kind'")
                 return null
             }
 
@@ -1395,25 +2707,17 @@ object FrontendToIrLowerer {
 
             private fun lowerFor(stmt: CheckedForV1) {
                 if (stmt.variables.size != 1) {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-FOR-DESTRUCTURE",
-                        span = stmt.span,
-                        reason = "Destructuring for-loop variables are rejected in Phase 5",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-FOR-DESTRUCTURE", stmt.span, "Destructuring for-loop variables are rejected")
                     return
                 }
                 val loopVar = stmt.variables.single()
                 val subject = stmt.subject
 
-                // 1. Check `arr.indices` -> `0 until arr.size`
+                // 1. `arr.indices` -> `0 until arr.size`
                 if (subject is CheckedNavigationV1 && subject.operator == "." && subject.memberName == "indices") {
                     val arrAtom = lowerExpr(subject.subject) ?: return
                     if (arrAtom.type !is IrType.IntArray) {
-                        errors += IrAllowlistError(
-                            code = "KOTL-IR-FOR-SUBJECT",
-                            span = subject.span,
-                            reason = "'.indices' for-loop is only supported on IntArray in Phase 5",
-                        )
+                        errors += IrAllowlistError("KOTL-IR-FOR-SUBJECT", subject.span, "'.indices' for-loop is only supported on IntArray")
                         return
                     }
                     val endAtom = evalTemp(IrExpr.ArrayLen(arrAtom, subject.span))
@@ -1432,7 +2736,7 @@ object FrontendToIrLowerer {
                     return
                 }
 
-                // 2. Check range forms: `a..b`, `a..<b`, `a until b`, `a downTo b`, `a.rangeTo(b)`, `a.until(b)`
+                // 2. Range forms: `a..b`, `a..<b`, `a until b`, `a downTo b`
                 val rangeParts = extractRange(subject)
                 if (rangeParts != null) {
                     val (startExpr, endExpr, kind) = rangeParts
@@ -1457,8 +2761,8 @@ object FrontendToIrLowerer {
                     return
                 }
 
-                // 3. Direct element iteration over `IntArray`: `for (x in arr)`
-                if (subject.type.name == "IntArray" && !subject.type.isNullable) {
+                // 3. Direct element iteration over `IntArray` (or bounded eager `List<Int>`): `for (x in arr)`
+                if ((subject.type.name == "IntArray" || (isPhase7 && subject.type.name == "List" && subject.type.arguments.singleOrNull()?.name == "Int")) && !subject.type.isNullable) {
                     val arrAtom = lowerExpr(subject) ?: return
                     if (arrAtom.type !is IrType.IntArray) return
                     val lenAtom = evalTemp(IrExpr.ArrayLen(arrAtom, subject.span))
@@ -1509,7 +2813,7 @@ object FrontendToIrLowerer {
                 errors += IrAllowlistError(
                     code = "KOTL-IR-FOR-SUBJECT",
                     span = subject.span,
-                    reason = "For-loop subject of type '${subject.type.descriptiveName()}' is rejected in Phase 5 (allowed: a..b, a until b, a..<b, a downTo b, arr.indices, IntArray)",
+                    reason = "For-loop subject of type '${subject.type.descriptiveName()}' is rejected (allowed: a..b, a until b, a..<b, a downTo b, arr.indices, IntArray)",
                 )
             }
 
@@ -1638,7 +2942,7 @@ object FrontendToIrLowerer {
 
             private fun lowerIfExpr(expr: CheckedIfV1, expectedType: IrType?): IrAtom? {
                 val resType = expectedType
-                    ?: lowerType(expr.type, expr.span, allowUnit = true, allowArray = true)
+                    ?: lowerType(expr.type, expr.span, allowUnit = true, allowArray = true, typeSubst = typeSubst)
                     ?: return null
                 if (resType === IrType.UNIT || resType === IrType.VOID) {
                     lowerIfStmt(expr)
@@ -1682,7 +2986,7 @@ object FrontendToIrLowerer {
 
             private fun lowerWhenExpr(expr: CheckedWhenV1, expectedType: IrType?): IrAtom? {
                 val resType = expectedType
-                    ?: lowerType(expr.type, expr.span, allowUnit = true, allowArray = true)
+                    ?: lowerType(expr.type, expr.span, allowUnit = true, allowArray = true, typeSubst = typeSubst)
                     ?: return null
                 if (resType === IrType.UNIT || resType === IrType.VOID) {
                     lowerWhenImpl(expr, resultType = null)
@@ -1696,11 +3000,12 @@ object FrontendToIrLowerer {
                 try {
                     val subjectAtom = expr.subjectExpr?.let { subExpr ->
                         val atom = lowerExpr(subExpr) ?: return null
-                        if (!atom.type.isScalarValue()) {
+                        val allowedSubj = atom.type.isScalarValue() || (isPhase7 && (atom.type is IrType.StrView || atom.type is IrType.Nullable))
+                        if (!allowedSubj) {
                             errors += IrAllowlistError(
                                 code = "KOTL-IR-WHEN-SUBJECT",
                                 span = subExpr.span,
-                                reason = "'when' subject must be a scalar value in Phase 5, got ${atom.type.displayName}",
+                                reason = "'when' subject type ${atom.type.displayName} is not supported",
                             )
                             return null
                         }
@@ -1746,28 +3051,18 @@ object FrontendToIrLowerer {
                         val nextEntryId = allocBlockId()
 
                         for ((cIdx, cond) in entry.conditions.withIndex()) {
-                            // M3: Strictly require Regular scalar conditions with zero hidden convention calls.
                             if (cond.testKind != "Regular" || cond.call != null) {
                                 errors += IrAllowlistError(
                                     code = "KOTL-IR-WHEN-COND",
                                     span = cond.span,
-                                    reason = "'when' condition kind '${cond.testKind}' (call=${cond.call?.targetId}) is rejected in Phase 5 (only Regular scalar comparisons and else allowed)",
+                                    reason = "'when' condition kind '${cond.testKind}' (call=${cond.call?.targetId}) is rejected",
                                 )
                                 return null
                             }
                             val condExpr = cond.expression ?: continue
                             val matchAtom: IrAtom = if (subjectAtom != null) {
-                                // H4: Coerce only integer literals (never arbitrary Int expressions) to Long.
                                 val rhs = lowerExprWithCoercion(condExpr, subjectAtom.type) ?: return null
-                                if (subjectAtom.type != rhs.type) {
-                                    errors += IrAllowlistError(
-                                        code = "KOTL-IR-WHEN-TYPE",
-                                        span = cond.span,
-                                        reason = "'when' condition type ${rhs.type.displayName} does not match subject type ${subjectAtom.type.displayName}",
-                                    )
-                                    return null
-                                }
-                                val cmp = evalTemp(IrExpr.Binary(IrBinaryOp.EQ, subjectAtom, rhs, IrType.BOOL, cond.span))
+                                val cmp = lowerEqualityAtoms(subjectAtom, rhs, negate = false, span = cond.span) ?: return null
                                 if (cond.isNegated) evalTemp(IrExpr.Unary(IrUnaryOp.NOT, cmp, IrType.BOOL, cond.span)) else cmp
                             } else {
                                 val b = lowerExprWithCoercion(condExpr, IrType.BOOL) ?: return null
@@ -1818,7 +3113,10 @@ object FrontendToIrLowerer {
             }
 
             fun lowerExprWithCoercion(expr: CheckedExprV1, expectedType: IrType): IrAtom? {
-                // H4: Strictly coerce ONLY compile-time integer literals (not arbitrary expressions).
+                // Phase 7: `null` literal coerced to expected `Nullable(T)`!
+                if (isPhase7 && expr is CheckedNullLiteralV1 && expectedType is IrType.Nullable) {
+                    return IrAtom.ConstNull(expectedType.inner)
+                }
                 if (expectedType === IrType.I64 && expr is CheckedIntLiteralV1) {
                     return IrAtom.ConstI64(expr.value.toLong())
                 }
@@ -1834,9 +3132,22 @@ object FrontendToIrLowerer {
                         return IrAtom.ConstI64(-inner.value.toLong())
                     }
                 }
+                // Phase 7: Non-null expression coerced to expected `Nullable(T)`!
+                if (isPhase7 && expectedType is IrType.Nullable && expr !is CheckedIfV1 && expr !is CheckedWhenV1 && expr !is CheckedElvisV1) {
+                    if (expr is CheckedIntLiteralV1 && expectedType.inner === IrType.I64) {
+                        return evalTemp(IrExpr.WrapNullable(IrAtom.ConstI64(expr.value.toLong()), IrType.I64, expr.span))
+                    }
+                    val atom = lowerExpr(expr) ?: return null
+                    if (atom.type.isAssignableTo(expectedType)) return atom
+                    if (atom.type.isAssignableTo(expectedType.inner)) {
+                        return evalTemp(IrExpr.WrapNullable(atom, expectedType.inner, expr.span))
+                    }
+                    return ensureExactOrAssignable(atom, expectedType, expr.span)
+                }
                 val atom = when (expr) {
                     is CheckedIfV1 -> lowerIfExpr(expr, expectedType)
                     is CheckedWhenV1 -> lowerWhenExpr(expr, expectedType)
+                    is CheckedElvisV1 -> lowerElvis(expr, expectedType)
                     else -> lowerExpr(expr)
                 } ?: return null
                 return ensureExactOrAssignable(atom, expectedType, expr.span)
@@ -1844,6 +3155,9 @@ object FrontendToIrLowerer {
 
             private fun ensureExactOrAssignable(atom: IrAtom, expectedType: IrType, span: SourceSpan): IrAtom {
                 if (atom.type.isAssignableTo(expectedType)) return atom
+                if (isPhase7 && expectedType is IrType.Nullable && atom.type.isAssignableTo(expectedType.inner)) {
+                    return evalTemp(IrExpr.WrapNullable(atom, expectedType.inner, span))
+                }
                 errors += IrAllowlistError(
                     code = "KOTL-IR-TYPE-MISMATCH",
                     span = span,
@@ -1859,44 +3173,40 @@ object FrontendToIrLowerer {
                 is CheckedULongLiteralV1 -> IrAtom.ConstU64(expr.value)
                 is CheckedBooleanLiteralV1 -> IrAtom.ConstBool(expr.value)
                 is CheckedFloatLiteralV1 -> {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-NO-FLOAT",
-                        span = expr.span,
-                        reason = "Float literal '${expr.value}f' is rejected under no-float profile",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-NO-FLOAT", expr.span, "Float literal '${expr.value}f' is rejected under no-float profile")
                     null
                 }
                 is CheckedDoubleLiteralV1 -> {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-NO-FLOAT",
-                        span = expr.span,
-                        reason = "Double literal '${expr.value}' is rejected under no-float profile",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-NO-FLOAT", expr.span, "Double literal '${expr.value}' is rejected under no-float profile")
                     null
                 }
                 is CheckedCharLiteralV1 -> {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-CHAR-UNSUPPORTED",
-                        span = expr.span,
-                        reason = "Char literals are outside the Phase 5 allowlist",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-CHAR-UNSUPPORTED", expr.span, "Char literals are outside the allowlist")
                     null
                 }
-                is CheckedStringLiteralV1, is CheckedStringTemplateV1 -> {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-STRING-UNSUPPORTED",
-                        span = expr.span,
-                        reason = "Strings and string templates are rejected in Phase 5",
-                    )
-                    null
+                is CheckedStringLiteralV1 -> {
+                    if (!isPhase7) {
+                        errors += IrAllowlistError("KOTL-IR-STRING-UNSUPPORTED", expr.span, "Strings and string templates are rejected in Phase 5")
+                        null
+                    } else {
+                        internStringLiteral(expr.value)
+                    }
+                }
+                is CheckedStringTemplateV1 -> {
+                    if (!isPhase7) {
+                        errors += IrAllowlistError("KOTL-IR-STRING-UNSUPPORTED", expr.span, "Strings and string templates are rejected in Phase 5")
+                        null
+                    } else {
+                        lowerStringTemplate(expr)
+                    }
                 }
                 is CheckedNullLiteralV1 -> {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-NULL-UNSUPPORTED",
-                        span = expr.span,
-                        reason = "Null literals and nullable references are rejected in Phase 5",
-                    )
-                    null
+                    if (!isPhase7) {
+                        errors += IrAllowlistError("KOTL-IR-NULL-UNSUPPORTED", expr.span, "Null literals and nullable references are rejected in Phase 5")
+                        null
+                    } else {
+                        IrAtom.ConstNull(IrType.I32)
+                    }
                 }
                 is CheckedVarRefV1 -> lowerVarRef(expr)
                 is CheckedUnaryOpV1 -> lowerUnary(expr)
@@ -1908,82 +3218,259 @@ object FrontendToIrLowerer {
                 is CheckedIfV1 -> lowerIfExpr(expr, expectedType = null)
                 is CheckedWhenV1 -> lowerWhenExpr(expr, expectedType = null)
                 is CheckedBlockExprV1 -> lowerBlockValue(expr.block, expectedType = null)
+                is CheckedElvisV1 -> {
+                    if (!isPhase7) {
+                        errors += IrAllowlistError("KOTL-IR-ELVIS-UNSUPPORTED", expr.span, "Elvis operator '?:' (nullable) is rejected in Phase 5")
+                        null
+                    } else {
+                        lowerElvis(expr, expectedType = null)
+                    }
+                }
                 is CheckedLambdaV1 -> {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-LAMBDA-UNSUPPORTED",
-                        span = expr.span,
-                        reason = "Lambdas and closures are rejected in Phase 5",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-LAMBDA-UNSUPPORTED", expr.span, "Escaping standalone lambda expression is rejected")
                     null
                 }
                 is CheckedThrowV1 -> {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-THROW-UNSUPPORTED",
-                        span = expr.span,
-                        reason = "'throw' is rejected in Phase 5",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-THROW-UNSUPPORTED", expr.span, "'throw' is rejected")
                     null
                 }
                 is CheckedTryV1 -> {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-TRY-UNSUPPORTED",
-                        span = expr.span,
-                        reason = "'try'/'catch'/'finally' is rejected in Phase 5",
-                    )
-                    null
-                }
-                is CheckedElvisV1 -> {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-ELVIS-UNSUPPORTED",
-                        span = expr.span,
-                        reason = "Elvis operator '?:' (nullable) is rejected in Phase 5",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-TRY-UNSUPPORTED", expr.span, "'try'/'catch'/'finally' is rejected")
                     null
                 }
                 is CheckedAsOpV1 -> {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-CAST-UNSUPPORTED",
-                        span = expr.span,
-                        reason = "Dynamic cast '${if (expr.isSafe) "as?" else "as"}' is rejected in Phase 5",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-CAST-UNSUPPORTED", expr.span, "Dynamic cast '${if (expr.isSafe) "as?" else "as"}' is rejected")
                     null
                 }
                 is CheckedUnsupportedExprV1 -> {
+                    errors += IrAllowlistError("KOTL-IR-UNSUPPORTED-EXPR", expr.span, "Unsupported expression '${expr.nodeKind}': ${expr.detail}")
+                    null
+                }
+            }
+
+            // =====================================================================
+            // Phase 7: Bounded String Templates (`"hits=$n"`, `"µV=$v"`)
+            // =====================================================================
+            private fun lowerStringTemplate(tpl: CheckedStringTemplateV1): IrAtom? {
+                if (tpl.parts.isEmpty()) return internStringLiteral("")
+                if (tpl.parts.all { it is CheckedStringLiteralV1 }) {
+                    val joined = tpl.parts.joinToString("") { (it as CheckedStringLiteralV1).value }
+                    return internStringLiteral(joined)
+                }
+                val partAtoms = mutableListOf<IrAtom>()
+                var worstCaseBytes = 0L
+                for (part in tpl.parts) {
+                    val atom = lowerExpr(part) ?: return null
+                    val maxB = worstCaseFormattedBytes(atom, part.span) ?: return null
+                    worstCaseBytes += maxB
+                    partAtoms += atom
+                }
+                if (worstCaseBytes > config.maxFormattedStringBytes.toLong()) {
                     errors += IrAllowlistError(
-                        code = "KOTL-IR-UNSUPPORTED-EXPR",
-                        span = expr.span,
-                        reason = "Unsupported expression '${expr.nodeKind}': ${expr.detail}",
+                        code = StorageDiagnosticCodes.STRING_OUTPUT_CAPACITY_EXCEEDED,
+                        span = tpl.span,
+                        reason = "Bounded string template worst-case length ($worstCaseBytes B) exceeds maxFormattedStringBytes (${config.maxFormattedStringBytes} B); implicit truncation is forbidden",
+                    )
+                    return null
+                }
+                val cap = worstCaseBytes.toInt().coerceAtLeast(1)
+                val slotId = byteBufSlots.size
+                byteBufSlots += IrByteBufSlot(slotId, cap, tpl.span)
+                val strType = IrType.StrView(maxByteLength = cap)
+                val destTid = newTemp(strType)
+                emitStmt(IrStmt.FormatString(slotId, cap, partAtoms, destTid, tpl.span))
+                maxStrBytesByTempId[destTid] = cap
+                return IrAtom.TempRef(destTid, strType)
+            }
+
+            private fun worstCaseFormattedBytes(atom: IrAtom, span: SourceSpan): Long? = when (val t = atom.type) {
+                IrType.I32 -> 11L // "-2147483648"
+                IrType.I64 -> 20L // "-9223372036854775808"
+                IrType.U32 -> 10L // "4294967295"
+                IrType.U64 -> 20L // "18446744073709551615"
+                IrType.BOOL -> 5L // "false"
+                is IrType.StrView -> {
+                    val known = maxStrBytesOf(atom)
+                    if (known == null) {
+                        errors += IrAllowlistError(
+                            code = StorageDiagnosticCodes.STRING_OUTPUT_CAPACITY_EXCEEDED,
+                            span = span,
+                            reason = "Cannot format unbounded String operand into fixed stack buffer (no compile-time max byte length)",
+                        )
+                        null
+                    } else {
+                        known.toLong()
+                    }
+                }
+                is IrType.Nullable -> {
+                    val innerMax = when (t.inner) {
+                        IrType.I32 -> 11L
+                        IrType.I64 -> 20L
+                        IrType.U32 -> 10L
+                        IrType.U64 -> 20L
+                        IrType.BOOL -> 5L
+                        is IrType.StrView -> t.inner.maxByteLength?.toLong()
+                        else -> null
+                    }
+                    if (innerMax == null) {
+                        errors += IrAllowlistError(
+                            code = StorageDiagnosticCodes.STRING_OUTPUT_CAPACITY_EXCEEDED,
+                            span = span,
+                            reason = "Cannot format nullable type '${t.displayName}' into bounded stack buffer",
+                        )
+                        null
+                    } else {
+                        maxOf(4L, innerMax) // "null" is 4 bytes
+                    }
+                }
+                else -> {
+                    errors += IrAllowlistError(
+                        code = StorageDiagnosticCodes.STRING_OUTPUT_CAPACITY_EXCEEDED,
+                        span = span,
+                        reason = "String template part of type '${t.displayName}' has no bounded formatting contract",
                     )
                     null
                 }
             }
 
-            // C1 & C2: Strict `transformedRefName` resolution across tiers with isolated default-arg scope.
-            private fun lowerVarRef(ref: CheckedVarRefV1): IrAtom? {
-                if (ref.isPropertyOfThis) {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-THIS-PROP",
-                        span = ref.span,
-                        reason = "Member property reference '${ref.name}' is rejected in Phase 5",
-                    )
-                    return null
+            // =====================================================================
+            // Phase 7: Elvis `primary ?: fallback` (short-circuiting, M1 Unit + bare null)
+            // =====================================================================
+            private fun lowerElvis(expr: CheckedElvisV1, expectedType: IrType?): IrAtom? {
+                // M1: Bare `null ?: rhs` evaluates fallback directly without forcing Nothing? -> Nullable(I32)!
+                if (expr.primary is CheckedNullLiteralV1) {
+                    return if (expectedType != null) lowerExprWithCoercion(expr.fallback, expectedType) else lowerExpr(expr.fallback)
                 }
+                val pAtom = lowerExpr(expr.primary) ?: return null
+                val pType = pAtom.type
+                if (pType !is IrType.Nullable) {
+                    // Primary is already statically non-null; fallback is never evaluated.
+                    return if (expectedType != null) ensureExactOrAssignable(pAtom, expectedType, expr.span) else pAtom
+                }
+                val resChecked = substituteType(expr.type, typeSubst)
+                val resType = expectedType
+                    ?: if (resChecked.name == "Unit" || pType.inner === IrType.UNIT) IrType.UNIT
+                    else lowerType(resChecked, expr.span, allowUnit = true, allowArray = false, typeSubst = typeSubst, packageHint = packageName)
+                    ?: pType.inner
+                val isUnitRes = resType === IrType.UNIT || resType === IrType.VOID
+                val isNullAtom = evalTemp(IrExpr.IsNull(pAtom, expr.span))
+                val nullBlk = allocBlockId()
+                val nonNullBlk = allocBlockId()
+                val mergeBlk = allocBlockId()
+                terminate(IrTerminator.Branch(isNullAtom, nullBlk, nonNullBlk, expr.span))
+
+                if (isUnitRes) {
+                    startBlock(nonNullBlk, "elvis_nonnull")
+                    terminate(IrTerminator.Goto(mergeBlk, expr.span))
+
+                    startBlock(nullBlk, "elvis_fallback")
+                    lowerExpr(expr.fallback)
+                    if (blockOpen) terminate(IrTerminator.Goto(mergeBlk, expr.span))
+
+                    startBlock(mergeBlk, "elvis_merge")
+                    return IrAtom.ConstUnit
+                }
+
+                val resTemp = newTemp(resType)
+                startBlock(nonNullBlk, "elvis_nonnull")
+                val unwrapped = evalTemp(IrExpr.UnwrapNullable(pAtom, checked = false, expr.span))
+                val nonNullVal = ensureExactOrAssignable(unwrapped, resType, expr.span)
+                emitStmt(IrStmt.AssignTemp(resTemp, resType, nonNullVal, expr.span))
+                terminate(IrTerminator.Goto(mergeBlk, expr.span))
+
+                startBlock(nullBlk, "elvis_fallback")
+                val fbAtom = lowerExprWithCoercion(expr.fallback, resType)
+                if (blockOpen && fbAtom != null) {
+                    emitStmt(IrStmt.AssignTemp(resTemp, resType, fbAtom, expr.fallback.span))
+                    terminate(IrTerminator.Goto(mergeBlk, expr.span))
+                } else if (blockOpen) {
+                    terminate(IrTerminator.Fault(IrFaultKind.UNREACHABLE, "Missing Elvis fallback", expr.span))
+                }
+
+                startBlock(mergeBlk, "elvis_merge")
+                return IrAtom.TempRef(resTemp, resType)
+            }
+
+            // =====================================================================
+            // Variable References (including `this`, member props, captured cells, smart casts)
+            // =====================================================================
+            private fun lowerVarRef(ref: CheckedVarRefV1): IrAtom? {
+                // Phase 7 + M2: Implicit member property read (`x` inside class method OR member default arg!)
+                if (ref.isPropertyOfThis) {
+                    if (!isPhase7) {
+                        errors += IrAllowlistError("KOTL-IR-THIS-PROP", ref.span, "Member property reference '${ref.name}' is rejected in Phase 5")
+                        return null
+                    }
+                    val activeDefault = defaultEvalStack.lastOrNull()
+                    val thisAtom = activeDefault?.calleeParamsByRef?.get("this")
+                        ?: paramsByRef["this"]?.let { IrAtom.ParamRef(it.index, it.name, it.type) }
+                    val targetStructId = when (val tt = thisAtom?.type) {
+                        is IrType.StructVal -> tt.structId
+                        is IrType.StructRef -> tt.structId
+                        else -> ownerStructId
+                    }
+                    if (thisAtom == null || targetStructId == null) {
+                        errors += IrAllowlistError("KOTL-IR-THIS-PROP", ref.span, "Member property reference '${ref.name}' has no receiver 'this'")
+                        return null
+                    }
+                    val sdef = structsById[targetStructId] ?: return null
+                    val field = sdef.fields.firstOrNull { it.name == ref.name }
+                    if (field == null) {
+                        errors += IrAllowlistError("KOTL-IR-UNKNOWN-FIELD", ref.span, "Unknown member property '${sdef.kotlinName}.${ref.name}'")
+                        return null
+                    }
+                    val raw = evalTemp(IrExpr.FieldGet(thisAtom, targetStructId, field.index, field.type, ref.span))
+                    return maybeSmartCastUnwrap(raw, ref.type, ref.span)
+                }
+
+                // Inline lambda parameter binding (e.g. `it` inside fused sequence / forEach / inlined lambda)
+                resolveInlineParam(ref.transformedRefName)?.let { atom ->
+                    return maybeSmartCastUnwrap(atom, ref.type, ref.span)
+                }
+
+                // Phase 7: Captured variable passed into specialized callee
+                val capEntry = captureParamRefToIndex[ref.transformedRefName]
+                if (capEntry != null) {
+                    val paramAtom = IrAtom.ParamRef(capEntry.first, "__cap_${capEntry.first}", capEntry.second)
+                    val loaded = if (capEntry.second is IrType.MutCell) {
+                        evalTemp(IrExpr.LoadCell(paramAtom, ref.span))
+                    } else {
+                        paramAtom
+                    }
+                    return maybeSmartCastUnwrap(loaded, ref.type, ref.span)
+                }
+
+                // Local variable
                 resolveLocalByRef(ref.transformedRefName)?.let { local ->
                     val atom = IrAtom.LocalRef(local.id, local.name, local.type)
-                    return if (local.isMutable) evalTemp(IrExpr.Atom(atom, ref.span)) else atom
+                    val loaded = if (local.isMutable) evalTemp(IrExpr.Atom(atom, ref.span)) else atom
+                    return maybeSmartCastUnwrap(loaded, ref.type, ref.span)
                 }
+
                 val activeDefault = defaultEvalStack.lastOrNull()
                 if (activeDefault != null) {
-                    activeDefault.calleeParamsByRef[ref.transformedRefName]?.let { return it }
+                    activeDefault.calleeParamsByRef[ref.transformedRefName]?.let { atom ->
+                        return maybeSmartCastUnwrap(atom, ref.type, ref.span)
+                    }
                 } else {
                     paramsByRef[ref.transformedRefName]?.let { p ->
-                        return IrAtom.ParamRef(p.index, p.name, p.type)
+                        val atom = IrAtom.ParamRef(p.index, p.name, p.type)
+                        return maybeSmartCastUnwrap(atom, ref.type, ref.span)
+                    }
+                    // Also handle `this` by name when receiver param exists
+                    if (ref.name == "this") {
+                        paramsByRef["this"]?.let { p ->
+                            return IrAtom.ParamRef(p.index, p.name, p.type)
+                        }
                     }
                 }
+
                 irGlobalsByRef[ref.transformedRefName]?.let { g ->
                     val atom = IrAtom.GlobalRef(g.id, g.type)
-                    return if (g.isMutable) evalTemp(IrExpr.Atom(atom, ref.span)) else atom
+                    val loaded = if (g.isMutable) evalTemp(IrExpr.Atom(atom, ref.span)) else atom
+                    return maybeSmartCastUnwrap(loaded, ref.type, ref.span)
                 }
+
                 errors += IrAllowlistError(
                     code = "KOTL-IR-UNRESOLVED-VAR",
                     span = ref.span,
@@ -1992,32 +3479,44 @@ object FrontendToIrLowerer {
                 return null
             }
 
+            /**
+             * Kotlin smart-cast unwrap: when the declared variable/param has IR type `Nullable(T)`
+             * and `SemanticAnalyzer` narrowed this reference to non-nullable `T` (`!refType.isNullable`).
+             */
+            private fun maybeSmartCastUnwrap(atom: IrAtom, refType: CheckedTypeV1, span: SourceSpan): IrAtom {
+                if (!isPhase7) return atom
+                val resolvedRef = substituteType(refType, typeSubst)
+                if (atom.type is IrType.Nullable && !resolvedRef.isNullable && resolvedRef.name != "<Unknown>") {
+                    return evalTemp(IrExpr.UnwrapNullable(atom, checked = false, span))
+                }
+                return atom
+            }
+
             private fun lowerUnary(expr: CheckedUnaryOpV1): IrAtom? {
                 if (expr.operatorCall != null) {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-UNARY-OVERLOAD",
-                        span = expr.span,
-                        reason = "Operator-overloaded unary '${expr.operator}' is rejected in Phase 5",
-                    )
-                    return null
+                    if (!isPhase7) {
+                        errors += IrAllowlistError("KOTL-IR-UNARY-OVERLOAD", expr.span, "Operator-overloaded unary '${expr.operator}' is rejected in Phase 5")
+                        return null
+                    }
+                    return lowerCall(expr.operatorCall!!)
                 }
                 when (expr.operator) {
                     "!!" -> {
-                        errors += IrAllowlistError(
-                            code = "KOTL-IR-NULL-ASSERT",
-                            span = expr.span,
-                            reason = "Non-null assertion '!!' is rejected in Phase 5",
-                        )
-                        return null
+                        if (!isPhase7) {
+                            errors += IrAllowlistError("KOTL-IR-NULL-ASSERT", expr.span, "Non-null assertion '!!' is rejected in Phase 5")
+                            return null
+                        }
+                        val operand = lowerExpr(expr.operand) ?: return null
+                        return if (operand.type is IrType.Nullable) {
+                            evalTemp(IrExpr.UnwrapNullable(operand, checked = true, expr.span))
+                        } else {
+                            operand
+                        }
                     }
                     "+" -> {
                         val operand = lowerExpr(expr.operand) ?: return null
                         if (!operand.type.isSignedInt()) {
-                            errors += IrAllowlistError(
-                                code = "KOTL-IR-UNARY-TYPE",
-                                span = expr.span,
-                                reason = "Unary '+' requires signed integer, got ${operand.type.displayName}",
-                            )
+                            errors += IrAllowlistError("KOTL-IR-UNARY-TYPE", expr.span, "Unary '+' requires signed integer, got ${operand.type.displayName}")
                             return null
                         }
                         return operand
@@ -2029,11 +3528,7 @@ object FrontendToIrLowerer {
                         }
                         val operand = lowerExpr(opd) ?: return null
                         if (!operand.type.isSignedInt()) {
-                            errors += IrAllowlistError(
-                                code = "KOTL-IR-UNARY-TYPE",
-                                span = expr.span,
-                                reason = "Unary '-' requires signed integer, got ${operand.type.displayName}",
-                            )
+                            errors += IrAllowlistError("KOTL-IR-UNARY-TYPE", expr.span, "Unary '-' requires signed integer, got ${operand.type.displayName}")
                             return null
                         }
                         return evalTemp(IrExpr.Unary(IrUnaryOp.NEG, operand, operand.type, expr.span))
@@ -2048,11 +3543,7 @@ object FrontendToIrLowerer {
                         return lowerIncDec(expr.operand, binOp, isPre, expr.span)
                     }
                     else -> {
-                        errors += IrAllowlistError(
-                            code = "KOTL-IR-UNARY-OP",
-                            span = expr.span,
-                            reason = "Unsupported unary operator '${expr.operator}'",
-                        )
+                        errors += IrAllowlistError("KOTL-IR-UNARY-OP", expr.span, "Unsupported unary operator '${expr.operator}'")
                         return null
                     }
                 }
@@ -2070,26 +3561,37 @@ object FrontendToIrLowerer {
                     IrType.U32 -> IrAtom.ConstU32(1u)
                     IrType.U64 -> IrAtom.ConstU64(1uL)
                     else -> {
-                        errors += IrAllowlistError(
-                            code = "KOTL-IR-INCDEC-TYPE",
-                            span = span,
-                            reason = "Increment/decrement requires integer type, got ${t.displayName}",
-                        )
+                        errors += IrAllowlistError("KOTL-IR-INCDEC-TYPE", span, "Increment/decrement requires integer type, got ${t.displayName}")
                         null
                     }
                 }
 
                 return when (operand) {
                     is CheckedVarRefV1 -> {
-                        // C2: Strictly resolve by transformedRefName (locals -> globals).
+                        if (isPhase7 && operand.isPropertyOfThis && ownerStructId != null) {
+                            val thisAtom = paramsByRef["this"]?.let { IrAtom.ParamRef(it.index, it.name, it.type) } ?: return null
+                            val sdef = structsById[ownerStructId] ?: return null
+                            val field = sdef.fields.firstOrNull { it.name == operand.name } ?: return null
+                            val one = oneOf(field.type) ?: return null
+                            val oldAtom = evalTemp(IrExpr.FieldGet(thisAtom, ownerStructId, field.index, field.type, span))
+                            val newAtom = evalTemp(IrExpr.Binary(op, oldAtom, one, field.type, span))
+                            emitStmt(IrStmt.FieldSet(thisAtom, ownerStructId, field.index, newAtom, span))
+                            return if (isPre) newAtom else oldAtom
+                        }
+                        val cap = captureParamRefToIndex[operand.transformedRefName]
+                        if (cap != null && cap.second is IrType.MutCell) {
+                            val cellAtom = IrAtom.ParamRef(cap.first, "__cap_${cap.first}", cap.second)
+                            val t = (cap.second as IrType.MutCell).inner
+                            val one = oneOf(t) ?: return null
+                            val oldAtom = evalTemp(IrExpr.LoadCell(cellAtom, span))
+                            val newAtom = evalTemp(IrExpr.Binary(op, oldAtom, one, t, span))
+                            emitStmt(IrStmt.StoreCell(cellAtom, newAtom, span))
+                            return if (isPre) newAtom else oldAtom
+                        }
                         val local = resolveLocalByRef(operand.transformedRefName)
                         val global = if (local == null) irGlobalsByRef[operand.transformedRefName] else null
                         if (local == null && global == null) {
-                            errors += IrAllowlistError(
-                                code = "KOTL-IR-INCDEC-TARGET",
-                                span = span,
-                                reason = "Unresolved inc/dec target '${operand.name}' (ref='${operand.transformedRefName}')",
-                            )
+                            errors += IrAllowlistError("KOTL-IR-INCDEC-TARGET", span, "Unresolved inc/dec target '${operand.name}'")
                             return null
                         }
                         val t = local?.type ?: global!!.type
@@ -2108,22 +3610,29 @@ object FrontendToIrLowerer {
                         }
                         if (isPre) newAtom else oldAtom
                     }
+                    is CheckedNavigationV1 -> {
+                        if (!isPhase7 || operand.operator != ".") {
+                            errors += IrAllowlistError("KOTL-IR-INCDEC-TARGET", span, "Unsupported inc/dec target")
+                            return null
+                        }
+                        val subj = lowerExpr(operand.subject) ?: return null
+                        val sType = subj.type as? IrType.StructRef ?: return null
+                        val sdef = structsById[sType.structId] ?: return null
+                        val field = sdef.fields.firstOrNull { it.name == operand.memberName } ?: return null
+                        val one = oneOf(field.type) ?: return null
+                        val oldAtom = evalTemp(IrExpr.FieldGet(subj, sType.structId, field.index, field.type, span))
+                        val newAtom = evalTemp(IrExpr.Binary(op, oldAtom, one, field.type, span))
+                        emitStmt(IrStmt.FieldSet(subj, sType.structId, field.index, newAtom, span))
+                        if (isPre) newAtom else oldAtom
+                    }
                     is CheckedIndexOpV1 -> {
                         if (operand.indices.size != 1) {
-                            errors += IrAllowlistError(
-                                code = "KOTL-IR-MULTI-INDEX",
-                                span = span,
-                                reason = "Multi-dimensional indexed inc/dec is rejected in Phase 5",
-                            )
+                            errors += IrAllowlistError("KOTL-IR-MULTI-INDEX", span, "Multi-dimensional indexed inc/dec is rejected")
                             return null
                         }
                         val arrAtom = lowerExpr(operand.subject) ?: return null
                         if (arrAtom.type !is IrType.IntArray) {
-                            errors += IrAllowlistError(
-                                code = "KOTL-IR-INCDEC-TARGET",
-                                span = span,
-                                reason = "Indexed inc/dec is only supported on IntArray",
-                            )
+                            errors += IrAllowlistError("KOTL-IR-INCDEC-TARGET", span, "Indexed inc/dec is only supported on IntArray")
                             return null
                         }
                         val idxAtom = lowerExprWithCoercion(operand.indices[0], IrType.I32) ?: return null
@@ -2133,11 +3642,7 @@ object FrontendToIrLowerer {
                         if (isPre) newAtom else oldAtom
                     }
                     else -> {
-                        errors += IrAllowlistError(
-                            code = "KOTL-IR-INCDEC-TARGET",
-                            span = span,
-                            reason = "Unsupported inc/dec target",
-                        )
+                        errors += IrAllowlistError("KOTL-IR-INCDEC-TARGET", span, "Unsupported inc/dec target")
                         null
                     }
                 }
@@ -2148,28 +3653,71 @@ object FrontendToIrLowerer {
                 if (expr.operator == "||") return lowerShortCircuitOr(expr)
 
                 if (expr.operator == "===" || expr.operator == "!==") {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-REF-EQ",
-                        span = expr.span,
-                        reason = "Referential equality '${expr.operator}' is rejected in Phase 5",
-                    )
+                    if (!isPhase7) {
+                        errors += IrAllowlistError("KOTL-IR-REF-EQ", expr.span, "Referential equality '${expr.operator}' is rejected in Phase 5")
+                        return null
+                    }
+                    val left = lowerExpr(expr.left) ?: return null
+                    val right = lowerExpr(expr.right) ?: return null
+                    if (left.type is IrType.StructRef && left.type == right.type) {
+                        val op = if (expr.operator == "===") IrBinaryOp.EQ else IrBinaryOp.NE
+                        return evalTemp(IrExpr.Binary(op, left, right, IrType.BOOL, expr.span))
+                    }
+                    errors += IrAllowlistError("KOTL-IR-REF-EQ", expr.span, "Referential equality '${expr.operator}' unsupported on (${left.type.displayName}, ${right.type.displayName})")
                     return null
                 }
 
+                // Handle user-defined operator functions (`+`, `-`, `*`, `/`, `%`, `compareTo`)!
                 if (expr.operatorCall != null) {
                     val call = expr.operatorCall!!
                     val isPrimitiveBuiltinCompare =
                         expr.operator in setOf("<", "<=", ">", ">=") &&
                             call.functionName == "compareTo" &&
                             call.transformedRefName !in allFunctionsByRef &&
+                            call.targetId !in memberMethodById &&
                             call.ownerTypeName in setOf("Int", "Long", "UInt", "ULong")
                     if (!isPrimitiveBuiltinCompare) {
-                        errors += IrAllowlistError(
-                            code = "KOTL-IR-BINARY-OVERLOAD",
-                            span = expr.span,
-                            reason = "Operator-overloaded binary '${expr.operator}' (${call.targetId}) is rejected in Phase 5",
-                        )
-                        return null
+                        if (!isPhase7) {
+                            errors += IrAllowlistError("KOTL-IR-BINARY-OVERLOAD", expr.span, "Operator-overloaded binary '${expr.operator}' (${call.targetId}) is rejected in Phase 5")
+                            return null
+                        }
+                        if (expr.operator in setOf("<", "<=", ">", ">=") && call.functionName == "compareTo") {
+                            val cmpVal = lowerCall(call) ?: return null
+                            val cmpOp = when (expr.operator) {
+                                "<" -> IrBinaryOp.LT
+                                "<=" -> IrBinaryOp.LE
+                                ">" -> IrBinaryOp.GT
+                                else -> IrBinaryOp.GE
+                            }
+                            return evalTemp(IrExpr.Binary(cmpOp, cmpVal, IrAtom.ConstI32(0), IrType.BOOL, expr.span))
+                        }
+                        return lowerCall(call)
+                    }
+                }
+
+                // Phase 7: Special null comparison `x == null` / `null == x` / `x != null` / `null != x`
+                if (isPhase7 && (expr.operator == "==" || expr.operator == "!=")) {
+                    val negate = expr.operator == "!="
+                    if (expr.left is CheckedNullLiteralV1 && expr.right is CheckedNullLiteralV1) {
+                        return IrAtom.ConstBool(!negate)
+                    }
+                    if (expr.right is CheckedNullLiteralV1) {
+                        val l = lowerExpr(expr.left) ?: return null
+                        return if (l.type is IrType.Nullable) {
+                            val isN = evalTemp(IrExpr.IsNull(l, expr.span))
+                            if (negate) evalTemp(IrExpr.Unary(IrUnaryOp.NOT, isN, IrType.BOOL, expr.span)) else isN
+                        } else {
+                            IrAtom.ConstBool(negate)
+                        }
+                    }
+                    if (expr.left is CheckedNullLiteralV1) {
+                        val r = lowerExpr(expr.right) ?: return null
+                        return if (r.type is IrType.Nullable) {
+                            val isN = evalTemp(IrExpr.IsNull(r, expr.span))
+                            if (negate) evalTemp(IrExpr.Unary(IrUnaryOp.NOT, isN, IrType.BOOL, expr.span)) else isN
+                        } else {
+                            IrAtom.ConstBool(negate)
+                        }
                     }
                 }
 
@@ -2199,29 +3747,160 @@ object FrontendToIrLowerer {
                         }
                         evalTemp(IrExpr.Binary(binOp, l, r, IrType.BOOL, expr.span))
                     }
-                    "==", "!=" -> {
-                        // H4: Require identical scalar types for `==`/`!=` (prevents silent Int==Long divergence).
-                        val binOp = if (expr.operator == "==") IrBinaryOp.EQ else IrBinaryOp.NE
-                        if (left.type == right.type && left.type.isScalarValue()) {
-                            evalTemp(IrExpr.Binary(binOp, left, right, IrType.BOOL, expr.span))
-                        } else {
-                            errors += IrAllowlistError(
-                                code = "KOTL-IR-BINARY-TYPES",
-                                span = expr.span,
-                                reason = "Equality '${expr.operator}' requires identical scalar types in Phase 5, got (${left.type.displayName}, ${right.type.displayName})",
-                            )
-                            null
-                        }
-                    }
+                    "==", "!=" -> lowerEqualityAtoms(left, right, negate = expr.operator == "!=", span = expr.span)
                     else -> {
-                        errors += IrAllowlistError(
-                            code = "KOTL-IR-BINARY-OP",
-                            span = expr.span,
-                            reason = "Binary operator '${expr.operator}' is rejected in Phase 5",
-                        )
+                        errors += IrAllowlistError("KOTL-IR-BINARY-OP", expr.span, "Binary operator '${expr.operator}' is rejected")
                         null
                     }
                 }
+            }
+
+            private fun lowerEqualityAtoms(left: IrAtom, right: IrAtom, negate: Boolean, span: SourceSpan): IrAtom? {
+                val lt = left.type
+                val rt = right.type
+                if (lt == rt && lt.isScalarValue()) {
+                    val binOp = if (negate) IrBinaryOp.NE else IrBinaryOp.EQ
+                    return evalTemp(IrExpr.Binary(binOp, left, right, IrType.BOOL, span))
+                }
+                if (!isPhase7) {
+                    errors += IrAllowlistError(
+                        code = "KOTL-IR-BINARY-TYPES",
+                        span = span,
+                        reason = "Equality '${if (negate) "!=" else "=="}' requires identical scalar types in Phase 5, got (${lt.displayName}, ${rt.displayName})",
+                    )
+                    return null
+                }
+                // String structural equality
+                if (lt is IrType.StrView && rt is IrType.StrView) {
+                    return evalTemp(IrExpr.StrEq(left, right, negate, span))
+                }
+                // StructVal structural equality (always data class)
+                if (lt is IrType.StructVal && lt == rt) {
+                    val eq = emitStructStructuralEq(left, right, lt.structId, span) ?: return null
+                    return if (negate) evalTemp(IrExpr.Unary(IrUnaryOp.NOT, eq, IrType.BOOL, span)) else eq
+                }
+                // StructRef equality: data class -> structural field comparison; plain class -> pointer identity
+                if (lt is IrType.StructRef && lt == rt) {
+                    val sdef = structsById[lt.structId]
+                    if (sdef != null && sdef.isData) {
+                        val eq = emitStructStructuralEq(left, right, lt.structId, span) ?: return null
+                        return if (negate) evalTemp(IrExpr.Unary(IrUnaryOp.NOT, eq, IrType.BOOL, span)) else eq
+                    }
+                    val binOp = if (negate) IrBinaryOp.NE else IrBinaryOp.EQ
+                    return evalTemp(IrExpr.Binary(binOp, left, right, IrType.BOOL, span))
+                }
+                // M5: IntArray reference-identity equality (`left.data == right.data && left.len == right.len`, matching Kotlin `IntArray.equals`)
+                if (lt is IrType.IntArray && rt is IrType.IntArray) {
+                    val binOp = if (negate) IrBinaryOp.NE else IrBinaryOp.EQ
+                    return evalTemp(IrExpr.Binary(binOp, left, right, IrType.BOOL, span))
+                }
+                // Nullable equality: Nullable(T) vs Nullable(T) or Nullable(T) vs T
+                if (lt is IrType.Nullable || rt is IrType.Nullable) {
+                    return emitNullableEq(left, right, negate, span)
+                }
+                errors += IrAllowlistError(
+                    code = "KOTL-IR-BINARY-TYPES",
+                    span = span,
+                    reason = "Equality '${if (negate) "!=" else "=="}' unsupported for (${lt.displayName}, ${rt.displayName})",
+                )
+                return null
+            }
+
+            private fun emitStructStructuralEq(left: IrAtom, right: IrAtom, structId: String, span: SourceSpan): IrAtom? {
+                val sdef = structsById[structId] ?: return null
+                if (sdef.fields.isEmpty()) return IrAtom.ConstBool(true)
+                val resTemp = newTemp(IrType.BOOL)
+                val failBlk = allocBlockId()
+                val mergeBlk = allocBlockId()
+                for (f in sdef.fields) {
+                    val lf = evalTemp(IrExpr.FieldGet(left, structId, f.index, f.type, span))
+                    val rf = evalTemp(IrExpr.FieldGet(right, structId, f.index, f.type, span))
+                    val eq = lowerEqualityAtoms(lf, rf, negate = false, span = span) ?: return null
+                    val nextBlk = allocBlockId()
+                    terminate(IrTerminator.Branch(eq, nextBlk, failBlk, span))
+                    startBlock(nextBlk, "struct_eq_f${f.index}")
+                }
+                emitStmt(IrStmt.AssignTemp(resTemp, IrType.BOOL, IrAtom.ConstBool(true), span))
+                terminate(IrTerminator.Goto(mergeBlk, span))
+
+                startBlock(failBlk, "struct_eq_false")
+                emitStmt(IrStmt.AssignTemp(resTemp, IrType.BOOL, IrAtom.ConstBool(false), span))
+                terminate(IrTerminator.Goto(mergeBlk, span))
+
+                startBlock(mergeBlk, "struct_eq_merge")
+                return IrAtom.TempRef(resTemp, IrType.BOOL)
+            }
+
+            private fun emitNullableEq(left: IrAtom, right: IrAtom, negate: Boolean, span: SourceSpan): IrAtom? {
+                val lt = left.type
+                val rt = right.type
+                val resTemp = newTemp(IrType.BOOL)
+                val mergeBlk = allocBlockId()
+                when {
+                    lt is IrType.Nullable && rt is IrType.Nullable -> {
+                        val lNull = evalTemp(IrExpr.IsNull(left, span))
+                        val rNull = evalTemp(IrExpr.IsNull(right, span))
+                        val lNullBlk = allocBlockId()
+                        val lValBlk = allocBlockId()
+                        val bothValBlk = allocBlockId()
+                        val diffBlk = allocBlockId()
+                        terminate(IrTerminator.Branch(lNull, lNullBlk, lValBlk, span))
+
+                        startBlock(lNullBlk, "neq_lnull")
+                        // Left is null => equal iff right is also null
+                        val resWhenLNull = if (negate) evalTemp(IrExpr.Unary(IrUnaryOp.NOT, rNull, IrType.BOOL, span)) else rNull
+                        emitStmt(IrStmt.AssignTemp(resTemp, IrType.BOOL, resWhenLNull, span))
+                        terminate(IrTerminator.Goto(mergeBlk, span))
+
+                        startBlock(lValBlk, "neq_lval")
+                        terminate(IrTerminator.Branch(rNull, diffBlk, bothValBlk, span))
+
+                        startBlock(diffBlk, "neq_diff")
+                        emitStmt(IrStmt.AssignTemp(resTemp, IrType.BOOL, IrAtom.ConstBool(negate), span))
+                        terminate(IrTerminator.Goto(mergeBlk, span))
+
+                        startBlock(bothValBlk, "neq_bothval")
+                        val lu = evalTemp(IrExpr.UnwrapNullable(left, checked = false, span))
+                        val ru = evalTemp(IrExpr.UnwrapNullable(right, checked = false, span))
+                        val cmp = lowerEqualityAtoms(lu, ru, negate, span) ?: return null
+                        emitStmt(IrStmt.AssignTemp(resTemp, IrType.BOOL, cmp, span))
+                        terminate(IrTerminator.Goto(mergeBlk, span))
+                    }
+                    lt is IrType.Nullable -> {
+                        val lNull = evalTemp(IrExpr.IsNull(left, span))
+                        val nullBlk = allocBlockId()
+                        val valBlk = allocBlockId()
+                        terminate(IrTerminator.Branch(lNull, nullBlk, valBlk, span))
+
+                        startBlock(nullBlk, "neq_lnull")
+                        emitStmt(IrStmt.AssignTemp(resTemp, IrType.BOOL, IrAtom.ConstBool(negate), span))
+                        terminate(IrTerminator.Goto(mergeBlk, span))
+
+                        startBlock(valBlk, "neq_lval")
+                        val lu = evalTemp(IrExpr.UnwrapNullable(left, checked = false, span))
+                        val cmp = lowerEqualityAtoms(lu, right, negate, span) ?: return null
+                        emitStmt(IrStmt.AssignTemp(resTemp, IrType.BOOL, cmp, span))
+                        terminate(IrTerminator.Goto(mergeBlk, span))
+                    }
+                    else -> {
+                        val rNull = evalTemp(IrExpr.IsNull(right, span))
+                        val nullBlk = allocBlockId()
+                        val valBlk = allocBlockId()
+                        terminate(IrTerminator.Branch(rNull, nullBlk, valBlk, span))
+
+                        startBlock(nullBlk, "neq_rnull")
+                        emitStmt(IrStmt.AssignTemp(resTemp, IrType.BOOL, IrAtom.ConstBool(negate), span))
+                        terminate(IrTerminator.Goto(mergeBlk, span))
+
+                        startBlock(valBlk, "neq_rval")
+                        val ru = evalTemp(IrExpr.UnwrapNullable(right, checked = false, span))
+                        val cmp = lowerEqualityAtoms(left, ru, negate, span) ?: return null
+                        emitStmt(IrStmt.AssignTemp(resTemp, IrType.BOOL, cmp, span))
+                        terminate(IrTerminator.Goto(mergeBlk, span))
+                    }
+                }
+                startBlock(mergeBlk, "neq_merge")
+                return IrAtom.TempRef(resTemp, IrType.BOOL)
             }
 
             private fun lowerShortCircuitAnd(expr: CheckedBinaryOpV1): IrAtom? {
@@ -2296,36 +3975,29 @@ object FrontendToIrLowerer {
                     val wr = evalTemp(IrExpr.Cast(right, IrType.I64, span))
                     return Triple(left, wr, IrType.I64)
                 }
-                errors += IrAllowlistError(
-                    code = "KOTL-IR-BINARY-TYPES",
-                    span = span,
-                    reason = "Incompatible binary operand types (${lt.displayName}, ${rt.displayName}) in Phase 5",
-                )
+                errors += IrAllowlistError("KOTL-IR-BINARY-TYPES", span, "Incompatible binary operand types (${lt.displayName}, ${rt.displayName})")
                 return null
             }
 
             private fun lowerInfix(expr: CheckedInfixOpV1): IrAtom? {
                 val rightExpr = expr.right
                 if (rightExpr == null) {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-INFIX-UNSUPPORTED",
-                        span = expr.span,
-                        reason = "Infix type test '${expr.name}' is rejected in Phase 5",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-INFIX-UNSUPPORTED", expr.span, "Infix type test '${expr.name}' is rejected")
                     return null
                 }
-                // M3: Strictly allow built-in primitive bitwise/shift ops ONLY (reject user infix overloads!).
                 val resolvedCall = expr.call
                 if (resolvedCall != null) {
-                    val isAllowlistedBuiltin =
-                        resolvedCall.transformedRefName !in allFunctionsByRef &&
-                            resolvedCall.targetId in ALLOWED_BUILTIN_BITWISE_API_IDS
+                    val isUserFn = resolvedCall.transformedRefName in allFunctionsByRef || resolvedCall.targetId in memberMethodById
+                    if (isUserFn) {
+                        if (!isPhase7) {
+                            errors += IrAllowlistError("KOTL-IR-INFIX-OVERLOAD", expr.span, "Overloaded infix call '${expr.name}' (target=${resolvedCall.targetId}) is rejected in Phase 5")
+                            return null
+                        }
+                        return lowerCall(resolvedCall)
+                    }
+                    val isAllowlistedBuiltin = resolvedCall.targetId in ALLOWED_BUILTIN_BITWISE_API_IDS
                     if (!isAllowlistedBuiltin) {
-                        errors += IrAllowlistError(
-                            code = "KOTL-IR-INFIX-OVERLOAD",
-                            span = expr.span,
-                            reason = "Overloaded infix call '${expr.name}' (target=${resolvedCall.targetId}) is rejected in Phase 5",
-                        )
+                        errors += IrAllowlistError("KOTL-IR-INFIX-OVERLOAD", expr.span, "Overloaded infix call '${expr.name}' (target=${resolvedCall.targetId}) is rejected")
                         return null
                     }
                 }
@@ -2346,11 +4018,7 @@ object FrontendToIrLowerer {
                     "or" -> IrBinaryOp.BIT_OR
                     "xor" -> IrBinaryOp.BIT_XOR
                     else -> {
-                        errors += IrAllowlistError(
-                            code = "KOTL-IR-INFIX-UNSUPPORTED",
-                            span = span,
-                            reason = "Infix operation '$opName' is outside the Phase 5 allowlist",
-                        )
+                        errors += IrAllowlistError("KOTL-IR-INFIX-UNSUPPORTED", span, "Infix operation '$opName' is outside the allowlist")
                         return null
                     }
                 }
@@ -2364,31 +4032,19 @@ object FrontendToIrLowerer {
                 when (binOp) {
                     IrBinaryOp.SHL, IrBinaryOp.SHR -> {
                         if (!left.type.isInteger() || right.type !== IrType.I32) {
-                            errors += IrAllowlistError(
-                                code = "KOTL-IR-SHIFT-TYPE",
-                                span = span,
-                                reason = "Shift '$opName' requires (integer, Int), got (${left.type.displayName}, ${right.type.displayName})",
-                            )
+                            errors += IrAllowlistError("KOTL-IR-SHIFT-TYPE", span, "Shift '$opName' requires (integer, Int), got (${left.type.displayName}, ${right.type.displayName})")
                             return null
                         }
                     }
                     IrBinaryOp.USHR -> {
                         if (!left.type.isSignedInt() || right.type !== IrType.I32) {
-                            errors += IrAllowlistError(
-                                code = "KOTL-IR-SHIFT-TYPE",
-                                span = span,
-                                reason = "'ushr' requires (Int|Long, Int), got (${left.type.displayName}, ${right.type.displayName})",
-                            )
+                            errors += IrAllowlistError("KOTL-IR-SHIFT-TYPE", span, "'ushr' requires (Int|Long, Int), got (${left.type.displayName}, ${right.type.displayName})")
                             return null
                         }
                     }
                     IrBinaryOp.BIT_AND, IrBinaryOp.BIT_OR, IrBinaryOp.BIT_XOR -> {
                         if ((!left.type.isInteger() && left.type !== IrType.BOOL) || left.type != right.type) {
-                            errors += IrAllowlistError(
-                                code = "KOTL-IR-BITWISE-TYPE",
-                                span = span,
-                                reason = "Bitwise '$opName' requires matching integer/Boolean types, got (${left.type.displayName}, ${right.type.displayName})",
-                            )
+                            errors += IrAllowlistError("KOTL-IR-BITWISE-TYPE", span, "Bitwise '$opName' requires matching integer/Boolean types, got (${left.type.displayName}, ${right.type.displayName})")
                             return null
                         }
                     }
@@ -2399,20 +4055,15 @@ object FrontendToIrLowerer {
 
             private fun lowerIndexGet(expr: CheckedIndexOpV1): IrAtom? {
                 if (expr.indices.size != 1) {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-MULTI-INDEX",
-                        span = expr.span,
-                        reason = "Multi-dimensional indexing is rejected in Phase 5",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-MULTI-INDEX", expr.span, "Multi-dimensional indexing is rejected")
                     return null
+                }
+                if (isPhase7 && expr.getCall != null && expr.subject.type.name !in setOf("IntArray", "List")) {
+                    return lowerCall(expr.getCall!!)
                 }
                 val arrAtom = lowerExpr(expr.subject) ?: return null
                 if (arrAtom.type !is IrType.IntArray) {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-INDEX-SUBJECT",
-                        span = expr.span,
-                        reason = "Indexed read is only supported on IntArray in Phase 5, got ${arrAtom.type.displayName}",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-INDEX-SUBJECT", expr.span, "Indexed read is only supported on IntArray/bounded List<Int> or operator fun get, got ${arrAtom.type.displayName}")
                     return null
                 }
                 val idxAtom = lowerExprWithCoercion(expr.indices[0], IrType.I32) ?: return null
@@ -2420,12 +4071,15 @@ object FrontendToIrLowerer {
             }
 
             private fun lowerNavigation(nav: CheckedNavigationV1): IrAtom? {
+                if (nav.operator == "?.") {
+                    if (!isPhase7) {
+                        errors += IrAllowlistError("KOTL-IR-SAFE-NAV", nav.span, "Safe navigation '?.' is rejected in Phase 5")
+                        return null
+                    }
+                    return lowerSafeNavigation(nav)
+                }
                 if (nav.operator != ".") {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-SAFE-NAV",
-                        span = nav.span,
-                        reason = "Safe navigation '${nav.operator}' is rejected in Phase 5",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-SAFE-NAV", nav.span, "Navigation operator '${nav.operator}' is rejected")
                     return null
                 }
                 val subj = nav.subject
@@ -2453,74 +4107,209 @@ object FrontendToIrLowerer {
                 }
 
                 val subjAtom = lowerExpr(subj) ?: return null
-                if (subjAtom.type is IrType.IntArray) {
-                    return when (nav.memberName) {
-                        "size" -> evalTemp(IrExpr.ArrayLen(subjAtom, nav.span))
-                        "lastIndex" -> {
-                            val len = evalTemp(IrExpr.ArrayLen(subjAtom, nav.span))
-                            evalTemp(IrExpr.Binary(IrBinaryOp.SUB, len, IrAtom.ConstI32(1), IrType.I32, nav.span))
-                        }
-                        else -> {
-                            errors += IrAllowlistError(
-                                code = "KOTL-IR-DISALLOWED-PROP",
-                                span = nav.span,
-                                reason = "IntArray property '.${nav.memberName}' is outside the Phase 5 allowlist",
-                            )
-                            null
+                return lowerNonNullNavigation(subjAtom, nav.memberName, nav.span)
+            }
+
+            private fun lowerSafeNavigation(nav: CheckedNavigationV1): IrAtom? {
+                val subjAtom = lowerExpr(nav.subject) ?: return null
+                val sType = subjAtom.type
+                if (sType !is IrType.Nullable) {
+                    val v = lowerNonNullNavigation(subjAtom, nav.memberName, nav.span) ?: return null
+                    return if (v.type is IrType.Nullable) v else evalTemp(IrExpr.WrapNullable(v, v.type, nav.span))
+                }
+                val isNull = evalTemp(IrExpr.IsNull(subjAtom, nav.span))
+                val navSubst = substituteType(nav.type, typeSubst)
+                val innerResType = lowerType(
+                    navSubst.copy(isNullable = false),
+                    nav.span,
+                    allowUnit = false,
+                    allowArray = false,
+                    typeSubst = typeSubst,
+                    packageHint = packageName,
+                ) ?: return null
+                val outType = IrType.Nullable(innerResType)
+                val resTemp = newTemp(outType)
+                val nullBlk = allocBlockId()
+                val nonNullBlk = allocBlockId()
+                val mergeBlk = allocBlockId()
+                terminate(IrTerminator.Branch(isNull, nullBlk, nonNullBlk, nav.span))
+
+                startBlock(nullBlk, "safenav_null")
+                emitStmt(IrStmt.AssignTemp(resTemp, outType, IrAtom.ConstNull(innerResType), nav.span))
+                terminate(IrTerminator.Goto(mergeBlk, nav.span))
+
+                startBlock(nonNullBlk, "safenav_ok")
+                val unwrapped = evalTemp(IrExpr.UnwrapNullable(subjAtom, checked = false, nav.span))
+                val v = lowerNonNullNavigation(unwrapped, nav.memberName, nav.span)
+                if (blockOpen && v != null) {
+                    val wrapped = if (v.type is IrType.Nullable) v else evalTemp(IrExpr.WrapNullable(v, innerResType, nav.span))
+                    emitStmt(IrStmt.AssignTemp(resTemp, outType, ensureExactOrAssignable(wrapped, outType, nav.span), nav.span))
+                    terminate(IrTerminator.Goto(mergeBlk, nav.span))
+                } else if (blockOpen) {
+                    terminate(IrTerminator.Goto(mergeBlk, nav.span))
+                }
+
+                startBlock(mergeBlk, "safenav_merge")
+                return IrAtom.TempRef(resTemp, outType)
+            }
+
+            private fun lowerNonNullNavigation(subjAtom: IrAtom, memberName: String, span: SourceSpan): IrAtom? {
+                when (val t = subjAtom.type) {
+                    is IrType.IntArray -> {
+                        return when (memberName) {
+                            "size" -> evalTemp(IrExpr.ArrayLen(subjAtom, span))
+                            "lastIndex" -> {
+                                val len = evalTemp(IrExpr.ArrayLen(subjAtom, span))
+                                evalTemp(IrExpr.Binary(IrBinaryOp.SUB, len, IrAtom.ConstI32(1), IrType.I32, span))
+                            }
+                            else -> {
+                                errors += IrAllowlistError("KOTL-IR-DISALLOWED-PROP", span, "IntArray property '.$memberName' is outside the allowlist")
+                                null
+                            }
                         }
                     }
+                    is IrType.StrView -> {
+                        if (isPhase7 && memberName == "length") {
+                            return evalTemp(IrExpr.StrUtf16Len(subjAtom, span))
+                        }
+                        if (isPhase7 && memberName == "lastIndex") {
+                            val len = evalTemp(IrExpr.StrUtf16Len(subjAtom, span))
+                            return evalTemp(IrExpr.Binary(IrBinaryOp.SUB, len, IrAtom.ConstI32(1), IrType.I32, span))
+                        }
+                        errors += IrAllowlistError("KOTL-IR-UNREGISTERED-OP", span, "String property '.$memberName' is not supported")
+                        return null
+                    }
+                    is IrType.StructVal -> {
+                        val sdef = structsById[t.structId]
+                        val field = sdef?.fields?.firstOrNull { it.name == memberName }
+                        if (field != null) {
+                            return evalTemp(IrExpr.FieldGet(subjAtom, t.structId, field.index, field.type, span))
+                        }
+                    }
+                    is IrType.StructRef -> {
+                        val sdef = structsById[t.structId]
+                        val field = sdef?.fields?.firstOrNull { it.name == memberName }
+                        if (field != null) {
+                            return evalTemp(IrExpr.FieldGet(subjAtom, t.structId, field.index, field.type, span))
+                        }
+                    }
+                    else -> Unit
                 }
-                errors += IrAllowlistError(
-                    code = "KOTL-IR-DISALLOWED-NAV",
-                    span = nav.span,
-                    reason = "Member access '.${nav.memberName}' on ${subjAtom.type.displayName} is rejected in Phase 5",
-                )
+                errors += IrAllowlistError("KOTL-IR-DISALLOWED-NAV", span, "Member access '.$memberName' on ${subjAtom.type.displayName} is rejected")
                 return null
             }
 
+            // =====================================================================
+            // Calls: Safe calls, Constructors, Lambdas, Sequences, Eager Arrays,
+            //        User Extensions/Methods/Generics, Registry Builtins, Intrinsics
+            // =====================================================================
             private fun lowerCall(call: CheckedCallV1): IrAtom? {
                 if (call.safeCall) {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-SAFE-CALL",
-                        span = call.span,
-                        reason = "Safe call '?.${call.functionName}' is rejected in Phase 5",
-                    )
-                    return null
+                    if (!isPhase7) {
+                        errors += IrAllowlistError("KOTL-IR-SAFE-CALL", call.span, "Safe call '?.${call.functionName}' is rejected in Phase 5")
+                        return null
+                    }
+                    return lowerSafeCall(call)
                 }
-                if (call.typeArguments.isNotEmpty()) {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-GENERIC-CALL",
-                        span = call.span,
-                        reason = "Generic call '${call.functionName}<...>' is rejected in Phase 5",
-                    )
+                if (!isPhase7 && call.typeArguments.isNotEmpty()) {
+                    errors += IrAllowlistError("KOTL-IR-GENERIC-CALL", call.span, "Generic call '${call.functionName}<...>' is rejected in Phase 5")
                     return null
                 }
 
-                // 1. Fixed-capacity `IntArray(constSize)` allocation
+                // 0. Phase 7: Invoking a bound lambda parameter or local lambda val (`f(x)`, `a()`)!
+                if (isPhase7 && call.receiver == null && call.calleeKind == "Property") {
+                    val refKey = call.transformedRefName ?: call.functionName
+                    lambdaBindings[refKey]?.let { bound ->
+                        return invokeBoundLambdaParam(bound, call)
+                    }
+                    localLambdaVals[refKey]?.let { localLam ->
+                        val argAtoms = call.arguments.map { lowerExpr(it.value) ?: return null }
+                        val retT = lowerType(call.type, call.span, allowUnit = true, allowArray = true, typeSubst = typeSubst, packageHint = packageName) ?: return null
+                        return inlineLambdaBody(localLam, argAtoms, retT, call.span, callSiteLabel = call.functionName, allowNonLocal = false)
+                    }
+                }
+
+                // 1. Phase 7: Bounded registered callbacks (`registerHandler`, `dispatchHandler`, `clearHandler`)!
+                if (isPhase7 && call.receiver == null) {
+                    when (call.functionName) {
+                        "registerHandler" -> return lowerRegisterHandlerCall(call)
+                        "dispatchHandler" -> {
+                            callbackSlotSpanBySlot.putIfAbsent("default", call.span)
+                            callbackHandlersBySlot.getOrPut("default") { mutableListOf() }
+                            emitStmt(IrStmt.DispatchCallback("default", call.span))
+                            return IrAtom.ConstUnit
+                        }
+                        "clearHandler" -> {
+                            callbackSlotSpanBySlot.putIfAbsent("default", call.span)
+                            callbackHandlersBySlot.getOrPut("default") { mutableListOf() }
+                            emitStmt(IrStmt.ClearCallback("default", call.span))
+                            return IrAtom.ConstUnit
+                        }
+                    }
+                }
+
+                // 2. Fixed-capacity `IntArray(constSize)` (and Phase 7 `IntArray(constSize) { i -> ... }`)
                 if (call.receiver == null && call.functionName == "IntArray" && call.type.name == "IntArray" && !call.type.isNullable) {
                     return lowerIntArrayAlloc(call)
                 }
 
-                // 2. Primitive / IntArray allowlisted receiver methods
+                // 3. Phase 7: Class primary constructor call `Vec2(x, y)` / `Counter(0)`!
+                if (isPhase7 && call.receiver == null && (call.calleeKind == "Constructor" || isStructTypeName(call.functionName, packageName))) {
+                    val sid = resolveStructId(call.ownerTypeName ?: call.functionName, packageName)
+                        ?: resolveStructId(call.type.name, packageName)
+                    if (sid != null) {
+                        return lowerStructConstructor(sid, call)
+                    }
+                }
+
+                // 4. Phase 7: Sequence terminal call (`seq.count()`, `samples.asSequence().filter{...}.take(8).count()`, etc.)!
                 val recv = call.receiver
+                if (isPhase7 && recv != null) {
+                    val recvTypeSubst = substituteType(recv.type, typeSubst)
+                    if (recvTypeSubst.name == "Sequence" && !recvTypeSubst.isNullable) {
+                        return lowerSequenceTerminalCall(call, recv)
+                    }
+                }
+
+                // 5. Phase 7: Implicit `this` member method call inside a class body!
+                if (isPhase7 && recv == null && ownerStructId != null && call.calleeKind == "ClassMemberFunction") {
+                    val mSig = resolveMemberMethodSig(ownerStructId, call)
+                    if (mSig != null) {
+                        val thisAtom = paramsByRef["this"]?.let { IrAtom.ParamRef(it.index, it.name, it.type) } ?: return null
+                        return lowerUserFunctionCall(call, mSig, explicitReceiverAtom = thisAtom)
+                    }
+                }
+
+                // 6. Receiver calls: member methods, user extension functions, eager array/list ops, registry builtins!
                 if (recv != null) {
-                    return lowerReceiverBuiltinCall(call, recv)
+                    return lowerReceiverCall(call, recv)
                 }
 
-                // 3. Direct static call to user function in the checked program graph (M2: refName first!)
-                val userSig = call.transformedRefName?.let { fnSignaturesByRef[it] }
-                    ?: call.targetId?.let { uniqueFunctionsById[it]?.transformedRefName }?.let { fnSignaturesByRef[it] }
-                if (userSig != null) {
-                    return lowerUserFunctionCall(call, userSig)
+                // 7. Direct static call to user function (including Phase 7 generic / higher-order specialization!)
+                val userChecked = call.transformedRefName?.let { allFunctionsByRef[it] }
+                    ?: call.targetId?.let { uniqueFunctionsById[it] }
+                if (userChecked != null) {
+                    if (isPhase7 && isTemplateOrHigherOrder(userChecked)) {
+                        return lowerSpecializedUserCall(call, userChecked, explicitReceiverAtom = null, receiverCheckedType = null)
+                    }
+                    val userSig = fnSignaturesByRef[userChecked.transformedRefName]
+                    if (userSig != null) {
+                        return lowerUserFunctionCall(call, userSig)
+                    }
                 }
 
-                // 4. Direct static call to an allowlisted board/host intrinsic
+                // 8. Direct static call to an allowlisted board/host intrinsic
                 val matchingIntrinsics = intrinsicsByName[call.functionName].orEmpty()
                 if (matchingIntrinsics.isNotEmpty()) {
                     return lowerIntrinsicCall(call, matchingIntrinsics)
                 }
 
-                // 5. Fail closed for everything else
+                // 9. Phase 7: Top-level stdlib calls validated strictly via versioned StdlibOperationRegistry (ZERO reflection!)
+                if (isPhase7) {
+                    return lowerTopLevelStdlibCall(call)
+                }
+
+                // 10. Fail closed for everything else (Phase 5 diagnostic preserved)
                 errors += IrAllowlistError(
                     code = "KOTL-IR-DISALLOWED-CALL",
                     span = call.span,
@@ -2529,7 +4318,1764 @@ object FrontendToIrLowerer {
                 return null
             }
 
+            private fun lowerSafeCall(call: CheckedCallV1): IrAtom? {
+                val recvExpr = call.receiver ?: return null
+                val recvAtom = lowerExpr(recvExpr) ?: return null
+                val rType = recvAtom.type
+                val recvCheckedSubst = substituteType(recvExpr.type, typeSubst)
+                val callRetChecked = substituteType(call.type, typeSubst)
+                val isUnitCall = callRetChecked.name == "Unit"
+
+                if (rType !is IrType.Nullable) {
+                    val v = lowerReceiverCallWithAtom(call, recvAtom, recvCheckedSubst.copy(isNullable = false)) ?: return null
+                    if (isUnitCall) return evalTemp(IrExpr.WrapNullable(IrAtom.ConstUnit, IrType.UNIT, call.span))
+                    return if (v.type is IrType.Nullable) v else evalTemp(IrExpr.WrapNullable(v, v.type, call.span))
+                }
+
+                val isNull = evalTemp(IrExpr.IsNull(recvAtom, call.span))
+                val nullBlk = allocBlockId()
+                val nonNullBlk = allocBlockId()
+                val mergeBlk = allocBlockId()
+
+                // M1: Emit Nullable(UNIT) for Unit-returning safe calls so `c?.bump(1) ?: fallback()`
+                // invokes fallback() iff c == null!
+                if (isUnitCall) {
+                    val outType = IrType.Nullable(IrType.UNIT)
+                    val resTemp = newTemp(outType)
+                    terminate(IrTerminator.Branch(isNull, nullBlk, nonNullBlk, call.span))
+                    startBlock(nullBlk, "safecall_skip")
+                    emitStmt(IrStmt.AssignTemp(resTemp, outType, IrAtom.ConstNull(IrType.UNIT), call.span))
+                    terminate(IrTerminator.Goto(mergeBlk, call.span))
+
+                    startBlock(nonNullBlk, "safecall_invoke")
+                    val unwrapped = evalTemp(IrExpr.UnwrapNullable(recvAtom, checked = false, call.span))
+                    lowerReceiverCallWithAtom(call, unwrapped, recvCheckedSubst.copy(isNullable = false))
+                    if (blockOpen) {
+                        val wrapped = evalTemp(IrExpr.WrapNullable(IrAtom.ConstUnit, IrType.UNIT, call.span))
+                        emitStmt(IrStmt.AssignTemp(resTemp, outType, wrapped, call.span))
+                        terminate(IrTerminator.Goto(mergeBlk, call.span))
+                    }
+
+                    startBlock(mergeBlk, "safecall_merge")
+                    return IrAtom.TempRef(resTemp, outType)
+                }
+
+                val innerRetType = lowerType(
+                    callRetChecked.copy(isNullable = false),
+                    call.span,
+                    allowUnit = false,
+                    allowArray = false,
+                    typeSubst = typeSubst,
+                    packageHint = packageName,
+                ) ?: return null
+                val outType = IrType.Nullable(innerRetType)
+                val resTemp = newTemp(outType)
+
+                terminate(IrTerminator.Branch(isNull, nullBlk, nonNullBlk, call.span))
+
+                startBlock(nullBlk, "safecall_null")
+                emitStmt(IrStmt.AssignTemp(resTemp, outType, IrAtom.ConstNull(innerRetType), call.span))
+                terminate(IrTerminator.Goto(mergeBlk, call.span))
+
+                startBlock(nonNullBlk, "safecall_invoke")
+                val unwrapped = evalTemp(IrExpr.UnwrapNullable(recvAtom, checked = false, call.span))
+                val v = lowerReceiverCallWithAtom(call, unwrapped, recvCheckedSubst.copy(isNullable = false))
+                if (blockOpen && v != null) {
+                    val wrapped = if (v.type is IrType.Nullable) v else evalTemp(IrExpr.WrapNullable(v, innerRetType, call.span))
+                    emitStmt(IrStmt.AssignTemp(resTemp, outType, ensureExactOrAssignable(wrapped, outType, call.span), call.span))
+                    terminate(IrTerminator.Goto(mergeBlk, call.span))
+                } else if (blockOpen) {
+                    terminate(IrTerminator.Goto(mergeBlk, call.span))
+                }
+
+                startBlock(mergeBlk, "safenav_merge")
+                return IrAtom.TempRef(resTemp, outType)
+            }
+
+            private fun lowerReceiverCall(call: CheckedCallV1, recv: CheckedExprV1): IrAtom? {
+                // Phase 7: User extension function or member method check FIRST (never shadow user extensions with builtins!)
+                if (isPhase7) {
+                    val userExt = call.transformedRefName?.let { allFunctionsByRef[it] }
+                        ?: call.targetId?.let { uniqueFunctionsById[it] }
+                    if (userExt != null) {
+                        val recvAtom = lowerExpr(recv) ?: return null
+                        if (isTemplateOrHigherOrder(userExt)) {
+                            return lowerSpecializedUserCall(call, userExt, recvAtom, substituteType(recv.type, typeSubst))
+                        }
+                        val sig = fnSignaturesByRef[userExt.transformedRefName]
+                        if (sig != null) {
+                            return lowerUserFunctionCall(call, sig, explicitReceiverAtom = recvAtom)
+                        }
+                    }
+                }
+
+                // Evaluate receiver once and dispatch
+                val recvAtom = lowerExpr(recv) ?: return null
+                return lowerReceiverCallWithAtom(call, recvAtom, substituteType(recv.type, typeSubst))
+            }
+
+            private fun lowerReceiverCallWithAtom(
+                call: CheckedCallV1,
+                recvAtom: IrAtom,
+                recvCheckedType: CheckedTypeV1,
+            ): IrAtom? {
+                // Phase 7: User extension function (if coming via safe call)
+                if (isPhase7) {
+                    val userExt = call.transformedRefName?.let { allFunctionsByRef[it] }
+                        ?: call.targetId?.let { uniqueFunctionsById[it] }
+                    if (userExt != null) {
+                        if (isTemplateOrHigherOrder(userExt)) {
+                            return lowerSpecializedUserCall(call, userExt, recvAtom, recvCheckedType)
+                        }
+                        val sig = fnSignaturesByRef[userExt.transformedRefName]
+                        if (sig != null) {
+                            return lowerUserFunctionCall(call, sig, explicitReceiverAtom = recvAtom)
+                        }
+                    }
+
+                    // Member method on a user struct (StructVal or StructRef)
+                    val structId = when (val rt = recvAtom.type) {
+                        is IrType.StructVal -> rt.structId
+                        is IrType.StructRef -> rt.structId
+                        else -> null
+                    }
+                    if (structId != null) {
+                        val mSig = resolveMemberMethodSig(structId, call)
+                        if (mSig != null) {
+                            return lowerUserFunctionCall(call, mSig, explicitReceiverAtom = recvAtom)
+                        }
+                    }
+                }
+
+                return lowerReceiverBuiltinCall(call, recvAtom, recvCheckedType)
+            }
+
+            private fun resolveMemberMethodSig(structId: String, call: CheckedCallV1): FunctionSig? {
+                call.targetId?.let { memberSigByMethodId[it]?.let { sig -> return sig } }
+                val cls = checkedClassByStructId[structId] ?: return null
+                val ref = call.transformedRefName
+                if (ref != null) {
+                    cls.methods.firstOrNull { it.transformedRefName == ref }?.let { m ->
+                        memberSigByMethodId[m.id]?.let { return it }
+                    }
+                }
+                return cls.methods.firstOrNull { it.name == call.functionName && it.parameters.size == call.arguments.size }
+                    ?.let { memberSigByMethodId[it.id] }
+            }
+
+            private fun lowerResolvedOperatorCall(call: CheckedCallV1, recvAtom: IrAtom, argAtoms: List<IrAtom>): IrAtom? {
+                val structId = when (val rt = recvAtom.type) {
+                    is IrType.StructVal -> rt.structId
+                    is IrType.StructRef -> rt.structId
+                    else -> null
+                }
+                val sig = structId?.let { resolveMemberMethodSig(it, call) }
+                    ?: call.transformedRefName?.let { fnSignaturesByRef[it] }
+                    ?: call.targetId?.let { uniqueFunctionsById[it]?.transformedRefName }?.let { fnSignaturesByRef[it] }
+                if (sig == null) {
+                    errors += IrAllowlistError("KOTL-IR-DISALLOWED-CALL", call.span, "Unresolved operator call '${call.functionName}'")
+                    return null
+                }
+                val allArgs = listOf(recvAtom) + argAtoms.mapIndexed { i, a ->
+                    ensureExactOrAssignable(a, sig.params[i + 1].type, call.span)
+                }
+                val destTid = if (sig.returnType === IrType.UNIT || sig.returnType === IrType.VOID) null else newTemp(sig.returnType)
+                emitStmt(IrStmt.Call(sig.irId, allArgs, destTid, sig.returnType, call.span))
+                return if (destTid != null) IrAtom.TempRef(destTid, sig.returnType) else IrAtom.ConstUnit
+            }
+
+            // =====================================================================
+            // Phase 7: Struct Constructor Lowering (`Vec2(x, y)`, `Counter(n)`)
+            // =====================================================================
+            private fun lowerStructConstructor(structId: String, call: CheckedCallV1): IrAtom? {
+                val cls = checkedClassByStructId[structId] ?: return null
+                val sdef = structsById[structId] ?: return null
+                val ctorParams = cls.primaryConstructorParams
+                val ctorParamTypes = ctorParams.map { cp ->
+                    lowerType(cp.type, cp.span, allowUnit = false, allowArray = true) ?: return null
+                }
+                val evaluated = lowerNamedOrPositionalArgs(
+                    args = call.arguments,
+                    paramNames = ctorParams.map { it.name },
+                    paramTypes = ctorParamTypes,
+                    callName = cls.name,
+                    span = call.span,
+                    allowMissing = true,
+                ) ?: return null
+
+                val ctorArgByRef = LinkedHashMap<String, IrAtom>()
+                val ctorArgByName = LinkedHashMap<String, IrAtom>()
+                for (i in ctorParams.indices) {
+                    val cp = ctorParams[i]
+                    val atom = evaluated[i] ?: run {
+                        val defExpr = cp.defaultValue
+                        if (defExpr == null) {
+                            errors += IrAllowlistError("KOTL-IR-MISSING-ARG", call.span, "Missing constructor argument '${cp.name}' for '${cls.name}'")
+                            return null
+                        }
+                        defaultEvalStack.addLast(DefaultEvalScope(scopeStack.size, ctorArgByRef.toMap()))
+                        try {
+                            lowerExprWithCoercion(defExpr, ctorParamTypes[i])
+                        } finally {
+                            defaultEvalStack.removeLast()
+                        } ?: return null
+                    }
+                    ctorArgByRef[cp.transformedRefName] = atom
+                    ctorArgByName[cp.name] = atom
+                }
+
+                // Evaluate fields in exact struct field order (primary constructor properties + body properties)
+                val fieldAtoms = mutableListOf<IrAtom>()
+                for (f in sdef.fields) {
+                    val fromCtor = ctorArgByName[f.name]
+                    if (fromCtor != null) {
+                        fieldAtoms += ensureExactOrAssignable(fromCtor, f.type, call.span)
+                    } else {
+                        val bodyProp = cls.properties.firstOrNull { it.name == f.name }
+                        val initExpr = bodyProp?.initialValue
+                        if (initExpr == null) {
+                            errors += IrAllowlistError("KOTL-IR-FIELD-NO-INIT", f.span, "Member property '${cls.name}.${f.name}' lacks initializer")
+                            return null
+                        }
+                        inlineParamBindings.addLast(LinkedHashMap(ctorArgByRef))
+                        val v = try {
+                            lowerExprWithCoercion(initExpr, f.type)
+                        } finally {
+                            inlineParamBindings.removeLast()
+                        } ?: return null
+                        fieldAtoms += v
+                    }
+                }
+
+                return if (isValueStructById[structId] == true) {
+                    evalTemp(IrExpr.ConstructStructVal(structId, fieldAtoms, call.span))
+                } else {
+                    val slotId = structSlots.size
+                    structSlots += IrStructSlot(slotId, structId, call.span)
+                    val refType = IrType.StructRef(structId)
+                    val destTid = newTemp(refType)
+                    emitStmt(IrStmt.AllocStruct(slotId, structId, fieldAtoms, destTid, call.span))
+                    IrAtom.TempRef(destTid, refType)
+                }
+            }
+
+            // =====================================================================
+            // Phase 7: Generic Monomorphization & Higher-Order Specialization (Tiers 1 & 2, hardened for H6)
+            // =====================================================================
+            private fun lowerSpecializedUserCall(
+                call: CheckedCallV1,
+                template: CheckedFunctionV1,
+                explicitReceiverAtom: IrAtom?,
+                receiverCheckedType: CheckedTypeV1?,
+            ): IrAtom? {
+                // 1. Resolve concrete type substitution map for template.typeParameters (merging outer typeSubst!)
+                val subst = LinkedHashMap<String, CheckedTypeV1>(typeSubst)
+                val templateTypeParamNames = template.typeParameters.mapTo(HashSet()) { it.name }
+                if (template.typeParameters.isNotEmpty()) {
+                    if (call.typeArguments.size == template.typeParameters.size) {
+                        for (i in template.typeParameters.indices) {
+                            subst[template.typeParameters[i].name] = substituteType(call.typeArguments[i], typeSubst)
+                        }
+                    } else {
+                        // Infer type arguments strictly against exact `templateTypeParamNames` (no length<=2 heuristic!)
+                        if (template.receiverType != null && receiverCheckedType != null) {
+                            unifyTypeParams(template.receiverType!!, receiverCheckedType, templateTypeParamNames, subst)
+                        }
+                        for (arg in call.arguments) {
+                            val pIdx = if (arg.name != null) template.parameters.indexOfFirst { it.name == arg.name } else arg.index
+                            val param = template.parameters.getOrNull(pIdx) ?: continue
+                            unifyTypeParams(param.type, substituteType(arg.value.type, typeSubst), templateTypeParamNames, subst)
+                        }
+                    }
+                    for (tp in template.typeParameters) {
+                        if (tp.name !in subst) {
+                            errors += IrAllowlistError(
+                                code = "KOTL-IR-GENERIC-INFER",
+                                span = call.span,
+                                reason = "Could not determine concrete type argument for '${tp.name}' in call to '${template.name}'",
+                            )
+                            return null
+                        }
+                    }
+                }
+
+                // 2. Partition call arguments into value arguments vs lambda arguments (evaluating value args left-to-right!)
+                val valueArgsByParamIdx = arrayOfNulls<IrAtom>(template.parameters.size)
+                val lambdaArgsByParamRef = LinkedHashMap<String, CheckedLambdaV1>()
+                for (arg in call.arguments) {
+                    val pIdx = if (arg.name != null) template.parameters.indexOfFirst { it.name == arg.name } else arg.index
+                    val param = template.parameters.getOrNull(pIdx)
+                    if (param == null) {
+                        errors += IrAllowlistError("KOTL-IR-CALL-ARG", arg.span, "Unknown argument '${arg.name ?: "#${arg.index}"}' for '${template.name}'")
+                        return null
+                    }
+                    if (param.type.isFunctionType) {
+                        val lam = when (val v = arg.value) {
+                            is CheckedLambdaV1 -> v
+                            is CheckedVarRefV1 -> localLambdaVals[v.transformedRefName]
+                            else -> null
+                        }
+                        if (lam == null) {
+                            errors += IrAllowlistError("KOTL-IR-FUNCTION-TYPE", arg.span, "Higher-order parameter '${param.name}' requires a statically known lambda literal")
+                            return null
+                        }
+                        lambdaArgsByParamRef[param.transformedRefName] = lam
+                    } else {
+                        val expectedIr = lowerType(substituteType(param.type, subst), arg.span, allowUnit = false, allowArray = true, packageHint = packageName) ?: return null
+                        valueArgsByParamIdx[pIdx] = lowerExprWithCoercion(arg.value, expectedIr) ?: return null
+                    }
+                }
+
+                // 3. Collect union of captured local/param/inline-param variables across all lambda arguments (deduplicated -> shared MutCell!)
+                val captureRefsOrdered = LinkedHashSet<String>()
+                for (lam in lambdaArgsByParamRef.values) {
+                    for (cRef in lam.capturedRefs) {
+                        // Globals don't need capture parameters; caller locals/params/inline-params/cells do!
+                        if (resolveInlineParam(cRef) != null || resolveLocalByRef(cRef) != null || paramsByRef[cRef] != null || cRef in captureParamRefToIndex) {
+                            captureRefsOrdered += cRef
+                        }
+                    }
+                }
+                val captureAtoms = mutableListOf<IrAtom>()
+                val extraCaptureParams = mutableListOf<Triple<String, String, IrType>>()
+                val captureTypeSummary = mutableListOf<String>()
+                for (cRef in captureRefsOrdered) {
+                    val inlineVal = resolveInlineParam(cRef)
+                    if (inlineVal != null) {
+                        captureAtoms += inlineVal
+                        extraCaptureParams += Triple(cRef, "inl_${extraCaptureParams.size}", inlineVal.type)
+                        captureTypeSummary += "${cRef}:inl:${inlineVal.type.displayName}"
+                        continue
+                    }
+                    val existingCap = captureParamRefToIndex[cRef]
+                    if (existingCap != null) {
+                        val pAtom = IrAtom.ParamRef(existingCap.first, "__cap_${existingCap.first}", existingCap.second)
+                        captureAtoms += pAtom
+                        extraCaptureParams += Triple(cRef, "c${existingCap.first}", existingCap.second)
+                        captureTypeSummary += "${cRef}:${existingCap.second.displayName}"
+                        continue
+                    }
+                    val local = resolveLocalByRef(cRef)
+                    if (local != null) {
+                        if (local.isMutable) {
+                            markLocalCapturedCell(local.id)
+                            val cellAtom = evalTemp(IrExpr.AddrOfLocal(local.id, local.type, call.span))
+                            captureAtoms += cellAtom
+                            extraCaptureParams += Triple(cRef, local.name, cellAtom.type)
+                            captureTypeSummary += "${cRef}:mut:${local.type.displayName}"
+                        } else {
+                            val valAtom = IrAtom.LocalRef(local.id, local.name, local.type)
+                            captureAtoms += valAtom
+                            extraCaptureParams += Triple(cRef, local.name, local.type)
+                            captureTypeSummary += "${cRef}:val:${local.type.displayName}"
+                        }
+                        continue
+                    }
+                    val param = paramsByRef[cRef]
+                    if (param != null) {
+                        val valAtom = IrAtom.ParamRef(param.index, param.name, param.type)
+                        captureAtoms += valAtom
+                        extraCaptureParams += Triple(cRef, param.name, param.type)
+                        captureTypeSummary += "${cRef}:param:${param.type.displayName}"
+                    }
+                }
+
+                // 4. Compute exact deduplication key (H6: includes outer typeSubst when present!)
+                val typeArgKey = template.typeParameters.joinToString(",") { tp ->
+                    subst.getValue(tp.name).descriptiveName()
+                }
+                val outerSubstKey = if (typeSubst.isEmpty()) "" else {
+                    "@outer[" + typeSubst.entries.sortedBy { it.key }.joinToString(",") { (k, v) -> "$k=${v.descriptiveName()}" } + "]"
+                }
+                val lamKey = if (lambdaArgsByParamRef.isEmpty()) {
+                    ""
+                } else {
+                    "#" + lambdaArgsByParamRef.entries.joinToString("|") { (k, lam) ->
+                        "$k@${lam.span.file}:${lam.span.line}:${lam.span.col}:${lam.span.startOffset}"
+                    } + "#caps:" + captureTypeSummary.joinToString(",")
+                }
+                val specKey = "${template.transformedRefName}<$typeArgKey>$outerSubstKey$lamKey"
+                instantiatedTemplateRefs += template.transformedRefName
+
+                val specSig = specializedSigs.getOrPut(specKey) {
+                    val ord = nextSpecOrdinal++
+                    val specIrId = "${irIdByFnRef.getValue(template.transformedRefName)}__spec_${ord}_${typeArgKey.replace(Regex("[^A-Za-z0-9_]"), "_")}"
+                    val baseSig = lowerFunctionSignature(
+                        fn = template,
+                        typeSubst = subst,
+                        customIrId = specIrId,
+                        lambdaParamNames = lambdaArgsByParamRef.keys,
+                        extraCaptureParams = extraCaptureParams,
+                    ) ?: return null
+
+                    val boundLambdas = LinkedHashMap<String, BoundLambdaParam>()
+                    for ((pRef, lam) in lambdaArgsByParamRef) {
+                        val capSrcMap = LinkedHashMap<String, CaptureSource>()
+                        for ((cRef, pair) in baseSig.captureParamRefToIndex) {
+                            capSrcMap[cRef] = CaptureSource.ViaParam(pair.first, pair.second, pair.second is IrType.MutCell)
+                        }
+                        boundLambdas[pRef] = BoundLambdaParam(lam, capSrcMap, callLabel = template.name)
+                    }
+                    val fullSig = baseSig.copy(lambdaBindings = boundLambdas)
+                    // Register before lowering body so recursion detector sees any cycle cleanly.
+                    specializedSigs[specKey] = fullSig
+                    val body = template.body
+                    if (body == null) {
+                        errors += IrAllowlistError("KOTL-IR-ABSTRACT-FN", template.span, "Template function '${template.name}' has no body")
+                        return null
+                    }
+                    val irFn = lowerConcreteFunction(fullSig, body, template.isExpressionBody, isEntry = false)
+                    val refinedLen = (irFn.callerSlotReturn as? IrCallerSlotReturn.IntArraySlot)?.length
+                    val refinedSig = fullSig.copy(returnType = irFn.returnType, fixedArrayReturnLen = refinedLen)
+                    specializedSigs[specKey] = refinedSig
+                    refinedSig
+                }
+
+                // 5. Build final call arguments: [receiver?] + non-lambda value args + capture atoms (H6: DefaultEvalScope!)
+                val finalArgs = mutableListOf<IrAtom>()
+                val evaluatedByRef = LinkedHashMap<String, IrAtom>()
+                if (explicitReceiverAtom != null) {
+                    finalArgs += explicitReceiverAtom
+                    evaluatedByRef["this"] = explicitReceiverAtom
+                }
+                for (i in template.parameters.indices) {
+                    val p = template.parameters[i]
+                    if (p.transformedRefName in lambdaArgsByParamRef) continue
+                    val provided = valueArgsByParamIdx[i]
+                    if (provided != null) {
+                        finalArgs += provided
+                        evaluatedByRef[p.transformedRefName] = provided
+                    } else {
+                        val defExpr = p.defaultValue
+                        if (defExpr == null) {
+                            errors += IrAllowlistError("KOTL-IR-MISSING-ARG", call.span, "Missing argument '${p.name}' in call to '${template.name}'")
+                            return null
+                        }
+                        val expectedT = lowerType(substituteType(p.type, subst), p.span, allowUnit = false, allowArray = true, packageHint = packageName) ?: return null
+                        defaultEvalStack.addLast(DefaultEvalScope(scopeStack.size, evaluatedByRef.toMap()))
+                        val defAtom = try {
+                            lowerExprWithCoercion(defExpr, expectedT)
+                        } finally {
+                            defaultEvalStack.removeLast()
+                        } ?: return null
+                        finalArgs += defAtom
+                        evaluatedByRef[p.transformedRefName] = defAtom
+                    }
+                }
+                finalArgs.addAll(captureAtoms)
+
+                val latestSpecSig = specializedSigs[specKey] ?: specSig
+                val destTid = if (latestSpecSig.returnType === IrType.UNIT || latestSpecSig.returnType === IrType.VOID) null else newTemp(latestSpecSig.returnType)
+                emitStmt(IrStmt.Call(latestSpecSig.irId, finalArgs, destTid, latestSpecSig.returnType, call.span))
+                if (destTid != null && latestSpecSig.fixedArrayReturnLen != null) {
+                    fixedLenByTempId[destTid] = latestSpecSig.fixedArrayReturnLen
+                }
+                return if (destTid != null) IrAtom.TempRef(destTid, latestSpecSig.returnType) else IrAtom.ConstUnit
+            }
+
+            /**
+             * H6: Exact type-parameter unification strictly against [typeParamNames] (no length heuristic!)
+             * with Nothing? -> T? refinement when `null` precedes/follows a concrete argument.
+             */
+            private fun unifyTypeParams(
+                pattern: CheckedTypeV1,
+                actual: CheckedTypeV1,
+                typeParamNames: Set<String>,
+                out: MutableMap<String, CheckedTypeV1>,
+            ) {
+                if (pattern.isFunctionType && actual.isFunctionType) {
+                    for (i in pattern.parameterTypes.indices) {
+                        actual.parameterTypes.getOrNull(i)?.let { unifyTypeParams(pattern.parameterTypes[i], it, typeParamNames, out) }
+                    }
+                    if (pattern.returnType != null && actual.returnType != null) {
+                        unifyTypeParams(pattern.returnType!!, actual.returnType!!, typeParamNames, out)
+                    }
+                    return
+                }
+                if (!pattern.isFunctionType && pattern.arguments.isEmpty() && pattern.name in typeParamNames) {
+                    val candidate = actual.copy(isNullable = if (pattern.isNullable) false else actual.isNullable)
+                    val prev = out[pattern.name]
+                    if (prev == null) {
+                        out[pattern.name] = candidate
+                    } else if (prev.name == "Nothing" && candidate.name != "Nothing") {
+                        out[pattern.name] = candidate.copy(isNullable = true)
+                    } else if (candidate.name == "Nothing" && prev.name != "Nothing") {
+                        out[pattern.name] = prev.copy(isNullable = true)
+                    } else if (candidate.isNullable && !prev.isNullable) {
+                        out[pattern.name] = prev.copy(isNullable = true)
+                    }
+                    return
+                }
+                for (i in pattern.arguments.indices) {
+                    actual.arguments.getOrNull(i)?.let { unifyTypeParams(pattern.arguments[i], it, typeParamNames, out) }
+                }
+            }
+
+            private fun invokeBoundLambdaParam(bound: BoundLambdaParam, call: CheckedCallV1): IrAtom? {
+                val argAtoms = call.arguments.map { lowerExpr(it.value) ?: return null }
+                val retType = lowerType(call.type, call.span, allowUnit = true, allowArray = true, typeSubst = typeSubst, packageHint = packageName) ?: return null
+                return inlineLambdaBody(
+                    lambda = bound.lambda,
+                    argAtoms = argAtoms,
+                    expectedRetType = retType,
+                    span = call.span,
+                    callSiteLabel = bound.callLabel,
+                    allowNonLocal = false,
+                )
+            }
+
+            /**
+             * Inlines a [CheckedLambdaV1] body directly into the active CFG, binding its parameters
+             * to [argAtoms] and capturing enclosing locals/captured cells directly (M4: label-aware!).
+             */
+            private fun inlineLambdaBody(
+                lambda: CheckedLambdaV1,
+                argAtoms: List<IrAtom>,
+                expectedRetType: IrType,
+                span: SourceSpan,
+                callSiteLabel: String? = null,
+                allowNonLocal: Boolean = true,
+            ): IrAtom? {
+                val bindingMap = LinkedHashMap<String, IrAtom>()
+                for (i in lambda.parameters.indices) {
+                    val p = lambda.parameters[i]
+                    val argVal = argAtoms.getOrNull(i) ?: continue
+                    if (p.name != "_") {
+                        bindingMap[p.transformedRefName] = argVal
+                    }
+                }
+                val isUnit = expectedRetType === IrType.UNIT || expectedRetType === IrType.VOID
+                val resultTid = if (isUnit) null else newTemp(expectedRetType)
+                val exitBlk = allocBlockId()
+                val effectiveLabel = lambda.label?.takeIf { it.isNotEmpty() } ?: callSiteLabel
+
+                inlineParamBindings.addLast(bindingMap)
+                inlineReturnTargetStack.addLast(InlineReturnTarget(effectiveLabel, resultTid, exitBlk, allowNonLocal))
+                try {
+                    if (isUnit) {
+                        lowerBlockStatements(lambda.body.statements, expectValue = false)
+                        if (blockOpen) terminate(IrTerminator.Goto(exitBlk, span))
+                    } else {
+                        val v = lowerBlockValue(lambda.body, expectedRetType)
+                        if (blockOpen && v != null) {
+                            emitStmt(IrStmt.AssignTemp(resultTid!!, expectedRetType, ensureExactOrAssignable(v, expectedRetType, span), span))
+                            terminate(IrTerminator.Goto(exitBlk, span))
+                        } else if (blockOpen) {
+                            terminate(IrTerminator.Fault(IrFaultKind.UNREACHABLE, "Missing lambda value", span))
+                        }
+                    }
+                } finally {
+                    inlineReturnTargetStack.removeLast()
+                    inlineParamBindings.removeLast()
+                }
+                startBlock(exitBlk, "lam_exit")
+                return if (resultTid != null) IrAtom.TempRef(resultTid, expectedRetType) else IrAtom.ConstUnit
+            }
+
+            // =====================================================================
+            // Phase 7 Tier 3: Bounded Registered Callback (`registerHandler { ... }`)
+            // =====================================================================
+            private fun lowerRegisterHandlerCall(call: CheckedCallV1): IrAtom? {
+                if (call.arguments.size != 1) {
+                    errors += IrAllowlistError("KOTL-IR-CALLBACK-ARITY", call.span, "registerHandler expects 1 lambda argument")
+                    return null
+                }
+                val lam = when (val v = call.arguments[0].value) {
+                    is CheckedLambdaV1 -> v
+                    is CheckedVarRefV1 -> localLambdaVals[v.transformedRefName]
+                    else -> null
+                }
+                if (lam == null) {
+                    errors += IrAllowlistError("KOTL-IR-CALLBACK-ARG", call.span, "registerHandler requires a statically known lambda literal")
+                    return null
+                }
+
+                // Collect any captured local/param/inline-param variables (H6 + C4/C5 verified by StorageAnalyzer!)
+                val capturedAtoms = mutableListOf<IrAtom>()
+                val capturedLocalIds = mutableListOf<Int>()
+                val extraParams = mutableListOf<Triple<String, String, IrType>>()
+                val capParamMap = LinkedHashMap<String, Pair<Int, IrType>>()
+                for (cRef in lam.capturedRefs) {
+                    val inlineVal = resolveInlineParam(cRef)
+                    if (inlineVal != null) {
+                        capturedAtoms += inlineVal
+                        val idx = extraParams.size
+                        extraParams += Triple(cRef, "inl_$idx", inlineVal.type)
+                        capParamMap[cRef] = idx to inlineVal.type
+                        continue
+                    }
+                    val existingCap = captureParamRefToIndex[cRef]
+                    if (existingCap != null) {
+                        val pAtom = IrAtom.ParamRef(existingCap.first, "__cap_${existingCap.first}", existingCap.second)
+                        capturedAtoms += pAtom
+                        val idx = extraParams.size
+                        extraParams += Triple(cRef, "c${existingCap.first}", existingCap.second)
+                        capParamMap[cRef] = idx to existingCap.second
+                        continue
+                    }
+                    val local = resolveLocalByRef(cRef)
+                    if (local != null) {
+                        capturedLocalIds += local.id
+                        if (local.isMutable) {
+                            markLocalCapturedCell(local.id)
+                            val cellAtom = evalTemp(IrExpr.AddrOfLocal(local.id, local.type, call.span))
+                            capturedAtoms += cellAtom
+                            val idx = extraParams.size
+                            extraParams += Triple(cRef, local.name, cellAtom.type)
+                            capParamMap[cRef] = idx to cellAtom.type
+                        } else {
+                            val atom = IrAtom.LocalRef(local.id, local.name, local.type)
+                            capturedAtoms += atom
+                            val idx = extraParams.size
+                            extraParams += Triple(cRef, local.name, local.type)
+                            capParamMap[cRef] = idx to local.type
+                        }
+                    } else {
+                        val param = paramsByRef[cRef]
+                        if (param != null) {
+                            capturedLocalIds += -(param.index + 1) // negative sentinel marking captured frame param
+                            val atom = IrAtom.ParamRef(param.index, param.name, param.type)
+                            capturedAtoms += atom
+                            val idx = extraParams.size
+                            extraParams += Triple(cRef, param.name, param.type)
+                            capParamMap[cRef] = idx to param.type
+                        }
+                    }
+                }
+
+                val tag = nextCallbackTag++
+                val handlerId = "__cb_default_$tag"
+                val handlerParams = extraParams.mapIndexed { idx, (_, nm, t) ->
+                    IrParam(idx, "__cap_$nm", "__cap_$idx", t, lam.span)
+                }
+                val handlerBuilder = FunctionLowerer(
+                    fnId = handlerId,
+                    kotlinName = "cb_handler_$tag",
+                    moduleId = moduleId,
+                    packageName = packageName,
+                    params = handlerParams,
+                    returnType = IrType.UNIT,
+                    isEntry = false,
+                    isSyntheticInitializer = false,
+                    fnSpan = lam.span,
+                    captureParamRefToIndex = capParamMap,
+                )
+                handlerBuilder.lowerFunctionBody(lam.body, isExpressionBody = false)
+                loweredFunctions += handlerBuilder.build()
+
+                val slotId = "default"
+                callbackSlotSpanBySlot.putIfAbsent(slotId, call.span)
+                callbackHandlersBySlot.getOrPut(slotId) { mutableListOf() }.add(
+                    IrCallbackHandlerEntry(
+                        tag = tag,
+                        handlerFunctionId = handlerId,
+                        capturedParamTypes = handlerParams.map { it.type },
+                        span = call.span,
+                    )
+                )
+                emitStmt(
+                    IrStmt.RegisterCallback(
+                        slotId = slotId,
+                        handlerTag = tag,
+                        handlerFunctionId = handlerId,
+                        capturedAtoms = capturedAtoms,
+                        capturedLocalIds = capturedLocalIds,
+                        span = call.span,
+                    )
+                )
+                return IrAtom.ConstUnit
+            }
+
+            // =====================================================================
+            // Phase 7: Collection & Sequence Pipeline Lowering (FUSED + REFERENCE_UNFUSED)
+            // =====================================================================
+            private fun tryLowerSequenceExpr(expr: CheckedExprV1): SeqPipelinePlan? {
+                if (expr is CheckedVarRefV1) {
+                    localSeqPlans[expr.transformedRefName]?.let { return it }
+                    errors += IrAllowlistError(
+                        code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
+                        span = expr.span,
+                        reason = "Sequence variable '${expr.name}' has no proven local bounded backing source",
+                    )
+                    return null
+                }
+                if (expr !is CheckedCallV1) {
+                    errors += IrAllowlistError("KOTL-IR-UNREGISTERED-OP", expr.span, "Unsupported Sequence expression")
+                    return null
+                }
+                val recv = expr.receiver
+                if (recv == null) {
+                    val regEntry = registry.resolveOrNull(expr.targetId, null, expr.functionName, expr.arguments.map { it.value.type.descriptiveName() })
+                    reportUnregisteredOrRejectedOp(expr.functionName, null, regEntry, expr.span)
+                    return null
+                }
+
+                val recvType = substituteType(recv.type, typeSubst)
+                // Sequence source: `samples.asSequence()`
+                if (recvType.name == "IntArray" && !recvType.isNullable && expr.functionName == "asSequence" && expr.arguments.isEmpty()) {
+                    val entry = registry.resolveOrNull(expr.targetId, "IntArray", "asSequence", emptyList())
+                    if (entry == null || entry.loweringKind != OperationLoweringKind.FUSED_SEQUENCE_SOURCE) {
+                        reportUnregisteredOrRejectedOp("asSequence", "IntArray", entry, expr.span)
+                        return null
+                    }
+                    val arrAtom = lowerExpr(recv) ?: return null
+                    return SeqPipelinePlan(
+                        sourceArrayAtom = arrAtom,
+                        sourceFixedBound = fixedArrayLengthOf(arrAtom),
+                        elemType = IrType.I32,
+                        stages = emptyList(),
+                        singleUse = entry.singleUseOnly,
+                        span = expr.span,
+                    )
+                }
+
+                // Chained intermediate sequence stage on `Sequence<T>`
+                if (recvType.name == "Sequence" && !recvType.isNullable) {
+                    val upstream = tryLowerSequenceExpr(recv) ?: return null
+                    val argTypeNames = expr.arguments.map { it.value.type.descriptiveName() }
+                    val regEntry = registry.resolveOrNull(expr.targetId, "Sequence", expr.functionName, argTypeNames)
+                    if (regEntry == null || regEntry.loweringKind != OperationLoweringKind.FUSED_SEQUENCE_STAGE) {
+                        reportUnregisteredOrRejectedOp(expr.functionName, "Sequence", regEntry, expr.span)
+                        return null
+                    }
+                    return when (expr.functionName) {
+                        "filter", "filterNot" -> {
+                            val lam = extractLambdaArg(expr, 0) ?: return null
+                            upstream.copy(
+                                stages = upstream.stages + SeqStage.Filter(lam, negate = expr.functionName == "filterNot", span = expr.span),
+                            )
+                        }
+                        "map" -> {
+                            val lam = extractLambdaArg(expr, 0) ?: return null
+                            val outElemChecked = expr.type.arguments.firstOrNull() ?: lam.body.returnType
+                            val outElemIr = lowerType(outElemChecked, expr.span, allowUnit = false, allowArray = false, typeSubst = typeSubst) ?: return null
+                            upstream.copy(
+                                elemType = outElemIr,
+                                stages = upstream.stages + SeqStage.MapStage(lam, outElemIr, expr.span),
+                            )
+                        }
+                        "take" -> {
+                            val nExpr = expr.arguments.firstOrNull()?.value ?: return null
+                            val nAtom = lowerExprWithCoercion(nExpr, IrType.I32) ?: return null
+                            // Eagerly check `require(n >= 0)` matching Kotlin's `Sequence.take(n)`!
+                            emitRequireNonNegative(nAtom, "Requested element count is less than zero in Sequence.take(n)", expr.span)
+                            val constK = evalConstIntWithLocals(nExpr)
+                            upstream.copy(
+                                stages = upstream.stages + SeqStage.Take(nAtom, constK, expr.span),
+                            )
+                        }
+                        "drop" -> {
+                            val nExpr = expr.arguments.firstOrNull()?.value ?: return null
+                            val nAtom = lowerExprWithCoercion(nExpr, IrType.I32) ?: return null
+                            emitRequireNonNegative(nAtom, "Requested element count is less than zero in Sequence.drop(n)", expr.span)
+                            upstream.copy(
+                                stages = upstream.stages + SeqStage.Drop(nAtom, expr.span),
+                            )
+                        }
+                        else -> {
+                            reportUnregisteredOrRejectedOp(expr.functionName, "Sequence", regEntry, expr.span)
+                            null
+                        }
+                    }
+                }
+
+                val regEntry = registry.resolveOrNull(expr.targetId, recvType.name, expr.functionName, expr.arguments.map { it.value.type.descriptiveName() })
+                reportUnregisteredOrRejectedOp(expr.functionName, recvType.name, regEntry, expr.span)
+                return null
+            }
+
+            private fun emitRequireNonNegative(nAtom: IrAtom, detail: String, span: SourceSpan) {
+                val isNeg = evalTemp(IrExpr.Binary(IrBinaryOp.LT, nAtom, IrAtom.ConstI32(0), IrType.BOOL, span))
+                val faultBlk = allocBlockId()
+                val okBlk = allocBlockId()
+                terminate(IrTerminator.Branch(isNeg, faultBlk, okBlk, span))
+                startBlock(faultBlk, "neg_arg_fault")
+                terminate(IrTerminator.Fault(IrFaultKind.ILLEGAL_ARGUMENT, detail, span))
+                startBlock(okBlk, "neg_arg_ok")
+            }
+
+            private fun extractLambdaArg(call: CheckedCallV1, index: Int): CheckedLambdaV1? {
+                val arg = call.arguments.getOrNull(index)?.value
+                val lam = when (arg) {
+                    is CheckedLambdaV1 -> arg
+                    is CheckedVarRefV1 -> localLambdaVals[arg.transformedRefName]
+                    else -> null
+                }
+                if (lam == null) {
+                    errors += IrAllowlistError("KOTL-IR-LAMBDA-REQUIRED", call.span, "'${call.functionName}' requires a statically known lambda literal")
+                }
+                return lam
+            }
+
+            private fun lowerSequenceTerminalCall(call: CheckedCallV1, recv: CheckedExprV1): IrAtom? {
+                val plan = tryLowerSequenceExpr(recv) ?: return null
+                val argTypeNames = call.arguments.map { it.value.type.descriptiveName() }
+                val regEntry = registry.resolveOrNull(call.targetId, "Sequence", call.functionName, argTypeNames)
+                if (regEntry == null || regEntry.loweringKind != OperationLoweringKind.FUSED_SEQUENCE_TERMINAL) {
+                    reportUnregisteredOrRejectedOp(call.functionName, "Sequence", regEntry, call.span)
+                    return null
+                }
+                val termPred: CheckedLambdaV1? = if (call.arguments.size == 1 && call.functionName in setOf("count", "first", "firstOrNull", "any", "all", "none", "forEach")) {
+                    extractLambdaArg(call, 0) ?: return null
+                } else null
+
+                return when (config.sequenceLoweringMode) {
+                    SequenceLoweringMode.FUSED -> lowerSequencePipelineFused(plan, call.functionName, termPred, call.span)
+                    SequenceLoweringMode.REFERENCE_UNFUSED -> lowerSequencePipelineReferenceUnfused(plan, call.functionName, termPred, call.span)
+                }
+            }
+
+            /**
+             * **FUSED MODE (Default)**: Compiles an arbitrary chain of `asSequence().filter/map/take/drop...terminal`
+             * into ONE zero-heap flat loop with immediate `take(n)` short-circuiting at loop top (zero malloc,
+             * zero closure struct allocation, zero iterator struct machinery!).
+             */
+            private fun lowerSequencePipelineFused(
+                plan: SeqPipelinePlan,
+                terminalName: String,
+                terminalLambda: CheckedLambdaV1?,
+                span: SourceSpan,
+            ): IrAtom? {
+                val elemType = plan.elemType
+
+                // Prepare terminal accumulator / output slot BEFORE entering the fused loop
+                val accLocal: IrLocal?
+                val foundLocal: IrLocal?
+                val outArrAtom: IrAtom?
+                val outArrMaxBound: Int?
+                val outRetType: IrType
+
+                when (terminalName) {
+                    "count" -> {
+                        accLocal = declareLocal("__seq_cnt_${locals.size}", "__seq_cnt_${locals.size}", IrType.I32, true, span)
+                        emitStmt(IrStmt.StoreLocal(accLocal.id, IrAtom.ConstI32(0), span))
+                        foundLocal = null; outArrAtom = null; outArrMaxBound = null; outRetType = IrType.I32
+                    }
+                    "sum" -> {
+                        val zeroAtom: IrAtom = when (elemType) {
+                            IrType.I32 -> IrAtom.ConstI32(0)
+                            IrType.I64 -> IrAtom.ConstI64(0L)
+                            IrType.U32 -> IrAtom.ConstU32(0u)
+                            IrType.U64 -> IrAtom.ConstU64(0uL)
+                            else -> {
+                                errors += IrAllowlistError("KOTL-IR-SUM-TYPE", span, "Sequence.sum() requires integer element type, got ${elemType.displayName}")
+                                return null
+                            }
+                        }
+                        accLocal = declareLocal("__seq_sum_${locals.size}", "__seq_sum_${locals.size}", elemType, true, span)
+                        emitStmt(IrStmt.StoreLocal(accLocal.id, zeroAtom, span))
+                        foundLocal = null; outArrAtom = null; outArrMaxBound = null; outRetType = elemType
+                    }
+                    "first", "firstOrNull" -> {
+                        // H5: Store match in Nullable(elemType) initialized to ConstNull(elemType) so StructVal/StructRef work cleanly!
+                        val optType = IrType.Nullable(elemType)
+                        foundLocal = declareLocal("__seq_fnd_${locals.size}", "__seq_fnd_${locals.size}", IrType.BOOL, true, span)
+                        emitStmt(IrStmt.StoreLocal(foundLocal.id, IrAtom.ConstBool(false), span))
+                        accLocal = declareLocal("__seq_first_${locals.size}", "__seq_first_${locals.size}", optType, true, span)
+                        emitStmt(IrStmt.StoreLocal(accLocal.id, IrAtom.ConstNull(elemType), span))
+                        outArrAtom = null; outArrMaxBound = null
+                        outRetType = if (terminalName == "first") elemType else optType
+                    }
+                    "any", "all", "none" -> {
+                        val initBool = (terminalName == "all" || terminalName == "none")
+                        accLocal = declareLocal("__seq_bool_${locals.size}", "__seq_bool_${locals.size}", IrType.BOOL, true, span)
+                        emitStmt(IrStmt.StoreLocal(accLocal.id, IrAtom.ConstBool(initBool), span))
+                        foundLocal = null; outArrAtom = null; outArrMaxBound = null; outRetType = IrType.BOOL
+                    }
+                    "forEach" -> {
+                        accLocal = null; foundLocal = null; outArrAtom = null; outArrMaxBound = null; outRetType = IrType.UNIT
+                    }
+                    "toIntArray" -> {
+                        val bound = plan.provenUpperBound()
+                        if (bound == null) {
+                            errors += IrAllowlistError(
+                                code = StorageDiagnosticCodes.UNBOUNDED_ALLOCATION,
+                                span = span,
+                                reason = "Sequence.toIntArray() requires a statically proven upper bound (source IntArray(constN) or .take(constK))",
+                            )
+                            return null
+                        }
+                        if (bound > config.maxStaticArrayLength) {
+                            errors += IrAllowlistError(
+                                code = StorageDiagnosticCodes.STORAGE_CAPACITY_EXCEEDED,
+                                span = span,
+                                reason = "Sequence.toIntArray() upper bound $bound exceeds maxStaticArrayLength ${config.maxStaticArrayLength}",
+                            )
+                            return null
+                        }
+                        val slotId = arraySlots.size
+                        arraySlots += IrArraySlot(slotId, bound, span)
+                        val arrT = IrType.IntArray(fixedLength = bound)
+                        val tmpId = newTemp(arrT)
+                        emitStmt(IrStmt.AllocIntArray(slotId, bound, tmpId, span))
+                        outArrAtom = IrAtom.TempRef(tmpId, arrT)
+                        outArrMaxBound = bound
+                        accLocal = declareLocal("__seq_outlen_${locals.size}", "__seq_outlen_${locals.size}", IrType.I32, true, span)
+                        emitStmt(IrStmt.StoreLocal(accLocal.id, IrAtom.ConstI32(0), span))
+                        foundLocal = null
+                        outRetType = IrType.IntArray(fixedLength = bound)
+                    }
+                    else -> {
+                        errors += IrAllowlistError("KOTL-IR-UNREGISTERED-OP", span, "Unsupported sequence terminal '$terminalName'")
+                        return null
+                    }
+                }
+
+                // Allocate take/drop counters for stages
+                val takeCounters = HashMap<Int, IrLocal>()
+                val dropCounters = HashMap<Int, IrLocal>()
+                for ((sIdx, st) in plan.stages.withIndex()) {
+                    when (st) {
+                        is SeqStage.Take -> {
+                            val c = declareLocal("__seq_tk_${locals.size}", "__seq_tk_${locals.size}", IrType.I32, true, st.span)
+                            emitStmt(IrStmt.StoreLocal(c.id, IrAtom.ConstI32(0), st.span))
+                            takeCounters[sIdx] = c
+                        }
+                        is SeqStage.Drop -> {
+                            val c = declareLocal("__seq_dr_${locals.size}", "__seq_dr_${locals.size}", IrType.I32, true, st.span)
+                            emitStmt(IrStmt.StoreLocal(c.id, IrAtom.ConstI32(0), st.span))
+                            dropCounters[sIdx] = c
+                        }
+                        else -> Unit
+                    }
+                }
+
+                val lenAtom = evalTemp(IrExpr.ArrayLen(plan.sourceArrayAtom, span))
+                val idxLocal = declareLocal("__seq_i_${locals.size}", "__seq_i_${locals.size}", IrType.I32, true, span)
+                emitStmt(IrStmt.StoreLocal(idxLocal.id, IrAtom.ConstI32(0), span))
+
+                val hdrBlk = allocBlockId()
+                val stepBlk = allocBlockId()
+                val exitBlk = allocBlockId()
+                terminate(IrTerminator.Goto(hdrBlk, span))
+
+                // Loop header: check ALL take(limit) bounds BEFORE pulling next element (handles take(0) & immediate short-circuit!)
+                startBlock(hdrBlk, "seq_fused_hdr")
+                for ((sIdx, st) in plan.stages.withIndex()) {
+                    if (st is SeqStage.Take) {
+                        val tkLocal = takeCounters.getValue(sIdx)
+                        val tkVal = evalTemp(IrExpr.Atom(IrAtom.LocalRef(tkLocal.id, tkLocal.name, IrType.I32), st.span))
+                        val stillNeed = evalTemp(IrExpr.Binary(IrBinaryOp.LT, tkVal, st.limitAtom, IrType.BOOL, st.span))
+                        val nextCheck = allocBlockId()
+                        terminate(IrTerminator.Branch(stillNeed, nextCheck, exitBlk, st.span))
+                        startBlock(nextCheck, "seq_tk_chk_$sIdx")
+                    }
+                }
+                val idxVal = evalTemp(IrExpr.Atom(IrAtom.LocalRef(idxLocal.id, idxLocal.name, IrType.I32), span))
+                val hasMore = evalTemp(IrExpr.Binary(IrBinaryOp.LT, idxVal, lenAtom, IrType.BOOL, span))
+                val bodyBlk = allocBlockId()
+                terminate(IrTerminator.Branch(hasMore, bodyBlk, exitBlk, span))
+
+                // Body: read source element, run stages sequentially, apply terminal!
+                startBlock(bodyBlk, "seq_fused_body")
+                var curElem: IrAtom = evalTemp(IrExpr.ArrayGet(plan.sourceArrayAtom, idxVal, span))
+                for ((sIdx, st) in plan.stages.withIndex()) {
+                    if (!blockOpen) break
+                    when (st) {
+                        is SeqStage.Filter -> {
+                            val passRaw = inlineLambdaBody(st.lambda, listOf(curElem), IrType.BOOL, st.span, callSiteLabel = if (st.negate) "filterNot" else "filter") ?: return null
+                            val pass = if (st.negate) evalTemp(IrExpr.Unary(IrUnaryOp.NOT, passRaw, IrType.BOOL, st.span)) else passRaw
+                            val contBlk = allocBlockId()
+                            terminate(IrTerminator.Branch(pass, contBlk, stepBlk, st.span))
+                            startBlock(contBlk, "seq_flt_pass_$sIdx")
+                        }
+                        is SeqStage.MapStage -> {
+                            curElem = inlineLambdaBody(st.lambda, listOf(curElem), st.outElemType, st.span, callSiteLabel = "map") ?: return null
+                        }
+                        is SeqStage.Take -> {
+                            val tkLocal = takeCounters.getValue(sIdx)
+                            val curTk = evalTemp(IrExpr.Atom(IrAtom.LocalRef(tkLocal.id, tkLocal.name, IrType.I32), st.span))
+                            val nextTk = evalTemp(IrExpr.Binary(IrBinaryOp.ADD, curTk, IrAtom.ConstI32(1), IrType.I32, st.span))
+                            emitStmt(IrStmt.StoreLocal(tkLocal.id, nextTk, st.span))
+                        }
+                        is SeqStage.Drop -> {
+                            val drLocal = dropCounters.getValue(sIdx)
+                            val curDr = evalTemp(IrExpr.Atom(IrAtom.LocalRef(drLocal.id, drLocal.name, IrType.I32), st.span))
+                            val shouldDrop = evalTemp(IrExpr.Binary(IrBinaryOp.LT, curDr, st.countAtom, IrType.BOOL, st.span))
+                            val doDropBlk = allocBlockId()
+                            val passBlk = allocBlockId()
+                            terminate(IrTerminator.Branch(shouldDrop, doDropBlk, passBlk, st.span))
+                            startBlock(doDropBlk, "seq_drop_inc_$sIdx")
+                            val nextDr = evalTemp(IrExpr.Binary(IrBinaryOp.ADD, curDr, IrAtom.ConstI32(1), IrType.I32, st.span))
+                            emitStmt(IrStmt.StoreLocal(drLocal.id, nextDr, st.span))
+                            terminate(IrTerminator.Goto(stepBlk, st.span))
+                            startBlock(passBlk, "seq_drop_pass_$sIdx")
+                        }
+                    }
+                }
+
+                // Terminal action on yielded element `curElem`
+                emitSequenceTerminalStep(
+                    terminalName = terminalName,
+                    terminalLambda = terminalLambda,
+                    curElem = curElem,
+                    accLocal = accLocal,
+                    foundLocal = foundLocal,
+                    outArrAtom = outArrAtom,
+                    stepBlk = stepBlk,
+                    exitBlk = exitBlk,
+                    span = span,
+                )
+
+                // Step block: idx++ -> goto hdrBlk
+                startBlock(stepBlk, "seq_fused_step")
+                val nextI = evalTemp(
+                    IrExpr.Binary(
+                        IrBinaryOp.ADD,
+                        IrAtom.LocalRef(idxLocal.id, idxLocal.name, IrType.I32),
+                        IrAtom.ConstI32(1),
+                        IrType.I32,
+                        span,
+                    )
+                )
+                emitStmt(IrStmt.StoreLocal(idxLocal.id, nextI, span))
+                terminate(IrTerminator.Goto(hdrBlk, span))
+
+                // Exit block: finalize terminal result
+                startBlock(exitBlk, "seq_fused_exit")
+                return finalizeSequenceTerminalResult(terminalName, elemType, outRetType, accLocal, foundLocal, outArrAtom, outArrMaxBound, span)
+            }
+
+            /**
+             * **REFERENCE_UNFUSED MODE (Test-only)**: Explicit zero-heap per-stage pull state variables
+             * (`st_k_has`, `st_k_val`, per-stage pull blocks) matching Kotlin's lazy pull iterator protocol
+             * step-for-step so tests can differentially verify `FUSED` == `REFERENCE_UNFUSED` == `:interpreter`!
+             */
+            private fun lowerSequencePipelineReferenceUnfused(
+                plan: SeqPipelinePlan,
+                terminalName: String,
+                terminalLambda: CheckedLambdaV1?,
+                span: SourceSpan,
+            ): IrAtom? {
+                val elemType = plan.elemType
+                val accLocal: IrLocal?
+                val foundLocal: IrLocal?
+                val outArrAtom: IrAtom?
+                val outArrMaxBound: Int?
+                val outRetType: IrType
+
+                when (terminalName) {
+                    "count" -> {
+                        accLocal = declareLocal("__refseq_cnt_${locals.size}", "__refseq_cnt_${locals.size}", IrType.I32, true, span)
+                        emitStmt(IrStmt.StoreLocal(accLocal.id, IrAtom.ConstI32(0), span))
+                        foundLocal = null; outArrAtom = null; outArrMaxBound = null; outRetType = IrType.I32
+                    }
+                    "sum" -> {
+                        val zeroAtom: IrAtom = when (elemType) {
+                            IrType.I32 -> IrAtom.ConstI32(0)
+                            IrType.I64 -> IrAtom.ConstI64(0L)
+                            IrType.U32 -> IrAtom.ConstU32(0u)
+                            IrType.U64 -> IrAtom.ConstU64(0uL)
+                            else -> {
+                                errors += IrAllowlistError("KOTL-IR-SUM-TYPE", span, "Sequence.sum() requires integer element type, got ${elemType.displayName}")
+                                return null
+                            }
+                        }
+                        accLocal = declareLocal("__refseq_sum_${locals.size}", "__refseq_sum_${locals.size}", elemType, true, span)
+                        emitStmt(IrStmt.StoreLocal(accLocal.id, zeroAtom, span))
+                        foundLocal = null; outArrAtom = null; outArrMaxBound = null; outRetType = elemType
+                    }
+                    "first", "firstOrNull" -> {
+                        val optType = IrType.Nullable(elemType)
+                        foundLocal = declareLocal("__refseq_fnd_${locals.size}", "__refseq_fnd_${locals.size}", IrType.BOOL, true, span)
+                        emitStmt(IrStmt.StoreLocal(foundLocal.id, IrAtom.ConstBool(false), span))
+                        accLocal = declareLocal("__refseq_first_${locals.size}", "__refseq_first_${locals.size}", optType, true, span)
+                        emitStmt(IrStmt.StoreLocal(accLocal.id, IrAtom.ConstNull(elemType), span))
+                        outArrAtom = null; outArrMaxBound = null
+                        outRetType = if (terminalName == "first") elemType else optType
+                    }
+                    "any", "all", "none" -> {
+                        val initBool = (terminalName == "all" || terminalName == "none")
+                        accLocal = declareLocal("__refseq_bool_${locals.size}", "__refseq_bool_${locals.size}", IrType.BOOL, true, span)
+                        emitStmt(IrStmt.StoreLocal(accLocal.id, IrAtom.ConstBool(initBool), span))
+                        foundLocal = null; outArrAtom = null; outArrMaxBound = null; outRetType = IrType.BOOL
+                    }
+                    "forEach" -> {
+                        accLocal = null; foundLocal = null; outArrAtom = null; outArrMaxBound = null; outRetType = IrType.UNIT
+                    }
+                    "toIntArray" -> {
+                        val bound = plan.provenUpperBound()
+                        if (bound == null) {
+                            errors += IrAllowlistError(StorageDiagnosticCodes.UNBOUNDED_ALLOCATION, span, "Sequence.toIntArray() requires proven static upper bound")
+                            return null
+                        }
+                        // L3: Enforce maxStaticArrayLength (KOTL-XMM-012) matching FUSED!
+                        if (bound > config.maxStaticArrayLength) {
+                            errors += IrAllowlistError(
+                                code = StorageDiagnosticCodes.STORAGE_CAPACITY_EXCEEDED,
+                                span = span,
+                                reason = "Sequence.toIntArray() upper bound $bound exceeds maxStaticArrayLength ${config.maxStaticArrayLength}",
+                            )
+                            return null
+                        }
+                        val slotId = arraySlots.size
+                        arraySlots += IrArraySlot(slotId, bound, span)
+                        val arrT = IrType.IntArray(fixedLength = bound)
+                        val tmpId = newTemp(arrT)
+                        emitStmt(IrStmt.AllocIntArray(slotId, bound, tmpId, span))
+                        outArrAtom = IrAtom.TempRef(tmpId, arrT)
+                        outArrMaxBound = bound
+                        accLocal = declareLocal("__refseq_outlen_${locals.size}", "__refseq_outlen_${locals.size}", IrType.I32, true, span)
+                        emitStmt(IrStmt.StoreLocal(accLocal.id, IrAtom.ConstI32(0), span))
+                        foundLocal = null
+                        outRetType = IrType.IntArray(fixedLength = bound)
+                    }
+                    else -> {
+                        errors += IrAllowlistError("KOTL-IR-UNREGISTERED-OP", span, "Unsupported sequence terminal '$terminalName'")
+                        return null
+                    }
+                }
+
+                // Allocate explicit per-stage handoff buffers (H5: Nullable(stageElemType) initialized to ConstNull -> works for StructVal/StructRef!)
+                val lenAtom = evalTemp(IrExpr.ArrayLen(plan.sourceArrayAtom, span))
+                val srcIdxLocal = declareLocal("__refseq_src_idx_${locals.size}", "__refseq_src_idx_${locals.size}", IrType.I32, true, span)
+                emitStmt(IrStmt.StoreLocal(srcIdxLocal.id, IrAtom.ConstI32(0), span))
+
+                val stageHasLocals = mutableListOf<IrLocal>()
+                val stageValLocals = mutableListOf<IrLocal>()
+                val stageElemTypes = mutableListOf<IrType>()
+                val stageCounters = HashMap<Int, IrLocal>()
+                var stageElemType: IrType = IrType.I32
+
+                // Stage 0 = source handoff slot
+                run {
+                    val h = declareLocal("__refseq_st0_has_${locals.size}", "__refseq_st0_has_${locals.size}", IrType.BOOL, true, span)
+                    val v = declareLocal("__refseq_st0_val_${locals.size}", "__refseq_st0_val_${locals.size}", IrType.Nullable(IrType.I32), true, span)
+                    emitStmt(IrStmt.StoreLocal(h.id, IrAtom.ConstBool(false), span))
+                    emitStmt(IrStmt.StoreLocal(v.id, IrAtom.ConstNull(IrType.I32), span))
+                    stageHasLocals += h
+                    stageValLocals += v
+                    stageElemTypes += IrType.I32
+                }
+                for ((sIdx, st) in plan.stages.withIndex()) {
+                    if (st is SeqStage.MapStage) stageElemType = st.outElemType
+                    val h = declareLocal("__refseq_st${sIdx + 1}_has_${locals.size}", "__refseq_st${sIdx + 1}_has_${locals.size}", IrType.BOOL, true, st.span)
+                    val v = declareLocal("__refseq_st${sIdx + 1}_val_${locals.size}", "__refseq_st${sIdx + 1}_val_${locals.size}", IrType.Nullable(stageElemType), true, st.span)
+                    emitStmt(IrStmt.StoreLocal(h.id, IrAtom.ConstBool(false), st.span))
+                    emitStmt(IrStmt.StoreLocal(v.id, IrAtom.ConstNull(stageElemType), st.span))
+                    stageHasLocals += h
+                    stageValLocals += v
+                    stageElemTypes += stageElemType
+                    if (st is SeqStage.Take || st is SeqStage.Drop) {
+                        val c = declareLocal("__refseq_st${sIdx + 1}_cnt_${locals.size}", "__refseq_st${sIdx + 1}_cnt_${locals.size}", IrType.I32, true, st.span)
+                        emitStmt(IrStmt.StoreLocal(c.id, IrAtom.ConstI32(0), st.span))
+                        stageCounters[sIdx] = c
+                    }
+                }
+
+                // Pull-loop: each iteration advances the stage chain one step explicitly via stage handoff slots
+                val pullTopBlk = allocBlockId()
+                val exitBlk = allocBlockId()
+                terminate(IrTerminator.Goto(pullTopBlk, span))
+
+                startBlock(pullTopBlk, "refseq_pull_top")
+                // Stage-level exhaustion checks for all Take stages before pulling source
+                for ((sIdx, st) in plan.stages.withIndex()) {
+                    if (st is SeqStage.Take) {
+                        val cLoc = stageCounters.getValue(sIdx)
+                        val cVal = evalTemp(IrExpr.Atom(IrAtom.LocalRef(cLoc.id, cLoc.name, IrType.I32), st.span))
+                        val ok = evalTemp(IrExpr.Binary(IrBinaryOp.LT, cVal, st.limitAtom, IrType.BOOL, st.span))
+                        val nextB = allocBlockId()
+                        terminate(IrTerminator.Branch(ok, nextB, exitBlk, st.span))
+                        startBlock(nextB, "refseq_tk_ok_$sIdx")
+                    }
+                }
+                // Stage 0 pull: fetch 1 element from IntArray into stage 0 handoff slot
+                val curIdx = evalTemp(IrExpr.Atom(IrAtom.LocalRef(srcIdxLocal.id, srcIdxLocal.name, IrType.I32), span))
+                val srcHas = evalTemp(IrExpr.Binary(IrBinaryOp.LT, curIdx, lenAtom, IrType.BOOL, span))
+                val srcReadBlk = allocBlockId()
+                terminate(IrTerminator.Branch(srcHas, srcReadBlk, exitBlk, span))
+
+                startBlock(srcReadBlk, "refseq_st0_pull")
+                val rawElem = evalTemp(IrExpr.ArrayGet(plan.sourceArrayAtom, curIdx, span))
+                val nextIdx = evalTemp(IrExpr.Binary(IrBinaryOp.ADD, curIdx, IrAtom.ConstI32(1), IrType.I32, span))
+                emitStmt(IrStmt.StoreLocal(srcIdxLocal.id, nextIdx, span))
+                emitStmt(IrStmt.StoreLocal(stageHasLocals[0].id, IrAtom.ConstBool(true), span))
+                val wrappedRaw = evalTemp(IrExpr.WrapNullable(rawElem, IrType.I32, span))
+                emitStmt(IrStmt.StoreLocal(stageValLocals[0].id, wrappedRaw, span))
+
+                // Propagate explicitly through stage handoff slots 0 -> 1 -> ... -> K
+                for ((sIdx, st) in plan.stages.withIndex()) {
+                    val inValLocal = stageValLocals[sIdx]
+                    val outHasLocal = stageHasLocals[sIdx + 1]
+                    val outValLocal = stageValLocals[sIdx + 1]
+                    val outElemT = stageElemTypes[sIdx + 1]
+                    val inOpt = evalTemp(IrExpr.Atom(IrAtom.LocalRef(inValLocal.id, inValLocal.name, inValLocal.type), st.span))
+                    val inItem = evalTemp(IrExpr.UnwrapNullable(inOpt, checked = false, st.span))
+                    emitStmt(IrStmt.StoreLocal(stageHasLocals[sIdx].id, IrAtom.ConstBool(false), st.span))
+
+                    when (st) {
+                        is SeqStage.Filter -> {
+                            val predRaw = inlineLambdaBody(st.lambda, listOf(inItem), IrType.BOOL, st.span, callSiteLabel = if (st.negate) "filterNot" else "filter") ?: return null
+                            val pred = if (st.negate) evalTemp(IrExpr.Unary(IrUnaryOp.NOT, predRaw, IrType.BOOL, st.span)) else predRaw
+                            val keepBlk = allocBlockId()
+                            terminate(IrTerminator.Branch(pred, keepBlk, pullTopBlk, st.span))
+                            startBlock(keepBlk, "refseq_st${sIdx + 1}_keep")
+                            emitStmt(IrStmt.StoreLocal(outHasLocal.id, IrAtom.ConstBool(true), st.span))
+                            val wrappedKeep = evalTemp(IrExpr.WrapNullable(inItem, outElemT, st.span))
+                            emitStmt(IrStmt.StoreLocal(outValLocal.id, wrappedKeep, st.span))
+                        }
+                        is SeqStage.MapStage -> {
+                            val mapped = inlineLambdaBody(st.lambda, listOf(inItem), st.outElemType, st.span, callSiteLabel = "map") ?: return null
+                            emitStmt(IrStmt.StoreLocal(outHasLocal.id, IrAtom.ConstBool(true), st.span))
+                            val wrappedMapped = evalTemp(IrExpr.WrapNullable(mapped, outElemT, st.span))
+                            emitStmt(IrStmt.StoreLocal(outValLocal.id, wrappedMapped, st.span))
+                        }
+                        is SeqStage.Take -> {
+                            val cLoc = stageCounters.getValue(sIdx)
+                            val cVal = evalTemp(IrExpr.Atom(IrAtom.LocalRef(cLoc.id, cLoc.name, IrType.I32), st.span))
+                            val nextC = evalTemp(IrExpr.Binary(IrBinaryOp.ADD, cVal, IrAtom.ConstI32(1), IrType.I32, st.span))
+                            emitStmt(IrStmt.StoreLocal(cLoc.id, nextC, st.span))
+                            emitStmt(IrStmt.StoreLocal(outHasLocal.id, IrAtom.ConstBool(true), st.span))
+                            val wrappedTake = evalTemp(IrExpr.WrapNullable(inItem, outElemT, st.span))
+                            emitStmt(IrStmt.StoreLocal(outValLocal.id, wrappedTake, st.span))
+                        }
+                        is SeqStage.Drop -> {
+                            val cLoc = stageCounters.getValue(sIdx)
+                            val cVal = evalTemp(IrExpr.Atom(IrAtom.LocalRef(cLoc.id, cLoc.name, IrType.I32), st.span))
+                            val shouldDrop = evalTemp(IrExpr.Binary(IrBinaryOp.LT, cVal, st.countAtom, IrType.BOOL, st.span))
+                            val dropBlk = allocBlockId()
+                            val emitBlk = allocBlockId()
+                            terminate(IrTerminator.Branch(shouldDrop, dropBlk, emitBlk, st.span))
+                            startBlock(dropBlk, "refseq_st${sIdx + 1}_drop")
+                            val nextC = evalTemp(IrExpr.Binary(IrBinaryOp.ADD, cVal, IrAtom.ConstI32(1), IrType.I32, st.span))
+                            emitStmt(IrStmt.StoreLocal(cLoc.id, nextC, st.span))
+                            terminate(IrTerminator.Goto(pullTopBlk, st.span))
+                            startBlock(emitBlk, "refseq_st${sIdx + 1}_emit")
+                            emitStmt(IrStmt.StoreLocal(outHasLocal.id, IrAtom.ConstBool(true), st.span))
+                            val wrappedEmit = evalTemp(IrExpr.WrapNullable(inItem, outElemT, st.span))
+                            emitStmt(IrStmt.StoreLocal(outValLocal.id, wrappedEmit, st.span))
+                        }
+                    }
+                }
+
+                // Terminal consumes the final stage's handoff slot
+                val finalValLocal = stageValLocals.last()
+                val finalHasLocal = stageHasLocals.last()
+                val yieldedOpt = evalTemp(IrExpr.Atom(IrAtom.LocalRef(finalValLocal.id, finalValLocal.name, finalValLocal.type), span))
+                val yielded = evalTemp(IrExpr.UnwrapNullable(yieldedOpt, checked = false, span))
+                emitStmt(IrStmt.StoreLocal(finalHasLocal.id, IrAtom.ConstBool(false), span))
+
+                emitSequenceTerminalStep(
+                    terminalName = terminalName,
+                    terminalLambda = terminalLambda,
+                    curElem = yielded,
+                    accLocal = accLocal,
+                    foundLocal = foundLocal,
+                    outArrAtom = outArrAtom,
+                    stepBlk = pullTopBlk,
+                    exitBlk = exitBlk,
+                    span = span,
+                )
+
+                startBlock(exitBlk, "refseq_exit")
+                return finalizeSequenceTerminalResult(terminalName, elemType, outRetType, accLocal, foundLocal, outArrAtom, outArrMaxBound, span)
+            }
+
+            private fun emitSequenceTerminalStep(
+                terminalName: String,
+                terminalLambda: CheckedLambdaV1?,
+                curElem: IrAtom,
+                accLocal: IrLocal?,
+                foundLocal: IrLocal?,
+                outArrAtom: IrAtom?,
+                stepBlk: Int,
+                exitBlk: Int,
+                span: SourceSpan,
+            ) {
+                when (terminalName) {
+                    "count" -> {
+                        if (terminalLambda != null) {
+                            val match = inlineLambdaBody(terminalLambda, listOf(curElem), IrType.BOOL, span, callSiteLabel = "count") ?: return
+                            val incBlk = allocBlockId()
+                            terminate(IrTerminator.Branch(match, incBlk, stepBlk, span))
+                            startBlock(incBlk, "seq_cnt_inc")
+                        }
+                        val cur = evalTemp(IrExpr.Atom(IrAtom.LocalRef(accLocal!!.id, accLocal.name, IrType.I32), span))
+                        val next = evalTemp(IrExpr.Binary(IrBinaryOp.ADD, cur, IrAtom.ConstI32(1), IrType.I32, span))
+                        emitStmt(IrStmt.StoreLocal(accLocal.id, next, span))
+                        if (blockOpen) terminate(IrTerminator.Goto(stepBlk, span))
+                    }
+                    "sum" -> {
+                        val cur = evalTemp(IrExpr.Atom(IrAtom.LocalRef(accLocal!!.id, accLocal.name, accLocal.type), span))
+                        val next = evalTemp(IrExpr.Binary(IrBinaryOp.ADD, cur, curElem, accLocal.type, span))
+                        emitStmt(IrStmt.StoreLocal(accLocal.id, next, span))
+                        if (blockOpen) terminate(IrTerminator.Goto(stepBlk, span))
+                    }
+                    "first", "firstOrNull" -> {
+                        if (terminalLambda != null) {
+                            val match = inlineLambdaBody(terminalLambda, listOf(curElem), IrType.BOOL, span, callSiteLabel = terminalName) ?: return
+                            val hitBlk = allocBlockId()
+                            terminate(IrTerminator.Branch(match, hitBlk, stepBlk, span))
+                            startBlock(hitBlk, "seq_first_hit")
+                        }
+                        emitStmt(IrStmt.StoreLocal(foundLocal!!.id, IrAtom.ConstBool(true), span))
+                        val optType = accLocal!!.type as IrType.Nullable
+                        val wrapped = evalTemp(IrExpr.WrapNullable(curElem, optType.inner, span))
+                        emitStmt(IrStmt.StoreLocal(accLocal.id, wrapped, span))
+                        if (blockOpen) terminate(IrTerminator.Goto(exitBlk, span))
+                    }
+                    "any" -> {
+                        if (terminalLambda != null) {
+                            val match = inlineLambdaBody(terminalLambda, listOf(curElem), IrType.BOOL, span, callSiteLabel = "any") ?: return
+                            val hitBlk = allocBlockId()
+                            terminate(IrTerminator.Branch(match, hitBlk, stepBlk, span))
+                            startBlock(hitBlk, "seq_any_hit")
+                        }
+                        emitStmt(IrStmt.StoreLocal(accLocal!!.id, IrAtom.ConstBool(true), span))
+                        if (blockOpen) terminate(IrTerminator.Goto(exitBlk, span))
+                    }
+                    "all" -> {
+                        val match = inlineLambdaBody(terminalLambda!!, listOf(curElem), IrType.BOOL, span, callSiteLabel = "all") ?: return
+                        val failBlk = allocBlockId()
+                        terminate(IrTerminator.Branch(match, stepBlk, failBlk, span))
+                        startBlock(failBlk, "seq_all_fail")
+                        emitStmt(IrStmt.StoreLocal(accLocal!!.id, IrAtom.ConstBool(false), span))
+                        terminate(IrTerminator.Goto(exitBlk, span))
+                    }
+                    "none" -> {
+                        val match = inlineLambdaBody(terminalLambda!!, listOf(curElem), IrType.BOOL, span, callSiteLabel = "none") ?: return
+                        val failBlk = allocBlockId()
+                        terminate(IrTerminator.Branch(match, failBlk, stepBlk, span))
+                        startBlock(failBlk, "seq_none_fail")
+                        emitStmt(IrStmt.StoreLocal(accLocal!!.id, IrAtom.ConstBool(false), span))
+                        terminate(IrTerminator.Goto(exitBlk, span))
+                    }
+                    "forEach" -> {
+                        inlineLambdaBody(terminalLambda!!, listOf(curElem), IrType.UNIT, span, callSiteLabel = "forEach")
+                        if (blockOpen) terminate(IrTerminator.Goto(stepBlk, span))
+                    }
+                    "toIntArray" -> {
+                        val curPos = evalTemp(IrExpr.Atom(IrAtom.LocalRef(accLocal!!.id, accLocal.name, IrType.I32), span))
+                        emitStmt(IrStmt.ArraySet(outArrAtom!!, curPos, curElem, span))
+                        val nextPos = evalTemp(IrExpr.Binary(IrBinaryOp.ADD, curPos, IrAtom.ConstI32(1), IrType.I32, span))
+                        emitStmt(IrStmt.StoreLocal(accLocal.id, nextPos, span))
+                        if (blockOpen) terminate(IrTerminator.Goto(stepBlk, span))
+                    }
+                }
+            }
+
+            private fun finalizeSequenceTerminalResult(
+                terminalName: String,
+                elemType: IrType,
+                outRetType: IrType,
+                accLocal: IrLocal?,
+                foundLocal: IrLocal?,
+                outArrAtom: IrAtom?,
+                outArrMaxBound: Int?,
+                span: SourceSpan,
+            ): IrAtom = when (terminalName) {
+                "count", "sum", "any", "all", "none" ->
+                    evalTemp(IrExpr.Atom(IrAtom.LocalRef(accLocal!!.id, accLocal.name, accLocal.type), span))
+                "forEach" -> IrAtom.ConstUnit
+                "first" -> {
+                    val found = evalTemp(IrExpr.Atom(IrAtom.LocalRef(foundLocal!!.id, foundLocal.name, IrType.BOOL), span))
+                    val okBlk = allocBlockId()
+                    val faultBlk = allocBlockId()
+                    terminate(IrTerminator.Branch(found, okBlk, faultBlk, span))
+                    startBlock(faultBlk, "seq_first_empty")
+                    terminate(IrTerminator.Fault(IrFaultKind.NO_SUCH_ELEMENT, "Sequence contains no element matching predicate", span))
+                    startBlock(okBlk, "seq_first_ok")
+                    val optVal = evalTemp(IrExpr.Atom(IrAtom.LocalRef(accLocal!!.id, accLocal.name, accLocal.type), span))
+                    evalTemp(IrExpr.UnwrapNullable(optVal, checked = false, span))
+                }
+                "firstOrNull" -> {
+                    // accLocal already has exact type IrType.Nullable(elemType), initialized to ConstNull(elemType)!
+                    evalTemp(IrExpr.Atom(IrAtom.LocalRef(accLocal!!.id, accLocal.name, outRetType), span))
+                }
+                "toIntArray" -> {
+                    val actualLen = evalTemp(IrExpr.Atom(IrAtom.LocalRef(accLocal!!.id, accLocal.name, IrType.I32), span))
+                    val view = evalTemp(IrExpr.SliceView(outArrAtom!!, actualLen, outArrMaxBound, span))
+                    if (outArrMaxBound != null) fixedLenByTempId[view.tempId] = outArrMaxBound
+                    view
+                }
+                else -> IrAtom.ConstUnit
+            }
+
+            private fun defaultAtomFor(type: IrType): IrAtom = when (type) {
+                IrType.I32 -> IrAtom.ConstI32(0)
+                IrType.I64 -> IrAtom.ConstI64(0L)
+                IrType.U32 -> IrAtom.ConstU32(0u)
+                IrType.U64 -> IrAtom.ConstU64(0uL)
+                IrType.BOOL -> IrAtom.ConstBool(false)
+                is IrType.Nullable -> IrAtom.ConstNull(type.inner)
+                is IrType.StrView -> internStringLiteral("")
+                else -> IrAtom.ConstUnit
+            }
+
+            // =====================================================================
+            // Phase 7: Eager IntArray / Bounded List<Int> Operations
+            // =====================================================================
+            private fun lowerEagerIntArrayOp(
+                call: CheckedCallV1,
+                arrAtom: IrAtom,
+                ownerName: String,
+                regEntry: OperationRegistryEntry,
+            ): IrAtom? {
+                val span = call.span
+                val fnName = call.functionName
+                val lenAtom = evalTemp(IrExpr.ArrayLen(arrAtom, span))
+
+                when (fnName) {
+                    "count" -> {
+                        if (call.arguments.isEmpty()) return lenAtom
+                        val pred = extractLambdaArg(call, 0) ?: return null
+                        return emitEagerLoopScan(arrAtom, lenAtom, "count", pred, span)
+                    }
+                    "sum" -> return emitEagerLoopScan(arrAtom, lenAtom, "sum", null, span)
+                    "first" -> return emitEagerLoopScan(arrAtom, lenAtom, "first", null, span)
+                    "firstOrNull" -> return emitEagerLoopScan(arrAtom, lenAtom, "firstOrNull", null, span)
+                    "any" -> {
+                        val pred = extractLambdaArg(call, 0) ?: return null
+                        return emitEagerLoopScan(arrAtom, lenAtom, "any", pred, span)
+                    }
+                    "all" -> {
+                        val pred = extractLambdaArg(call, 0) ?: return null
+                        return emitEagerLoopScan(arrAtom, lenAtom, "all", pred, span)
+                    }
+                    "forEach" -> {
+                        val action = extractLambdaArg(call, 0) ?: return null
+                        return emitEagerLoopScan(arrAtom, lenAtom, "forEach", action, span)
+                    }
+                    "map", "filter" -> {
+                        val lam = extractLambdaArg(call, 0) ?: return null
+                        // H5: Validate eager IntArray.map lambda return type is Int (I32), fail closed otherwise!
+                        if (fnName == "map") {
+                            val mappedElemChecked = substituteType(
+                                call.type.arguments.firstOrNull() ?: lam.body.returnType,
+                                typeSubst,
+                            )
+                            if (mappedElemChecked.name != "Int" || mappedElemChecked.isNullable) {
+                                errors += IrAllowlistError(
+                                    code = "KOTL-IR-MAP-ELEM-TYPE",
+                                    span = span,
+                                    reason = "Eager $ownerName.map requires Int-returning transform in embedded slice, got '${mappedElemChecked.descriptiveName()}' (use .asSequence().map { ... } for non-Int elements)",
+                                )
+                                return null
+                            }
+                        }
+                        val bound = fixedArrayLengthOf(arrAtom)
+                        if (bound == null) {
+                            errors += IrAllowlistError(
+                                code = StorageDiagnosticCodes.UNBOUNDED_ALLOCATION,
+                                span = span,
+                                reason = "Eager $ownerName.$fnName requires a statically bounded source (IntArray(constN)) to allocate backing buffer without heap",
+                            )
+                            return null
+                        }
+                        if (bound > config.maxStaticArrayLength) {
+                            errors += IrAllowlistError(
+                                code = StorageDiagnosticCodes.STORAGE_CAPACITY_EXCEEDED,
+                                span = span,
+                                reason = "Eager $ownerName.$fnName bound $bound exceeds maxStaticArrayLength ${config.maxStaticArrayLength}",
+                            )
+                            return null
+                        }
+                        val slotId = arraySlots.size
+                        arraySlots += IrArraySlot(slotId, bound, span)
+                        val arrT = IrType.IntArray(fixedLength = bound)
+                        val outTmpId = newTemp(arrT)
+                        emitStmt(IrStmt.AllocIntArray(slotId, bound, outTmpId, span))
+                        val outArr = IrAtom.TempRef(outTmpId, arrT)
+                        val outLenLocal = declareLocal("__eager_len_${locals.size}", "__eager_len_${locals.size}", IrType.I32, true, span)
+                        emitStmt(IrStmt.StoreLocal(outLenLocal.id, IrAtom.ConstI32(0), span))
+
+                        val idxLocal = declareLocal("__eager_i_${locals.size}", "__eager_i_${locals.size}", IrType.I32, true, span)
+                        emitStmt(IrStmt.StoreLocal(idxLocal.id, IrAtom.ConstI32(0), span))
+                        val hdrBlk = allocBlockId()
+                        val bodyBlk = allocBlockId()
+                        val stepBlk = allocBlockId()
+                        val exitBlk = allocBlockId()
+                        terminate(IrTerminator.Goto(hdrBlk, span))
+
+                        startBlock(hdrBlk, "eager_${fnName}_hdr")
+                        val iVal = evalTemp(IrExpr.Atom(IrAtom.LocalRef(idxLocal.id, idxLocal.name, IrType.I32), span))
+                        val cond = evalTemp(IrExpr.Binary(IrBinaryOp.LT, iVal, lenAtom, IrType.BOOL, span))
+                        terminate(IrTerminator.Branch(cond, bodyBlk, exitBlk, span))
+
+                        startBlock(bodyBlk, "eager_${fnName}_body")
+                        val elem = evalTemp(IrExpr.ArrayGet(arrAtom, iVal, span))
+                        if (fnName == "map") {
+                            val mapped = inlineLambdaBody(lam, listOf(elem), IrType.I32, span, callSiteLabel = "map") ?: return null
+                            val pos = evalTemp(IrExpr.Atom(IrAtom.LocalRef(outLenLocal.id, outLenLocal.name, IrType.I32), span))
+                            emitStmt(IrStmt.ArraySet(outArr, pos, mapped, span))
+                            val nextPos = evalTemp(IrExpr.Binary(IrBinaryOp.ADD, pos, IrAtom.ConstI32(1), IrType.I32, span))
+                            emitStmt(IrStmt.StoreLocal(outLenLocal.id, nextPos, span))
+                            if (blockOpen) terminate(IrTerminator.Goto(stepBlk, span))
+                        } else {
+                            val keep = inlineLambdaBody(lam, listOf(elem), IrType.BOOL, span, callSiteLabel = "filter") ?: return null
+                            val keepBlk = allocBlockId()
+                            terminate(IrTerminator.Branch(keep, keepBlk, stepBlk, span))
+                            startBlock(keepBlk, "eager_filter_keep")
+                            val pos = evalTemp(IrExpr.Atom(IrAtom.LocalRef(outLenLocal.id, outLenLocal.name, IrType.I32), span))
+                            emitStmt(IrStmt.ArraySet(outArr, pos, elem, span))
+                            val nextPos = evalTemp(IrExpr.Binary(IrBinaryOp.ADD, pos, IrAtom.ConstI32(1), IrType.I32, span))
+                            emitStmt(IrStmt.StoreLocal(outLenLocal.id, nextPos, span))
+                            terminate(IrTerminator.Goto(stepBlk, span))
+                        }
+
+                        startBlock(stepBlk, "eager_${fnName}_step")
+                        val nextI = evalTemp(IrExpr.Binary(IrBinaryOp.ADD, IrAtom.LocalRef(idxLocal.id, idxLocal.name, IrType.I32), IrAtom.ConstI32(1), IrType.I32, span))
+                        emitStmt(IrStmt.StoreLocal(idxLocal.id, nextI, span))
+                        terminate(IrTerminator.Goto(hdrBlk, span))
+
+                        startBlock(exitBlk, "eager_${fnName}_exit")
+                        val finalLen = evalTemp(IrExpr.Atom(IrAtom.LocalRef(outLenLocal.id, outLenLocal.name, IrType.I32), span))
+                        val slice = evalTemp(IrExpr.SliceView(outArr, finalLen, bound, span))
+                        fixedLenByTempId[slice.tempId] = bound
+                        return slice
+                    }
+                    "toIntArray" -> {
+                        val bound = fixedArrayLengthOf(arrAtom)
+                        if (bound == null) {
+                            errors += IrAllowlistError(StorageDiagnosticCodes.UNBOUNDED_ALLOCATION, span, "List.toIntArray() requires statically bounded source")
+                            return null
+                        }
+                        val slotId = arraySlots.size
+                        arraySlots += IrArraySlot(slotId, bound, span)
+                        val arrT = IrType.IntArray(fixedLength = bound)
+                        val outTmpId = newTemp(arrT)
+                        emitStmt(IrStmt.AllocIntArray(slotId, bound, outTmpId, span))
+                        val outArr = IrAtom.TempRef(outTmpId, arrT)
+                        val idxLocal = declareLocal("__copy_i_${locals.size}", "__copy_i_${locals.size}", IrType.I32, true, span)
+                        emitStmt(IrStmt.StoreLocal(idxLocal.id, IrAtom.ConstI32(0), span))
+                        val hdrBlk = allocBlockId()
+                        val bodyBlk = allocBlockId()
+                        val exitBlk = allocBlockId()
+                        terminate(IrTerminator.Goto(hdrBlk, span))
+                        startBlock(hdrBlk, "copy_hdr")
+                        val iVal = evalTemp(IrExpr.Atom(IrAtom.LocalRef(idxLocal.id, idxLocal.name, IrType.I32), span))
+                        val cond = evalTemp(IrExpr.Binary(IrBinaryOp.LT, iVal, lenAtom, IrType.BOOL, span))
+                        terminate(IrTerminator.Branch(cond, bodyBlk, exitBlk, span))
+                        startBlock(bodyBlk, "copy_body")
+                        val elem = evalTemp(IrExpr.ArrayGet(arrAtom, iVal, span))
+                        emitStmt(IrStmt.ArraySet(outArr, iVal, elem, span))
+                        val nextI = evalTemp(IrExpr.Binary(IrBinaryOp.ADD, iVal, IrAtom.ConstI32(1), IrType.I32, span))
+                        emitStmt(IrStmt.StoreLocal(idxLocal.id, nextI, span))
+                        terminate(IrTerminator.Goto(hdrBlk, span))
+                        startBlock(exitBlk, "copy_exit")
+                        val slice = evalTemp(IrExpr.SliceView(outArr, lenAtom, bound, span))
+                        fixedLenByTempId[slice.tempId] = bound
+                        return slice
+                    }
+                    else -> {
+                        reportUnregisteredOrRejectedOp(fnName, ownerName, regEntry, span)
+                        return null
+                    }
+                }
+            }
+
+            private fun emitEagerLoopScan(
+                arrAtom: IrAtom,
+                lenAtom: IrAtom,
+                op: String,
+                lam: CheckedLambdaV1?,
+                span: SourceSpan,
+            ): IrAtom? {
+                if (op == "first") {
+                    val empty = evalTemp(IrExpr.Binary(IrBinaryOp.LE, lenAtom, IrAtom.ConstI32(0), IrType.BOOL, span))
+                    val faultBlk = allocBlockId()
+                    val okBlk = allocBlockId()
+                    terminate(IrTerminator.Branch(empty, faultBlk, okBlk, span))
+                    startBlock(faultBlk, "arr_first_empty")
+                    terminate(IrTerminator.Fault(IrFaultKind.NO_SUCH_ELEMENT, "Array is empty", span))
+                    startBlock(okBlk, "arr_first_ok")
+                    return evalTemp(IrExpr.ArrayGet(arrAtom, IrAtom.ConstI32(0), span))
+                }
+                if (op == "firstOrNull") {
+                    val outT = IrType.Nullable(IrType.I32)
+                    val resTid = newTemp(outT)
+                    val empty = evalTemp(IrExpr.Binary(IrBinaryOp.LE, lenAtom, IrAtom.ConstI32(0), IrType.BOOL, span))
+                    val nullBlk = allocBlockId()
+                    val okBlk = allocBlockId()
+                    val mergeBlk = allocBlockId()
+                    terminate(IrTerminator.Branch(empty, nullBlk, okBlk, span))
+                    startBlock(nullBlk, "arr_forn_null")
+                    emitStmt(IrStmt.AssignTemp(resTid, outT, IrAtom.ConstNull(IrType.I32), span))
+                    terminate(IrTerminator.Goto(mergeBlk, span))
+                    startBlock(okBlk, "arr_forn_ok")
+                    val v = evalTemp(IrExpr.ArrayGet(arrAtom, IrAtom.ConstI32(0), span))
+                    val w = evalTemp(IrExpr.WrapNullable(v, IrType.I32, span))
+                    emitStmt(IrStmt.AssignTemp(resTid, outT, w, span))
+                    terminate(IrTerminator.Goto(mergeBlk, span))
+                    startBlock(mergeBlk, "arr_forn_merge")
+                    return IrAtom.TempRef(resTid, outT)
+                }
+
+                // Reuse sequence fused terminal logic directly over empty stage list (exact same eager index loop!)
+                val plan = SeqPipelinePlan(arrAtom, fixedArrayLengthOf(arrAtom), IrType.I32, emptyList(), false, span)
+                return lowerSequencePipelineFused(plan, op, lam, span)
+            }
+
+            // =====================================================================
+            // Phase 7: Top-level Stdlib Calls (strictly via versioned StdlibOperationRegistry!)
+            // =====================================================================
+            private fun lowerTopLevelStdlibCall(call: CheckedCallV1): IrAtom? {
+                val argTypes = call.arguments.map { it.value.type.descriptiveName() }
+                val entry = registry.resolveOrNull(call.targetId, null, call.functionName, argTypes)
+                if (entry == null) {
+                    errors += IrAllowlistError(
+                        code = "KOTL-IR-UNREGISTERED-OP",
+                        span = call.span,
+                        reason = "Unregistered stdlib/host operation '${call.functionName}' (target=${call.targetId}) not in StdlibOperationRegistry v${registry.version} (zero reflection fallback)",
+                    )
+                    return null
+                }
+                if (entry.loweringKind == OperationLoweringKind.INTERPRETER_ONLY_REJECT) {
+                    reportUnregisteredOrRejectedOp(call.functionName, null, entry, call.span)
+                    return null
+                }
+                return when (entry.name) {
+                    "abs" -> {
+                        val x = lowerExprWithCoercion(call.arguments[0].value, IrType.I32) ?: return null
+                        val isNeg = evalTemp(IrExpr.Binary(IrBinaryOp.LT, x, IrAtom.ConstI32(0), IrType.BOOL, call.span))
+                        val resTid = newTemp(IrType.I32)
+                        val negBlk = allocBlockId()
+                        val posBlk = allocBlockId()
+                        val mergeBlk = allocBlockId()
+                        terminate(IrTerminator.Branch(isNeg, negBlk, posBlk, call.span))
+                        startBlock(negBlk, "abs_neg")
+                        val nx = evalTemp(IrExpr.Unary(IrUnaryOp.NEG, x, IrType.I32, call.span))
+                        emitStmt(IrStmt.AssignTemp(resTid, IrType.I32, nx, call.span))
+                        terminate(IrTerminator.Goto(mergeBlk, call.span))
+                        startBlock(posBlk, "abs_pos")
+                        emitStmt(IrStmt.AssignTemp(resTid, IrType.I32, x, call.span))
+                        terminate(IrTerminator.Goto(mergeBlk, call.span))
+                        startBlock(mergeBlk, "abs_merge")
+                        IrAtom.TempRef(resTid, IrType.I32)
+                    }
+                    "min", "max" -> {
+                        val a = lowerExprWithCoercion(call.arguments[0].value, IrType.I32) ?: return null
+                        val b = lowerExprWithCoercion(call.arguments[1].value, IrType.I32) ?: return null
+                        val cmpOp = if (entry.name == "min") IrBinaryOp.LE else IrBinaryOp.GE
+                        val takeA = evalTemp(IrExpr.Binary(cmpOp, a, b, IrType.BOOL, call.span))
+                        val resTid = newTemp(IrType.I32)
+                        val aBlk = allocBlockId()
+                        val bBlk = allocBlockId()
+                        val mergeBlk = allocBlockId()
+                        terminate(IrTerminator.Branch(takeA, aBlk, bBlk, call.span))
+                        startBlock(aBlk, "minmax_a")
+                        emitStmt(IrStmt.AssignTemp(resTid, IrType.I32, a, call.span))
+                        terminate(IrTerminator.Goto(mergeBlk, call.span))
+                        startBlock(bBlk, "minmax_b")
+                        emitStmt(IrStmt.AssignTemp(resTid, IrType.I32, b, call.span))
+                        terminate(IrTerminator.Goto(mergeBlk, call.span))
+                        startBlock(mergeBlk, "minmax_merge")
+                        IrAtom.TempRef(resTid, IrType.I32)
+                    }
+                    "require" -> {
+                        val cond = lowerExprWithCoercion(call.arguments[0].value, IrType.BOOL) ?: return null
+                        val okBlk = allocBlockId()
+                        val faultBlk = allocBlockId()
+                        terminate(IrTerminator.Branch(cond, okBlk, faultBlk, call.span))
+                        startBlock(faultBlk, "req_fail")
+                        terminate(IrTerminator.Fault(IrFaultKind.ILLEGAL_ARGUMENT, "Failed requirement", call.span))
+                        startBlock(okBlk, "req_ok")
+                        IrAtom.ConstUnit
+                    }
+                    "repeat" -> {
+                        val times = lowerExprWithCoercion(call.arguments[0].value, IrType.I32) ?: return null
+                        val action = extractLambdaArg(call, 1) ?: return null
+                        val idxLocal = declareLocal("__rep_i_${locals.size}", "__rep_i_${locals.size}", IrType.I32, true, call.span)
+                        emitStmt(IrStmt.StoreLocal(idxLocal.id, IrAtom.ConstI32(0), call.span))
+                        val hdrBlk = allocBlockId()
+                        val bodyBlk = allocBlockId()
+                        val exitBlk = allocBlockId()
+                        terminate(IrTerminator.Goto(hdrBlk, call.span))
+                        startBlock(hdrBlk, "rep_hdr")
+                        val cur = evalTemp(IrExpr.Atom(IrAtom.LocalRef(idxLocal.id, idxLocal.name, IrType.I32), call.span))
+                        val cmp = evalTemp(IrExpr.Binary(IrBinaryOp.LT, cur, times, IrType.BOOL, call.span))
+                        terminate(IrTerminator.Branch(cmp, bodyBlk, exitBlk, call.span))
+                        startBlock(bodyBlk, "rep_body")
+                        inlineLambdaBody(action, listOf(cur), IrType.UNIT, call.span, callSiteLabel = "repeat")
+                        if (blockOpen) {
+                            val next = evalTemp(IrExpr.Binary(IrBinaryOp.ADD, cur, IrAtom.ConstI32(1), IrType.I32, call.span))
+                            emitStmt(IrStmt.StoreLocal(idxLocal.id, next, call.span))
+                            terminate(IrTerminator.Goto(hdrBlk, call.span))
+                        }
+                        startBlock(exitBlk, "rep_exit")
+                        IrAtom.ConstUnit
+                    }
+                    else -> {
+                        reportUnregisteredOrRejectedOp(call.functionName, null, entry, call.span)
+                        null
+                    }
+                }
+            }
+
+            private fun reportUnregisteredOrRejectedOp(
+                name: String,
+                ownerType: String?,
+                entry: OperationRegistryEntry?,
+                span: SourceSpan,
+            ) {
+                val qual = ownerType?.let { "$it.$name" } ?: name
+                if (entry == null) {
+                    errors += IrAllowlistError(
+                        code = "KOTL-IR-UNREGISTERED-OP",
+                        span = span,
+                        reason = "Unregistered stdlib operation '$qual' is absent from StdlibOperationRegistry v${registry.version} (zero reflection fallback)",
+                    )
+                } else {
+                    val code = if (entry.returnType in setOf("Float", "Double") || ownerType in setOf("Float", "Double")) {
+                        "KOTL-IR-NO-FLOAT"
+                    } else {
+                        "KOTL-IR-INTERPRETER-ONLY-OP"
+                    }
+                    errors += IrAllowlistError(
+                        code = code,
+                        span = span,
+                        reason = "Stdlib operation '${entry.apiId}' (module=${entry.moduleName}, registry v${registry.version}) is interpreter-only and rejected in embedded builds: ${entry.interpreterSemantics}",
+                    )
+                }
+            }
+
             private fun lowerIntArrayAlloc(call: CheckedCallV1): IrAtom? {
+                if (call.arguments.size == 2 && isPhase7) {
+                    // Phase 7: IntArray(constSize) { i -> ... }
+                    val sizeArg = call.arguments[0].value
+                    val constLen = evalConstIntWithLocals(sizeArg)
+                    if (constLen == null) {
+                        errors += IrAllowlistError("KOTL-IR-DYNAMIC-ARRAY-SIZE", sizeArg.span, "Dynamic IntArray size is rejected; capacity must be a compile-time constant")
+                        return null
+                    }
+                    if (constLen < 0) {
+                        errors += IrAllowlistError("KOTL-IR-NEGATIVE-ARRAY-SIZE", sizeArg.span, "IntArray size cannot be negative: $constLen")
+                        return null
+                    }
+                    if (constLen > config.maxStaticArrayLength) {
+                        errors += IrAllowlistError("KOTL-IR-ARRAY-TOO-LARGE", sizeArg.span, "IntArray size $constLen exceeds static capacity limit ${config.maxStaticArrayLength}")
+                        return null
+                    }
+                    val initLam = extractLambdaArg(call, 1) ?: return null
+                    val slotId = arraySlots.size
+                    arraySlots += IrArraySlot(slotId, constLen, call.span)
+                    val arrType = IrType.IntArray(fixedLength = constLen)
+                    val destTempId = newTemp(arrType)
+                    emitStmt(IrStmt.AllocIntArray(slotId, constLen, destTempId, call.span))
+                    val arrRef = IrAtom.TempRef(destTempId, arrType)
+
+                    val idxLocal = declareLocal("__arrinit_i_${locals.size}", "__arrinit_i_${locals.size}", IrType.I32, true, call.span)
+                    emitStmt(IrStmt.StoreLocal(idxLocal.id, IrAtom.ConstI32(0), call.span))
+                    val hdrBlk = allocBlockId()
+                    val bodyBlk = allocBlockId()
+                    val exitBlk = allocBlockId()
+                    terminate(IrTerminator.Goto(hdrBlk, call.span))
+                    startBlock(hdrBlk, "arrinit_hdr")
+                    val cur = evalTemp(IrExpr.Atom(IrAtom.LocalRef(idxLocal.id, idxLocal.name, IrType.I32), call.span))
+                    val cmp = evalTemp(IrExpr.Binary(IrBinaryOp.LT, cur, IrAtom.ConstI32(constLen), IrType.BOOL, call.span))
+                    terminate(IrTerminator.Branch(cmp, bodyBlk, exitBlk, call.span))
+                    startBlock(bodyBlk, "arrinit_body")
+                    val elemVal = inlineLambdaBody(initLam, listOf(cur), IrType.I32, call.span, callSiteLabel = "IntArray") ?: return null
+                    emitStmt(IrStmt.ArraySet(arrRef, cur, elemVal, call.span))
+                    val next = evalTemp(IrExpr.Binary(IrBinaryOp.ADD, cur, IrAtom.ConstI32(1), IrType.I32, call.span))
+                    emitStmt(IrStmt.StoreLocal(idxLocal.id, next, call.span))
+                    terminate(IrTerminator.Goto(hdrBlk, call.span))
+                    startBlock(exitBlk, "arrinit_exit")
+                    fixedLenByTempId[destTempId] = constLen
+                    return arrRef
+                }
+
                 if (call.arguments.size != 1) {
                     errors += IrAllowlistError(
                         code = "KOTL-IR-ARRAY-CTOR",
@@ -2540,37 +6086,21 @@ object FrontendToIrLowerer {
                 }
                 val arg = call.arguments[0]
                 if (arg.name != null && arg.name != "size") {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-CALL-ARG",
-                        span = arg.span,
-                        reason = "Unknown named argument '${arg.name}' for IntArray(size)",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-CALL-ARG", arg.span, "Unknown named argument '${arg.name}' for IntArray(size)")
                     return null
                 }
                 val sizeArg = arg.value
-                val constLen = evalConstIntOrNull(sizeArg)
+                val constLen = evalConstIntWithLocals(sizeArg)
                 if (constLen == null) {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-DYNAMIC-ARRAY-SIZE",
-                        span = sizeArg.span,
-                        reason = "Dynamic/non-constant IntArray size is rejected in Phase 5; capacity must be a compile-time constant",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-DYNAMIC-ARRAY-SIZE", sizeArg.span, "Dynamic/non-constant IntArray size is rejected; capacity must be a compile-time constant")
                     return null
                 }
                 if (constLen < 0) {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-NEGATIVE-ARRAY-SIZE",
-                        span = sizeArg.span,
-                        reason = "IntArray size cannot be negative: $constLen",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-NEGATIVE-ARRAY-SIZE", sizeArg.span, "IntArray size cannot be negative: $constLen")
                     return null
                 }
                 if (constLen > config.maxStaticArrayLength) {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-ARRAY-TOO-LARGE",
-                        span = sizeArg.span,
-                        reason = "IntArray size $constLen exceeds Phase 5 static capacity limit ${config.maxStaticArrayLength}",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-ARRAY-TOO-LARGE", sizeArg.span, "IntArray size $constLen exceeds static capacity limit ${config.maxStaticArrayLength}")
                     return null
                 }
                 val slotId = arraySlots.size
@@ -2578,58 +6108,58 @@ object FrontendToIrLowerer {
                 val arrType = IrType.IntArray(fixedLength = constLen)
                 val destTempId = newTemp(arrType)
                 emitStmt(IrStmt.AllocIntArray(slotId, constLen, destTempId, call.span))
+                fixedLenByTempId[destTempId] = constLen
                 return IrAtom.TempRef(destTempId, arrType)
             }
 
-            private fun lowerReceiverBuiltinCall(call: CheckedCallV1, recv: CheckedExprV1): IrAtom? {
-                // M3: Never silently treat a user-declared extension function as a primitive builtin.
-                if (call.transformedRefName != null && call.transformedRefName in allFunctionsByRef) {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-DISALLOWED-MEMBER-CALL",
-                        span = call.span,
-                        reason = "User extension call '${call.functionName}' is rejected in Phase 5",
-                    )
+            private fun lowerReceiverBuiltinCall(
+                call: CheckedCallV1,
+                recvAtom: IrAtom,
+                recvCheckedType: CheckedTypeV1,
+            ): IrAtom? {
+                if (!isPhase7 && call.transformedRefName != null && call.transformedRefName in allFunctionsByRef) {
+                    errors += IrAllowlistError("KOTL-IR-DISALLOWED-MEMBER-CALL", call.span, "User extension call '${call.functionName}' is rejected in Phase 5")
                     return null
                 }
 
-                // Bitwise/shift dot-calls: `a.shl(b)`, `a.shr(b)`, `a.ushr(b)`, `a.and(b)`, `a.or(b)`, `a.xor(b)`
+                // Bitwise/shift dot-calls
                 if (call.functionName in setOf("shl", "shr", "ushr", "and", "or", "xor") && call.arguments.size == 1) {
                     if (call.targetId != null && call.targetId !in ALLOWED_BUILTIN_BITWISE_API_IDS) {
-                        errors += IrAllowlistError(
-                            code = "KOTL-IR-DISALLOWED-MEMBER-CALL",
-                            span = call.span,
-                            reason = "Call '${call.functionName}' (target=${call.targetId}) is outside the Phase 5 allowlist",
-                        )
+                        errors += IrAllowlistError("KOTL-IR-DISALLOWED-MEMBER-CALL", call.span, "Call '${call.functionName}' (target=${call.targetId}) is outside the allowlist")
                         return null
                     }
                     val expectedParamName = if (call.functionName in setOf("shl", "shr", "ushr")) "bitCount" else "other"
                     val arg = call.arguments[0]
                     if (arg.name != null && arg.name != expectedParamName) {
-                        errors += IrAllowlistError(
-                            code = "KOTL-IR-CALL-ARG",
-                            span = arg.span,
-                            reason = "Unknown named argument '${arg.name}' for '${call.functionName}' (expected '$expectedParamName')",
-                        )
+                        errors += IrAllowlistError("KOTL-IR-CALL-ARG", arg.span, "Unknown named argument '${arg.name}' for '${call.functionName}' (expected '$expectedParamName')")
                         return null
                     }
-                    return lowerBitwiseOrShift(call.functionName, recv, arg.value, call.span)
+                    val binOp = when (call.functionName) {
+                        "shl" -> IrBinaryOp.SHL
+                        "shr" -> IrBinaryOp.SHR
+                        "ushr" -> IrBinaryOp.USHR
+                        "and" -> IrBinaryOp.BIT_AND
+                        "or" -> IrBinaryOp.BIT_OR
+                        else -> IrBinaryOp.BIT_XOR
+                    }
+                    val rhs = if (binOp == IrBinaryOp.SHL || binOp == IrBinaryOp.SHR || binOp == IrBinaryOp.USHR) {
+                        lowerExprWithCoercion(arg.value, IrType.I32) ?: return null
+                    } else {
+                        lowerExprWithCoercion(arg.value, recvAtom.type) ?: return null
+                    }
+                    return evalTemp(IrExpr.Binary(binOp, recvAtom, rhs, recvAtom.type, call.span))
                 }
 
                 // `a.inv()`
                 if (call.functionName == "inv" && call.arguments.isEmpty()) {
-                    val operand = lowerExpr(recv) ?: return null
-                    if (!operand.type.isInteger()) {
-                        errors += IrAllowlistError(
-                            code = "KOTL-IR-INV-TYPE",
-                            span = call.span,
-                            reason = "'inv()' requires integer receiver, got ${operand.type.displayName}",
-                        )
+                    if (!recvAtom.type.isInteger()) {
+                        errors += IrAllowlistError("KOTL-IR-INV-TYPE", call.span, "'inv()' requires integer receiver, got ${recvAtom.type.displayName}")
                         return null
                     }
-                    return evalTemp(IrExpr.Unary(IrUnaryOp.BIT_INV, operand, operand.type, call.span))
+                    return evalTemp(IrExpr.Unary(IrUnaryOp.BIT_INV, recvAtom, recvAtom.type, call.span))
                 }
 
-                // Numeric conversions between allowed integer types: toInt, toLong, toUInt, toULong
+                // Numeric conversions: toInt, toLong, toUInt, toULong
                 if (call.arguments.isEmpty()) {
                     val targetType = when (call.functionName) {
                         "toInt" -> IrType.I32
@@ -2637,33 +6167,23 @@ object FrontendToIrLowerer {
                         "toUInt" -> IrType.U32
                         "toULong" -> IrType.U64
                         "toFloat", "toDouble" -> {
-                            errors += IrAllowlistError(
-                                code = "KOTL-IR-NO-FLOAT",
-                                span = call.span,
-                                reason = "Floating-point conversion '${call.functionName}()' is rejected under no-float profile",
-                            )
+                            errors += IrAllowlistError("KOTL-IR-NO-FLOAT", call.span, "Floating-point conversion '${call.functionName}()' is rejected under no-float profile")
                             return null
                         }
                         else -> null
                     }
                     if (targetType != null) {
-                        val operand = lowerExpr(recv) ?: return null
-                        if (!operand.type.isInteger()) {
-                            errors += IrAllowlistError(
-                                code = "KOTL-IR-CONV-TYPE",
-                                span = call.span,
-                                reason = "Conversion '${call.functionName}()' requires integer receiver, got ${operand.type.displayName}",
-                            )
+                        if (!recvAtom.type.isInteger()) {
+                            errors += IrAllowlistError("KOTL-IR-CONV-TYPE", call.span, "Conversion '${call.functionName}()' requires integer receiver, got ${recvAtom.type.displayName}")
                             return null
                         }
-                        return if (operand.type == targetType) operand else evalTemp(IrExpr.Cast(operand, targetType, call.span))
+                        return if (recvAtom.type == targetType) recvAtom else evalTemp(IrExpr.Cast(recvAtom, targetType, call.span))
                     }
                 }
 
-                // C5: IntArray.get(index) and IntArray.set(index, value) with full named-arg support & left-to-right eval!
-                if (recv.type.name == "IntArray" && !recv.type.isNullable) {
+                // IntArray.get(index) and IntArray.set(index, value) and isEmpty/isNotEmpty
+                if (recvAtom.type is IrType.IntArray) {
                     if (call.functionName == "get" && call.arguments.size == 1) {
-                        val arrAtom = lowerExpr(recv) ?: return null
                         val ordered = lowerNamedOrPositionalArgs(
                             args = call.arguments,
                             paramNames = listOf("index"),
@@ -2671,10 +6191,9 @@ object FrontendToIrLowerer {
                             callName = "IntArray.get",
                             span = call.span,
                         ) ?: return null
-                        return evalTemp(IrExpr.ArrayGet(arrAtom, ordered[0]!!, call.span))
+                        return evalTemp(IrExpr.ArrayGet(recvAtom, ordered[0]!!, call.span))
                     }
                     if (call.functionName == "set" && call.arguments.size == 2) {
-                        val arrAtom = lowerExpr(recv) ?: return null
                         val ordered = lowerNamedOrPositionalArgs(
                             args = call.arguments,
                             paramNames = listOf("index", "value"),
@@ -2682,23 +6201,63 @@ object FrontendToIrLowerer {
                             callName = "IntArray.set",
                             span = call.span,
                         ) ?: return null
-                        emitStmt(IrStmt.ArraySet(arrAtom, ordered[0]!!, ordered[1]!!, call.span))
+                        emitStmt(IrStmt.ArraySet(recvAtom, ordered[0]!!, ordered[1]!!, call.span))
                         return IrAtom.ConstUnit
                     }
+                    if (isPhase7 && call.functionName == "isEmpty" && call.arguments.isEmpty()) {
+                        val len = evalTemp(IrExpr.ArrayLen(recvAtom, call.span))
+                        return evalTemp(IrExpr.Binary(IrBinaryOp.EQ, len, IrAtom.ConstI32(0), IrType.BOOL, call.span))
+                    }
+                    if (isPhase7 && call.functionName == "isNotEmpty" && call.arguments.isEmpty()) {
+                        val len = evalTemp(IrExpr.ArrayLen(recvAtom, call.span))
+                        return evalTemp(IrExpr.Binary(IrBinaryOp.GT, len, IrAtom.ConstI32(0), IrType.BOOL, call.span))
+                    }
+                }
+
+                // Phase 7: Registry-governed String ops & Eager IntArray/List<Int> ops!
+                if (isPhase7) {
+                    val ownerName = recvCheckedType.name
+                    val argTypes = call.arguments.map { it.value.type.descriptiveName() }
+                    val regEntry = registry.resolveOrNull(call.targetId, ownerName, call.functionName, argTypes)
+
+                    if (recvAtom.type is IrType.StrView && regEntry?.loweringKind == OperationLoweringKind.BOUNDED_STRING_OP) {
+                        return when (call.functionName) {
+                            // L1: O(1) byte_len == 0 / != 0 (UTF-8 is empty iff UTF-16 is empty!)
+                            "isEmpty" -> {
+                                val len = evalTemp(IrExpr.StrByteLen(recvAtom, call.span))
+                                evalTemp(IrExpr.Binary(IrBinaryOp.EQ, len, IrAtom.ConstI32(0), IrType.BOOL, call.span))
+                            }
+                            "isNotEmpty" -> {
+                                val len = evalTemp(IrExpr.StrByteLen(recvAtom, call.span))
+                                evalTemp(IrExpr.Binary(IrBinaryOp.NE, len, IrAtom.ConstI32(0), IrType.BOOL, call.span))
+                            }
+                            "equals" -> {
+                                val rhs = lowerExpr(call.arguments[0].value) ?: return null
+                                lowerEqualityAtoms(recvAtom, rhs, negate = false, span = call.span)
+                            }
+                            else -> {
+                                reportUnregisteredOrRejectedOp(call.functionName, ownerName, regEntry, call.span)
+                                null
+                            }
+                        }
+                    }
+
+                    if (recvAtom.type is IrType.IntArray && regEntry?.loweringKind == OperationLoweringKind.EAGER_ARRAY_OP) {
+                        return lowerEagerIntArrayOp(call, recvAtom, ownerName, regEntry)
+                    }
+
+                    reportUnregisteredOrRejectedOp(call.functionName, ownerName, regEntry, call.span)
+                    return null
                 }
 
                 errors += IrAllowlistError(
                     code = "KOTL-IR-DISALLOWED-MEMBER-CALL",
                     span = call.span,
-                    reason = "Member/extension call '${call.functionName}' on '${recv.type.descriptiveName()}' is rejected in Phase 5",
+                    reason = "Member/extension call '${call.functionName}' on '${recvCheckedType.descriptiveName()}' is rejected in Phase 5",
                 )
                 return null
             }
 
-            /**
-             * C5: Evaluates arguments strictly in source left-to-right order, mapping named arguments
-             * by [paramNames] and rejecting unknown/duplicate/missing arguments fail-closed.
-             */
             private fun lowerNamedOrPositionalArgs(
                 args: List<CheckedArgV1>,
                 paramNames: List<String>,
@@ -2715,19 +6274,11 @@ object FrontendToIrLowerer {
                         arg.index
                     }
                     if (paramIdx !in paramTypes.indices) {
-                        errors += IrAllowlistError(
-                            code = "KOTL-IR-CALL-ARG",
-                            span = arg.span,
-                            reason = "Invalid or unknown argument '${arg.name ?: "#${arg.index}"}' for '$callName'",
-                        )
+                        errors += IrAllowlistError("KOTL-IR-CALL-ARG", arg.span, "Invalid or unknown argument '${arg.name ?: "#${arg.index}"}' for '$callName'")
                         return null
                     }
                     if (evaluated[paramIdx] != null) {
-                        errors += IrAllowlistError(
-                            code = "KOTL-IR-CALL-ARG",
-                            span = arg.span,
-                            reason = "Duplicate argument for parameter '${paramNames[paramIdx]}' in call to '$callName'",
-                        )
+                        errors += IrAllowlistError("KOTL-IR-CALL-ARG", arg.span, "Duplicate argument for parameter '${paramNames[paramIdx]}' in call to '$callName'")
                         return null
                     }
                     val loweredArg = lowerExprWithCoercion(arg.value, paramTypes[paramIdx]) ?: return null
@@ -2736,11 +6287,7 @@ object FrontendToIrLowerer {
                 if (!allowMissing) {
                     for (i in evaluated.indices) {
                         if (evaluated[i] == null) {
-                            errors += IrAllowlistError(
-                                code = "KOTL-IR-MISSING-ARG",
-                                span = span,
-                                reason = "Missing argument '${paramNames[i]}' in call to '$callName'",
-                            )
+                            errors += IrAllowlistError("KOTL-IR-MISSING-ARG", span, "Missing argument '${paramNames[i]}' in call to '$callName'")
                             return null
                         }
                     }
@@ -2748,39 +6295,46 @@ object FrontendToIrLowerer {
                 return evaluated
             }
 
-            private fun lowerUserFunctionCall(call: CheckedCallV1, sig: FunctionSig): IrAtom? {
-                val expectedParams = sig.params
+            private fun lowerUserFunctionCall(
+                call: CheckedCallV1,
+                sig: FunctionSig,
+                explicitReceiverAtom: IrAtom? = null,
+            ): IrAtom? {
+                val valueParams = if (sig.hasReceiverParam) sig.params.drop(1) else sig.params
                 val checkedParams = sig.checked.parameters
                 val evaluatedByParamIdx = lowerNamedOrPositionalArgs(
                     args = call.arguments,
-                    paramNames = expectedParams.map { it.name },
-                    paramTypes = expectedParams.map { it.type },
+                    paramNames = valueParams.map { it.name },
+                    paramTypes = valueParams.map { it.type },
                     callName = sig.checked.name,
                     span = call.span,
                     allowMissing = true,
                 ) ?: return null
 
-                // C1: Evaluate any omitted default parameter expressions in an ISOLATED scope
-                // containing ONLY the callee's earlier parameters `0 until i` (by transformedRefName)
-                // and top-level globals — NEVER exposing caller locals or caller parameters!
-                val finalArgs = ArrayList<IrAtom>(expectedParams.size)
-                for (i in expectedParams.indices) {
+                val finalArgs = ArrayList<IrAtom>(sig.params.size)
+                if (sig.hasReceiverParam) {
+                    val rAtom = explicitReceiverAtom ?: run {
+                        errors += IrAllowlistError("KOTL-IR-MISSING-RECV", call.span, "Missing receiver for '${sig.checked.name}'")
+                        return null
+                    }
+                    finalArgs += ensureExactOrAssignable(rAtom, sig.params[0].type, call.span)
+                }
+
+                val argOffset = if (sig.hasReceiverParam) 1 else 0
+                for (i in valueParams.indices) {
                     val provided = evaluatedByParamIdx[i]
                     if (provided != null) {
                         finalArgs += provided
                     } else {
                         val defaultExpr = checkedParams[i].defaultValue
                         if (defaultExpr == null) {
-                            errors += IrAllowlistError(
-                                code = "KOTL-IR-MISSING-ARG",
-                                span = call.span,
-                                reason = "Missing argument '${expectedParams[i].name}' in call to '${sig.checked.name}'",
-                            )
+                            errors += IrAllowlistError("KOTL-IR-MISSING-ARG", call.span, "Missing argument '${valueParams[i].name}' in call to '${sig.checked.name}'")
                             return null
                         }
-                        val earlierCalleeParams = LinkedHashMap<String, IrAtom>(i)
+                        val earlierCalleeParams = LinkedHashMap<String, IrAtom>(i + argOffset)
+                        if (sig.hasReceiverParam) earlierCalleeParams["this"] = finalArgs[0]
                         for (j in 0 until i) {
-                            earlierCalleeParams[checkedParams[j].transformedRefName] = finalArgs[j]
+                            earlierCalleeParams[checkedParams[j].transformedRefName] = finalArgs[j + argOffset]
                         }
                         defaultEvalStack.addLast(
                             DefaultEvalScope(
@@ -2789,7 +6343,7 @@ object FrontendToIrLowerer {
                             )
                         )
                         val defAtom = try {
-                            lowerExprWithCoercion(defaultExpr, expectedParams[i].type)
+                            lowerExprWithCoercion(defaultExpr, valueParams[i].type)
                         } finally {
                             defaultEvalStack.removeLast()
                         } ?: return null
@@ -2797,34 +6351,36 @@ object FrontendToIrLowerer {
                     }
                 }
 
-                val destTempId = if (sig.returnType === IrType.UNIT || sig.returnType === IrType.VOID) {
+                // M6: Use refined return type if callee (top-level or member method) was resolved as CALLER_SLOT with known IntArray fixedLength!
+                val latestSig = memberSigByMethodId[sig.checked.id] ?: fnSignaturesByRef[sig.checked.transformedRefName] ?: sig
+                val effectiveRetType = latestSig.returnType
+
+                val destTempId = if (effectiveRetType === IrType.UNIT || effectiveRetType === IrType.VOID) {
                     null
                 } else {
-                    newTemp(sig.returnType)
+                    newTemp(effectiveRetType)
                 }
                 emitStmt(
                     IrStmt.Call(
                         targetFunctionId = sig.irId,
                         args = finalArgs,
                         destTempId = destTempId,
-                        returnType = sig.returnType,
+                        returnType = effectiveRetType,
                         span = call.span,
                     )
                 )
-                return if (destTempId != null) IrAtom.TempRef(destTempId, sig.returnType) else IrAtom.ConstUnit
+                if (destTempId != null && latestSig.fixedArrayReturnLen != null) {
+                    fixedLenByTempId[destTempId] = latestSig.fixedArrayReturnLen
+                }
+                return if (destTempId != null) IrAtom.TempRef(destTempId, effectiveRetType) else IrAtom.ConstUnit
             }
 
             private fun lowerIntrinsicCall(call: CheckedCallV1, candidates: List<IntrinsicContract>): IrAtom? {
                 val contract = candidates.firstOrNull { it.paramTypes.size == call.arguments.size }
                 if (contract == null) {
-                    errors += IrAllowlistError(
-                        code = "KOTL-IR-INTRINSIC-ARITY",
-                        span = call.span,
-                        reason = "Intrinsic '${call.functionName}' called with ${call.arguments.size} argument(s); no matching contract",
-                    )
+                    errors += IrAllowlistError("KOTL-IR-INTRINSIC-ARITY", call.span, "Intrinsic '${call.functionName}' called with ${call.arguments.size} argument(s); no matching contract")
                     return null
                 }
-                // C5: Map named/positional arguments strictly by contract.paramNames in source left-to-right eval order.
                 val ordered = lowerNamedOrPositionalArgs(
                     args = call.arguments,
                     paramNames = contract.paramNames,

@@ -3,6 +3,8 @@ package com.sunnychung.lib.multiplatform.kotlite.board.pico
 import com.sunnychung.lib.multiplatform.kotlite.compiler.CompiledIrResult
 import com.sunnychung.lib.multiplatform.kotlite.compiler.KotlCompilerPipeline
 import com.sunnychung.lib.multiplatform.kotlite.compiler.LoweringConfig
+import com.sunnychung.lib.multiplatform.kotlite.compiler.LoweringProfile
+import com.sunnychung.lib.multiplatform.kotlite.compiler.SequenceLoweringMode
 import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.BoardEvent
 import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.BoardInputScript
 import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.DifferentialTester
@@ -35,6 +37,7 @@ object PicoSimulator {
         entryFunctionName: String = "main",
         entryCallExpr: String = "$entryFunctionName()",
         verifyCompilerSlice: Boolean = true,
+        sequenceLoweringMode: SequenceLoweringMode = SequenceLoweringMode.FUSED,
     ): PicoSimulationResult {
         val compiledIr = if (verifyCompilerSlice) {
             val checkEnv = DifferentialTester.createCheckEnvironment(Rp2040BoardProfile.allowedIntrinsics)
@@ -46,6 +49,8 @@ object PicoSimulator {
                     intrinsics = Rp2040BoardProfile.allowedIntrinsics,
                     entryFunctionName = entryFunctionName,
                     pruneUnreachableBeforeLowering = true,
+                    profile = LoweringProfile.PHASE7_IDIOMATIC,
+                    sequenceLoweringMode = sequenceLoweringMode,
                 ),
             )
         } else null

@@ -12,5 +12,7 @@ dependencies {
     implementation(project(":interpreter"))
 
     testImplementation(kotlin("test-junit5"))
+    testImplementation(project(":source-index"))
+    testImplementation(project(":stdlib"))
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

@@ -2,11 +2,14 @@ package com.sunnychung.lib.multiplatform.kotlite.compiler.storage
 
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrAtom
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrBlock
+import com.sunnychung.lib.multiplatform.kotlite.compiler.IrCallbackSlot
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrExpr
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrFunction
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrModule
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrStmt
+import com.sunnychung.lib.multiplatform.kotlite.compiler.IrStructDef
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrTerminator
+import com.sunnychung.lib.multiplatform.kotlite.compiler.IrType
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.SourceSpan
 
 data class StorageValidationResult(
@@ -53,10 +56,68 @@ object StoragePlanValidator {
     )
 
     private data class CallerSlotSpec(
+        val isStruct: Boolean,
         val returnedSlotId: Int,
         val length: Int,
         val byteSize: Long,
+        val alignmentBytes: Long,
     )
+
+    private fun isRefBearing(
+        type: IrType,
+        structById: Map<String, IrStructDef> = emptyMap(),
+        visiting: Set<String> = emptySet(),
+    ): Boolean = when (type) {
+        is IrType.IntArray, is IrType.StructRef, is IrType.StrView, is IrType.MutCell -> true
+        is IrType.Nullable -> isRefBearing(type.inner, structById, visiting)
+        is IrType.StructVal -> {
+            if (type.structId in visiting) false
+            else {
+                val def = structById[type.structId]
+                val nextVisit = visiting + type.structId
+                def?.fields?.any { isRefBearing(it.type, structById, nextVisit) } == true
+            }
+        }
+        else -> false
+    }
+
+    private fun isStrOrNullableStr(type: IrType): Boolean = when (type) {
+        is IrType.StrView -> true
+        is IrType.Nullable -> isStrOrNullableStr(type.inner)
+        else -> false
+    }
+
+    private fun declaredStrBound(type: IrType): Long? = when (type) {
+        is IrType.StrView -> type.maxByteLength?.toLong()
+        is IrType.Nullable -> declaredStrBound(type.inner)
+        else -> null
+    }
+
+    private fun computeCallbackSlotAbi(
+        cb: IrCallbackSlot,
+        budgets: StorageBudgetConfig,
+        structById: Map<String, IrStructDef>,
+    ): AbiTypeLayout {
+        var maxCapBytes = 0L
+        var maxAlign = 4L
+        for (h in cb.handlers) {
+            var cur = 0L
+            for (pt in h.capturedParamTypes) {
+                val lay = StorageAbi.layoutOf(pt, budgets.pointerSizeBytes, budgets.pointerAlignmentBytes, structById)
+                if (lay.sizeBytes > 0L) {
+                    cur = StorageMath.checkedAlignUp(cur, lay.alignmentBytes, h.span, "validator callback slot capture")
+                    cur = StorageMath.checkedAdd(cur, lay.sizeBytes, h.span, "validator callback slot capture")
+                    maxAlign = maxOf(maxAlign, lay.alignmentBytes)
+                }
+            }
+            if (cur > maxCapBytes) maxCapBytes = cur
+        }
+        val tagAndCap = StorageMath.checkedAdd(4L, maxCapBytes, cb.span, "validator callback slot")
+        return AbiTypeLayout(
+            sizeBytes = StorageMath.checkedAlignUp(tagAndCap, maxAlign, cb.span, "validator callback slot align"),
+            alignmentBytes = maxAlign,
+        )
+    }
 
     fun validate(
         module: IrModule,
@@ -79,6 +140,9 @@ object StoragePlanValidator {
         )
 
         val fnById = module.functions.associateBy { it.id }
+        val structById = module.structs.associateBy { it.id }
+        val callbackSlotById = module.callbackSlots.associateBy { it.slotId }
+        val effectiveCallerSlotFunctions = callerSlotFunctions + module.callerSlotFunctionIds
         val entryFn = fnById[module.entryFunctionId]
         if (entryFn == null) {
             diagnostics += StorageDiagnostic(
@@ -160,6 +224,33 @@ object StoragePlanValidator {
                                 }
                             }
                         }
+                        is IrStmt.DispatchCallback -> {
+                            val cbSlot = callbackSlotById[stmt.slotId]
+                            if (cbSlot == null) {
+                                diagnostics += StorageDiagnostic(
+                                    code = StorageDiagnosticCodes.VALIDATOR_OBLIGATION_VIOLATION,
+                                    span = stmt.span,
+                                    summary = "Independent validator: dispatch to unknown callback slot '${stmt.slotId}'",
+                                )
+                            } else {
+                                for (h in cbSlot.handlers) {
+                                    if (h.handlerFunctionId !in fnById) {
+                                        diagnostics += StorageDiagnostic(
+                                            code = StorageDiagnosticCodes.VALIDATOR_OBLIGATION_VIOLATION,
+                                            span = stmt.span,
+                                            summary = "Independent validator: callback slot '${stmt.slotId}' references missing handler '${h.handlerFunctionId}'",
+                                        )
+                                    } else {
+                                        callees += h.handlerFunctionId
+                                        val ek = EdgeKey(fid, h.handlerFunctionId, isIntrinsic = false, inLoop = inLoop)
+                                        expectedEdgeCounts[ek] = (expectedEdgeCounts[ek] ?: 0) + 1
+                                        if (reachableFns.add(h.handlerFunctionId)) {
+                                            queue.addLast(h.handlerFunctionId)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         is IrStmt.IntrinsicCall -> {
                             intrs += stmt.intrinsicId
                             val c = contracts[stmt.intrinsicId]
@@ -201,6 +292,7 @@ object StoragePlanValidator {
         val independentSummaries = computeIndependentSummaries(
             reachableFns = reachableFns,
             fnById = fnById,
+            structById = structById,
             reachableBlocksByFn = reachableBlocksByFn,
             contracts = contracts,
             budgets = budgets,
@@ -210,13 +302,18 @@ object StoragePlanValidator {
         // 5. C5: Independently validate CALLER_SLOT callees (single non-loop directly returned slot, no mixed returns!)
         val callerSlotSpecs = LinkedHashMap<String, CallerSlotSpec>()
         for (fid in reachableFns) {
-            if (fid !in callerSlotFunctions) continue
+            if (fid !in effectiveCallerSlotFunctions) continue
             val fn = fnById.getValue(fid)
             val li = loopInfoByFn.getValue(fid)
             val retOrigins = independentSummaries[fid]?.returnAliases.orEmpty()
-            val localPrefix = "alloc:${fn.id}:slot_"
-            val retLocals = retOrigins.filter { it.startsWith(localPrefix) }
-            val retNonLocals = retOrigins.filter { !it.startsWith(localPrefix) }
+            val arrPrefix = "alloc:${fn.id}:slot_"
+            val structPrefix = "structalloc:${fn.id}:slot_"
+            val sbufPrefix = "sbuf:${fn.id}:slot_"
+            val cellPrefix = "localcell:${fn.id}:"
+            val retLocals = retOrigins.filter {
+                it.startsWith(arrPrefix) || it.startsWith(structPrefix) || it.startsWith(sbufPrefix) || it.startsWith(cellPrefix)
+            }
+            val retNonLocals = retOrigins.filter { it !in retLocals }
 
             if (retLocals.isNotEmpty() && retNonLocals.isNotEmpty()) {
                 diagnostics += StorageDiagnostic(
@@ -231,25 +328,57 @@ object StoragePlanValidator {
                     summary = "Independent validator: CALLER_SLOT function '${fn.kotlinName}' returns multiple local allocations",
                 )
             } else if (retLocals.size == 1) {
-                val slotId = retLocals.single().removePrefix(localPrefix).toIntOrNull()
-                if (slotId != null) {
-                    val found = reachableBlocksByFn.getValue(fid).firstNotNullOfOrNull { blk ->
-                        blk.statements.firstOrNull { it is IrStmt.AllocIntArray && it.slotId == slotId }?.let { blk to (it as IrStmt.AllocIntArray) }
+                val retSite = retLocals.single()
+                if (retSite.startsWith(arrPrefix)) {
+                    val slotId = retSite.removePrefix(arrPrefix).toIntOrNull()
+                    if (slotId != null) {
+                        val found = reachableBlocksByFn.getValue(fid).firstNotNullOfOrNull { blk ->
+                            blk.statements.firstOrNull { it is IrStmt.AllocIntArray && it.slotId == slotId }?.let { blk to (it as IrStmt.AllocIntArray) }
+                        }
+                        if (found != null) {
+                            val (blk, allocStmt) = found
+                            if (blk.id in li.loopBlocks) {
+                                diagnostics += StorageDiagnostic(
+                                    code = StorageDiagnosticCodes.VALIDATOR_OBLIGATION_VIOLATION,
+                                    span = allocStmt.span,
+                                    summary = "Independent validator: CALLER_SLOT allocation inside loop is invalid in '${fn.kotlinName}'",
+                                )
+                            } else if (allocStmt.length in 0..budgets.maxStaticArrayLength) {
+                                try {
+                                    val bytes = StorageMath.checkedMul(allocStmt.length.toLong(), 4L, allocStmt.span, "validator caller_slot")
+                                    callerSlotSpecs[fid] = CallerSlotSpec(false, slotId, allocStmt.length, bytes, 4L)
+                                } catch (ex: StorageOverflowException) {
+                                    diagnostics += ex.diagnostic
+                                }
+                            }
+                        }
                     }
-                    if (found != null) {
-                        val (blk, allocStmt) = found
-                        if (blk.id in li.loopBlocks) {
-                            diagnostics += StorageDiagnostic(
-                                code = StorageDiagnosticCodes.VALIDATOR_OBLIGATION_VIOLATION,
-                                span = allocStmt.span,
-                                summary = "Independent validator: CALLER_SLOT allocation inside loop is invalid in '${fn.kotlinName}'",
-                            )
-                        } else if (allocStmt.length in 0..budgets.maxStaticArrayLength) {
-                            try {
-                                val bytes = StorageMath.checkedMul(allocStmt.length.toLong(), 4L, allocStmt.span, "validator caller_slot")
-                                callerSlotSpecs[fid] = CallerSlotSpec(slotId, allocStmt.length, bytes)
-                            } catch (ex: StorageOverflowException) {
-                                diagnostics += ex.diagnostic
+                } else if (retSite.startsWith(structPrefix)) {
+                    val slotId = retSite.removePrefix(structPrefix).toIntOrNull()
+                    if (slotId != null) {
+                        val found = reachableBlocksByFn.getValue(fid).firstNotNullOfOrNull { blk ->
+                            blk.statements.firstOrNull { it is IrStmt.AllocStruct && it.slotId == slotId }?.let { blk to (it as IrStmt.AllocStruct) }
+                        }
+                        if (found != null) {
+                            val (blk, allocStmt) = found
+                            if (blk.id in li.loopBlocks) {
+                                diagnostics += StorageDiagnostic(
+                                    code = StorageDiagnosticCodes.VALIDATOR_OBLIGATION_VIOLATION,
+                                    span = allocStmt.span,
+                                    summary = "Independent validator: CALLER_SLOT struct allocation inside loop is invalid in '${fn.kotlinName}'",
+                                )
+                            } else {
+                                try {
+                                    val abi = StorageAbi.layoutOf(
+                                        IrType.StructVal(allocStmt.structId),
+                                        budgets.pointerSizeBytes,
+                                        budgets.pointerAlignmentBytes,
+                                        structById,
+                                    )
+                                    callerSlotSpecs[fid] = CallerSlotSpec(true, slotId, 1, abi.sizeBytes, abi.alignmentBytes)
+                                } catch (ex: StorageOverflowException) {
+                                    diagnostics += ex.diagnostic
+                                }
                             }
                         }
                     }
@@ -257,11 +386,19 @@ object StoragePlanValidator {
             }
         }
 
-        // 6. Independently collect ALL expected allocation sites & validate fn.arraySlots consistency (C1, C5, M3)
+        // 5b. Independent interprocedural string parameter & return bounds for KOTL-XMM-014 (M7)
+        val (independentParamStrBounds, independentReturnStrBounds) = computeIndependentParamStrBounds(
+            reachableFns = reachableFns,
+            fnById = fnById,
+            reachableBlocksByFn = reachableBlocksByFn,
+            budgets = budgets,
+        )
+
+        // 6. Independently collect ALL expected allocation sites & validate fn.arraySlots/structSlots/byteBufSlots consistency
         val expectedSites = LinkedHashMap<String, ExpectedSite>()
         for (g in module.globals) {
             try {
-                val abi = StorageAbi.layoutOf(g.type, budgets.pointerSizeBytes, budgets.pointerAlignmentBytes)
+                val abi = StorageAbi.layoutOf(g.type, budgets.pointerSizeBytes, budgets.pointerAlignmentBytes, structById)
                 val reqBytes = if (abi.sizeBytes == 0L) 0L else StorageMath.checkedAlignUp(abi.sizeBytes, abi.alignmentBytes, g.span, "validator global '${g.id}'")
                 expectedSites["global:${g.id}"] = ExpectedSite(
                     siteId = "global:${g.id}",
@@ -277,13 +414,30 @@ object StoragePlanValidator {
                 diagnostics += ex.diagnostic
             }
         }
+        for (cb in module.callbackSlots) {
+            try {
+                val abi = computeCallbackSlotAbi(cb, budgets, structById)
+                expectedSites["cbslot:${cb.slotId}"] = ExpectedSite(
+                    siteId = "cbslot:${cb.slotId}",
+                    ownerFunctionId = "<static>",
+                    expectedScope = StorageScopeKind.STATIC_STARTUP,
+                    requiredBytes = abi.sizeBytes,
+                    requiredAlignment = abi.alignmentBytes,
+                    expectedZeroInitOnReuse = false,
+                    expectedInFunctionFrame = false,
+                    span = cb.span,
+                )
+            } catch (ex: StorageOverflowException) {
+                diagnostics += ex.diagnostic
+            }
+        }
 
         for (fid in reachableFns) {
             val fn = fnById.getValue(fid)
             val li = loopInfoByFn.getValue(fid)
             val ownSpec = callerSlotSpecs[fid]
 
-            // M3: Check fn.arraySlots uniqueness & exact match against AllocIntArray
+            // M3: Check fn.arraySlots, fn.structSlots, fn.byteBufSlots uniqueness & exact match
             val declaredSlots = LinkedHashMap<Int, Int>()
             for (slot in fn.arraySlots) {
                 if (slot.slotId in declaredSlots) {
@@ -296,7 +450,33 @@ object StoragePlanValidator {
                     declaredSlots[slot.slotId] = slot.length
                 }
             }
+            val declaredStructSlots = LinkedHashMap<Int, String>()
+            for (slot in fn.structSlots) {
+                if (slot.slotId in declaredStructSlots) {
+                    diagnostics += StorageDiagnostic(
+                        code = StorageDiagnosticCodes.INVALID_OR_OVERLAPPING_SLOT,
+                        span = slot.span,
+                        summary = "Independent validator: duplicate IrStructSlot id ${slot.slotId} in '${fn.kotlinName}'",
+                    )
+                } else {
+                    declaredStructSlots[slot.slotId] = slot.structId
+                }
+            }
+            val declaredBufSlots = LinkedHashMap<Int, Int>()
+            for (slot in fn.byteBufSlots) {
+                if (slot.slotId in declaredBufSlots) {
+                    diagnostics += StorageDiagnostic(
+                        code = StorageDiagnosticCodes.INVALID_OR_OVERLAPPING_SLOT,
+                        span = slot.span,
+                        summary = "Independent validator: duplicate IrByteBufSlot id ${slot.slotId} in '${fn.kotlinName}'",
+                    )
+                } else {
+                    declaredBufSlots[slot.slotId] = slot.capacityBytes
+                }
+            }
             val seenAllocSlots = HashSet<Int>()
+            val seenStructSlots = HashSet<Int>()
+            val seenBufSlots = HashSet<Int>()
 
             for (blk in reachableBlocksByFn.getValue(fid)) {
                 val inLoop = blk.id in li.loopBlocks
@@ -327,7 +507,7 @@ object StoragePlanValidator {
                             } else {
                                 try {
                                     val bytes = StorageMath.checkedMul(stmt.length.toLong(), 4L, stmt.span, "validator IntArray(${stmt.length})")
-                                    val isDelegated = ownSpec != null && ownSpec.returnedSlotId == stmt.slotId && !inLoop
+                                    val isDelegated = ownSpec != null && !ownSpec.isStruct && ownSpec.returnedSlotId == stmt.slotId && !inLoop
                                     val expScope = when {
                                         isDelegated -> StorageScopeKind.CALLER_SLOT
                                         inLoop -> StorageScopeKind.ITERATION_SCRATCH
@@ -348,6 +528,79 @@ object StoragePlanValidator {
                                 }
                             }
                         }
+                        is IrStmt.AllocStruct -> {
+                            val siteId = "structalloc:${fn.id}:slot_${stmt.slotId}"
+                            if (!seenStructSlots.add(stmt.slotId)) {
+                                diagnostics += StorageDiagnostic(
+                                    code = StorageDiagnosticCodes.INVALID_OR_OVERLAPPING_SLOT,
+                                    span = stmt.span,
+                                    summary = "Independent validator: duplicate AllocStruct for slotId ${stmt.slotId} in '${fn.kotlinName}'",
+                                )
+                            }
+                            if (declaredStructSlots[stmt.slotId] != stmt.structId || stmt.structId !in structById) {
+                                diagnostics += StorageDiagnostic(
+                                    code = StorageDiagnosticCodes.INVALID_OR_OVERLAPPING_SLOT,
+                                    span = stmt.span,
+                                    summary = "Independent validator: AllocStruct slotId=${stmt.slotId} mismatches fn.structSlots",
+                                )
+                            } else {
+                                try {
+                                    val abi = StorageAbi.layoutOf(
+                                        IrType.StructVal(stmt.structId),
+                                        budgets.pointerSizeBytes,
+                                        budgets.pointerAlignmentBytes,
+                                        structById,
+                                    )
+                                    val isDelegated = ownSpec != null && ownSpec.isStruct && ownSpec.returnedSlotId == stmt.slotId && !inLoop
+                                    val expScope = when {
+                                        isDelegated -> StorageScopeKind.CALLER_SLOT
+                                        inLoop -> StorageScopeKind.ITERATION_SCRATCH
+                                        else -> StorageScopeKind.LOCAL_FRAME
+                                    }
+                                    expectedSites[siteId] = ExpectedSite(
+                                        siteId = siteId,
+                                        ownerFunctionId = fn.id,
+                                        expectedScope = expScope,
+                                        requiredBytes = abi.sizeBytes,
+                                        requiredAlignment = abi.alignmentBytes,
+                                        expectedZeroInitOnReuse = expScope == StorageScopeKind.ITERATION_SCRATCH,
+                                        expectedInFunctionFrame = !isDelegated,
+                                        span = stmt.span,
+                                    )
+                                } catch (ex: StorageOverflowException) {
+                                    diagnostics += ex.diagnostic
+                                }
+                            }
+                        }
+                        is IrStmt.FormatString -> {
+                            val siteId = "sbuf:${fn.id}:slot_${stmt.slotId}"
+                            if (!seenBufSlots.add(stmt.slotId)) {
+                                diagnostics += StorageDiagnostic(
+                                    code = StorageDiagnosticCodes.INVALID_OR_OVERLAPPING_SLOT,
+                                    span = stmt.span,
+                                    summary = "Independent validator: duplicate FormatString for slotId ${stmt.slotId} in '${fn.kotlinName}'",
+                                )
+                            }
+                            if (declaredBufSlots[stmt.slotId] != stmt.capacityBytes || stmt.capacityBytes < 0) {
+                                diagnostics += StorageDiagnostic(
+                                    code = StorageDiagnosticCodes.INVALID_OR_OVERLAPPING_SLOT,
+                                    span = stmt.span,
+                                    summary = "Independent validator: FormatString slotId=${stmt.slotId} capacity=${stmt.capacityBytes} mismatches fn.byteBufSlots",
+                                )
+                            } else {
+                                val expScope = if (inLoop) StorageScopeKind.ITERATION_SCRATCH else StorageScopeKind.LOCAL_FRAME
+                                expectedSites[siteId] = ExpectedSite(
+                                    siteId = siteId,
+                                    ownerFunctionId = fn.id,
+                                    expectedScope = expScope,
+                                    requiredBytes = stmt.capacityBytes.toLong(),
+                                    requiredAlignment = 1L,
+                                    expectedZeroInitOnReuse = expScope == StorageScopeKind.ITERATION_SCRATCH,
+                                    expectedInFunctionFrame = true,
+                                    span = stmt.span,
+                                )
+                            }
+                        }
                         is IrStmt.Call -> {
                             val calleeSpec = callerSlotSpecs[stmt.targetFunctionId]
                             if (calleeSpec != null) {
@@ -358,7 +611,7 @@ object StoragePlanValidator {
                                     ownerFunctionId = fn.id,
                                     expectedScope = expScope,
                                     requiredBytes = calleeSpec.byteSize,
-                                    requiredAlignment = 4L,
+                                    requiredAlignment = calleeSpec.alignmentBytes,
                                     expectedZeroInitOnReuse = expScope == StorageScopeKind.ITERATION_SCRATCH,
                                     expectedInFunctionFrame = true,
                                     span = stmt.span,
@@ -578,7 +831,7 @@ object StoragePlanValidator {
             var sc = 0L
             try {
                 for (l in fn.locals) {
-                    val lay = StorageAbi.layoutOf(l.type, budgets.pointerSizeBytes, budgets.pointerAlignmentBytes)
+                    val lay = StorageAbi.layoutOf(l.type, budgets.pointerSizeBytes, budgets.pointerAlignmentBytes, structById)
                     if (lay.sizeBytes > 0L) {
                         sc = StorageMath.checkedAlignUp(sc, lay.alignmentBytes, l.span, "validator scalar local")
                         sc = StorageMath.checkedAdd(sc, lay.sizeBytes, l.span, "validator scalar local")
@@ -609,14 +862,32 @@ object StoragePlanValidator {
             val fn = fnById.getValue(fid)
             independentlyVerifyFunction(
                 fn = fn,
+                structById = structById,
                 reachableBlocks = reachableBlocksByFn.getValue(fid),
+                loopBlocks = loopInfoByFn.getValue(fid).loopBlocks,
                 allocBySiteId = allocBySiteId,
                 independentSummaries = independentSummaries,
                 ownCallerSlotSpec = callerSlotSpecs[fid],
                 callerSlotSpecs = callerSlotSpecs,
+                paramMaxStrBytes = independentParamStrBounds[fid].orEmpty(),
+                returnMaxStrBytesByFn = independentReturnStrBounds,
                 contracts = contracts,
                 budgets = budgets,
                 independentLivePtsOut = independentLivePts,
+                diagnostics = diagnostics,
+            )
+        }
+
+        // 8b. Independently validate bounded callbacks via AliasAndEffectEngine
+        if (module.callbackSlots.isNotEmpty()) {
+            independentlyVerifyCallbacks(
+                module = module,
+                structById = structById,
+                reachableFns = reachableFns,
+                reachableBlocksByFn = reachableBlocksByFn,
+                loopInfoByFn = loopInfoByFn,
+                budgets = budgets,
+                contracts = contracts,
                 diagnostics = diagnostics,
             )
         }
@@ -944,11 +1215,13 @@ object StoragePlanValidator {
     }
 
     /**
-     * C4: Independent monotone CFG fixed-point interprocedural summary engine inside validator.
+     * C4: Independent monotone CFG fixed-point interprocedural summary engine inside validator
+     * (hardened with field/cell points-to & transitive origin propagation for C1, C3, C4).
      */
     private fun computeIndependentSummaries(
         reachableFns: Set<String>,
         fnById: Map<String, IrFunction>,
+        structById: Map<String, IrStructDef>,
         reachableBlocksByFn: Map<String, List<IrBlock>>,
         contracts: Map<String, StorageBindingContract>,
         budgets: StorageBudgetConfig,
@@ -985,7 +1258,70 @@ object StoragePlanValidator {
                 val blockIds = blocks.map { it.id }.toSet()
                 val inPts = LinkedHashMap<Int, Map<String, Set<String>>>()
                 val outPts = LinkedHashMap<Int, Map<String, Set<String>>>()
+                val fieldPts = LinkedHashMap<Pair<String, Int>, MutableSet<String>>()
                 inPts[blocks.first().id] = fn.params.associate { "p:${it.index}" to setOf("param:${it.index}") }
+
+                fun expandTransitive(seeds: Set<String>): Set<String> {
+                    if (seeds.isEmpty() || fieldPts.isEmpty()) return seeds
+                    val visited = LinkedHashSet<String>(seeds)
+                    val q = ArrayDeque<String>()
+                    seeds.forEach { q.addLast(it) }
+                    while (q.isNotEmpty()) {
+                        val cur = q.removeFirst()
+                        for ((k, vals) in fieldPts) {
+                            if (k.first == cur) {
+                                for (v in vals) {
+                                    if (visited.add(v)) q.addLast(v)
+                                }
+                            }
+                        }
+                    }
+                    return visited
+                }
+
+                fun exprOrigins(expr: IrExpr, env: Map<String, Set<String>>): Set<String> = when (expr) {
+                    is IrExpr.Atom -> atomOrigins(expr.atom, env)
+                    is IrExpr.WrapNullable -> atomOrigins(expr.value, env)
+                    is IrExpr.UnwrapNullable -> atomOrigins(expr.operand, env)
+                    is IrExpr.SliceView -> atomOrigins(expr.array, env)
+                    is IrExpr.AddrOfLocal -> setOf("localcell:${fn.id}:l${expr.localId}")
+                    is IrExpr.ConstructStructVal -> {
+                        val out = LinkedHashSet<String>()
+                        for (fv in expr.fieldValues) out.addAll(atomOrigins(fv, env))
+                        out
+                    }
+                    is IrExpr.FieldGet -> {
+                        val out = LinkedHashSet<String>()
+                        for (ow in atomOrigins(expr.target, env)) {
+                            fieldPts[ow to expr.fieldIndex]?.let { out.addAll(it) }
+                            fieldPts[ow to -1]?.let { out.addAll(it) }
+                            if (isRefBearing(expr.type, structById) &&
+                                (ow.startsWith("param:") || ow.startsWith("global:") || expr.target.type is IrType.StructVal)
+                            ) {
+                                out += ow
+                            }
+                        }
+                        out
+                    }
+                    is IrExpr.LoadCell -> {
+                        val out = LinkedHashSet<String>()
+                        val localCellPrefix = "localcell:${fn.id}:l"
+                        for (co in atomOrigins(expr.cell, env)) {
+                            if (co.startsWith(localCellPrefix)) {
+                                val lid = co.removePrefix(localCellPrefix).toIntOrNull()
+                                if (lid != null) out.addAll(env["l:$lid"].orEmpty())
+                            }
+                            fieldPts[co to 0]?.let { out.addAll(it) }
+                            if (isRefBearing(expr.type, structById) &&
+                                (co.startsWith("param:") || co.startsWith("global:"))
+                            ) {
+                                out += co
+                            }
+                        }
+                        out
+                    }
+                    else -> emptySet()
+                }
 
                 var innerChanged = true
                 var innerIter = 0
@@ -998,9 +1334,45 @@ object StoragePlanValidator {
                         for (stmt in blk.statements) {
                             when (stmt) {
                                 is IrStmt.AllocIntArray -> env["t:${stmt.destTempId}"] = setOf("alloc:${fn.id}:slot_${stmt.slotId}")
-                                is IrStmt.EvalTemp -> env["t:${stmt.tempId}"] = if (stmt.expr is IrExpr.Atom) atomOrigins(stmt.expr.atom, env) else emptySet()
+                                is IrStmt.AllocStruct -> {
+                                    val siteId = "structalloc:${fn.id}:slot_${stmt.slotId}"
+                                    env["t:${stmt.destTempId}"] = setOf(siteId)
+                                    stmt.fieldValues.forEachIndexed { fIdx, fv ->
+                                        val fvOrig = atomOrigins(fv, env)
+                                        if (fvOrig.isNotEmpty() && fieldPts.getOrPut(siteId to fIdx) { LinkedHashSet() }.addAll(fvOrig)) {
+                                            innerChanged = true
+                                        }
+                                    }
+                                }
+                                is IrStmt.FormatString -> env["t:${stmt.destTempId}"] = setOf("sbuf:${fn.id}:slot_${stmt.slotId}")
+                                is IrStmt.EvalTemp -> env["t:${stmt.tempId}"] = exprOrigins(stmt.expr, env)
                                 is IrStmt.AssignTemp -> env["t:${stmt.tempId}"] = atomOrigins(stmt.value, env)
                                 is IrStmt.StoreLocal -> env["l:${stmt.localId}"] = atomOrigins(stmt.value, env)
+                                is IrStmt.FieldSet -> {
+                                    val valOrig = atomOrigins(stmt.value, env)
+                                    if (valOrig.isNotEmpty()) {
+                                        for (ow in atomOrigins(stmt.target, env)) {
+                                            if (fieldPts.getOrPut(ow to stmt.fieldIndex) { LinkedHashSet() }.addAll(valOrig)) {
+                                                innerChanged = true
+                                            }
+                                        }
+                                    }
+                                }
+                                is IrStmt.StoreCell -> {
+                                    val valOrig = atomOrigins(stmt.value, env)
+                                    if (valOrig.isNotEmpty()) {
+                                        val localCellPrefix = "localcell:${fn.id}:l"
+                                        for (co in atomOrigins(stmt.cell, env)) {
+                                            if (co.startsWith(localCellPrefix)) {
+                                                val lid = co.removePrefix(localCellPrefix).toIntOrNull()
+                                                if (lid != null) env["l:$lid"] = env["l:$lid"].orEmpty() + valOrig
+                                            }
+                                            if (fieldPts.getOrPut(co to 0) { LinkedHashSet() }.addAll(valOrig)) {
+                                                innerChanged = true
+                                            }
+                                        }
+                                    }
+                                }
                                 is IrStmt.Call -> if (stmt.destTempId != null) {
                                     val cs = summaries[stmt.targetFunctionId]
                                     val out = LinkedHashSet<String>()
@@ -1055,12 +1427,47 @@ object StoragePlanValidator {
                     for (stmt in blk.statements) {
                         when (stmt) {
                             is IrStmt.AllocIntArray -> env["t:${stmt.destTempId}"] = setOf("alloc:${fn.id}:slot_${stmt.slotId}")
-                            is IrStmt.EvalTemp -> env["t:${stmt.tempId}"] = if (stmt.expr is IrExpr.Atom) atomOrigins(stmt.expr.atom, env) else emptySet()
+                            is IrStmt.AllocStruct -> env["t:${stmt.destTempId}"] = setOf("structalloc:${fn.id}:slot_${stmt.slotId}")
+                            is IrStmt.FormatString -> env["t:${stmt.destTempId}"] = setOf("sbuf:${fn.id}:slot_${stmt.slotId}")
+                            is IrStmt.EvalTemp -> env["t:${stmt.tempId}"] = exprOrigins(stmt.expr, env)
                             is IrStmt.AssignTemp -> env["t:${stmt.tempId}"] = atomOrigins(stmt.value, env)
                             is IrStmt.StoreLocal -> env["l:${stmt.localId}"] = atomOrigins(stmt.value, env)
                             is IrStmt.StoreGlobal -> {
-                                for (o in atomOrigins(stmt.value, env)) {
+                                for (o in expandTransitive(atomOrigins(stmt.value, env))) {
                                     if (o.startsWith("param:")) retParams += o.removePrefix("param:").toInt()
+                                }
+                            }
+                            is IrStmt.FieldSet -> {
+                                val owners = atomOrigins(stmt.target, env)
+                                if (owners.any { it.startsWith("param:") || it.startsWith("global:") }) {
+                                    for (o in expandTransitive(atomOrigins(stmt.value, env))) {
+                                        if (o.startsWith("param:")) retParams += o.removePrefix("param:").toInt()
+                                    }
+                                }
+                            }
+                            is IrStmt.StoreCell -> {
+                                val cells = atomOrigins(stmt.cell, env)
+                                val valTrans = expandTransitive(atomOrigins(stmt.value, env))
+                                val localCellPrefix = "localcell:${fn.id}:l"
+                                for (co in cells) {
+                                    if (co.startsWith(localCellPrefix)) {
+                                        val lid = co.removePrefix(localCellPrefix).toIntOrNull()
+                                        if (lid != null) env["l:$lid"] = env["l:$lid"].orEmpty() + valTrans
+                                    }
+                                }
+                                if (cells.any { it.startsWith("param:") || it.startsWith("global:") }) {
+                                    for (o in valTrans) {
+                                        if (o.startsWith("param:")) retParams += o.removePrefix("param:").toInt()
+                                    }
+                                }
+                            }
+                            is IrStmt.RegisterCallback -> {
+                                for (ca in stmt.capturedAtoms) {
+                                    if (isRefBearing(ca.type, structById)) {
+                                        for (o in expandTransitive(atomOrigins(ca, env))) {
+                                            if (o.startsWith("param:")) retParams += o.removePrefix("param:").toInt()
+                                        }
+                                    }
                                 }
                             }
                             is IrStmt.Call -> {
@@ -1068,7 +1475,7 @@ object StoragePlanValidator {
                                 if (cs != null) {
                                     for (rp in cs.retainedParams) {
                                         val arg = stmt.args.getOrNull(rp) ?: continue
-                                        for (o in atomOrigins(arg, env)) {
+                                        for (o in expandTransitive(atomOrigins(arg, env))) {
                                             if (o.startsWith("param:")) retParams += o.removePrefix("param:").toInt()
                                         }
                                     }
@@ -1092,7 +1499,7 @@ object StoragePlanValidator {
                                     for (i in stmt.args.indices) {
                                         val mode = c.paramModes.getOrNull(i) ?: ParamAccessMode.READ
                                         if (i in c.retainedParamIndices || mode == ParamAccessMode.RETAIN || mode == ParamAccessMode.PINNED_DMA) {
-                                            for (o in atomOrigins(stmt.args[i], env)) {
+                                            for (o in expandTransitive(atomOrigins(stmt.args[i], env))) {
                                                 if (o.startsWith("param:")) retParams += o.removePrefix("param:").toInt()
                                             }
                                         }
@@ -1125,13 +1532,309 @@ object StoragePlanValidator {
         return summaries
     }
 
+    private fun computeIndependentParamStrBounds(
+        reachableFns: Set<String>,
+        fnById: Map<String, IrFunction>,
+        reachableBlocksByFn: Map<String, List<IrBlock>>,
+        budgets: StorageBudgetConfig,
+    ): Pair<Map<String, Map<Int, Long?>>, Map<String, Long?>> {
+        val paramBounds = LinkedHashMap<String, LinkedHashMap<Int, Long?>>()
+        val paramSeen = LinkedHashMap<String, MutableSet<Int>>()
+        val returnBounds = LinkedHashMap<String, Long?>()
+        val returnSeen = HashSet<String>()
+        fun merge(prev: Long?, next: Long?, seen: Boolean): Long? {
+            if (!seen) return next
+            if (prev == null || next == null) return null
+            return maxOf(prev, next)
+        }
+        var changed = true
+        var iter = 0
+        while (changed && iter < budgets.maxFixpointIterations) {
+            changed = false
+            iter++
+            for (fid in reachableFns) {
+                val fn = fnById[fid] ?: continue
+                val maxVar = HashMap<String, Long?>()
+                val seenVar = HashSet<String>()
+                for (p in fn.params) {
+                    if (isStrOrNullableStr(p.type)) {
+                        maxVar["p:${p.index}"] = declaredStrBound(p.type) ?: paramBounds[fid]?.get(p.index)
+                        seenVar += "p:${p.index}"
+                    }
+                }
+                fun boundOf(a: IrAtom): Long? = when (a) {
+                    is IrAtom.ConstStr -> a.byteLen.toLong()
+                    is IrAtom.ConstNull -> 0L
+                    is IrAtom.ParamRef -> declaredStrBound(a.type) ?: maxVar["p:${a.paramIndex}"]
+                    is IrAtom.LocalRef -> declaredStrBound(a.type) ?: maxVar["l:${a.localId}"]
+                    is IrAtom.TempRef -> declaredStrBound(a.type) ?: maxVar["t:${a.tempId}"]
+                    is IrAtom.GlobalRef -> declaredStrBound(a.type)
+                    else -> null
+                }
+                fun rec(k: String, b: Long?): Boolean {
+                    val s = k in seenVar
+                    val prev = maxVar[k]
+                    val next = merge(prev, b, s)
+                    if (!s || next != prev) {
+                        seenVar += k
+                        maxVar[k] = next
+                        return true
+                    }
+                    return false
+                }
+                val blocks = reachableBlocksByFn[fid].orEmpty()
+                var innerChanged = true
+                var innerIter = 0
+                while (innerChanged && innerIter < budgets.maxFixpointIterations) {
+                    innerChanged = false
+                    innerIter++
+                    for (blk in blocks) {
+                        for (stmt in blk.statements) {
+                            when (stmt) {
+                                is IrStmt.FormatString -> if (rec("t:${stmt.destTempId}", stmt.capacityBytes.toLong())) innerChanged = true
+                                is IrStmt.AssignTemp -> if (isStrOrNullableStr(stmt.type)) {
+                                    if (rec("t:${stmt.tempId}", boundOf(stmt.value))) innerChanged = true
+                                }
+                                is IrStmt.StoreLocal -> if (isStrOrNullableStr(stmt.value.type)) {
+                                    if (rec("l:${stmt.localId}", boundOf(stmt.value))) innerChanged = true
+                                }
+                                is IrStmt.EvalTemp -> if (isStrOrNullableStr(stmt.type)) {
+                                    val b = when (val e = stmt.expr) {
+                                        is IrExpr.Atom -> boundOf(e.atom)
+                                        is IrExpr.WrapNullable -> boundOf(e.value)
+                                        is IrExpr.UnwrapNullable -> boundOf(e.operand)
+                                        else -> declaredStrBound(stmt.type)
+                                    }
+                                    if (rec("t:${stmt.tempId}", b)) innerChanged = true
+                                }
+                                is IrStmt.Call -> {
+                                    val tm = paramBounds.getOrPut(stmt.targetFunctionId) { LinkedHashMap() }
+                                    val ts = paramSeen.getOrPut(stmt.targetFunctionId) { HashSet() }
+                                    stmt.args.forEachIndexed { idx, arg ->
+                                        if (isStrOrNullableStr(arg.type)) {
+                                            val ab = boundOf(arg)
+                                            val already = idx in ts
+                                            val prev = tm[idx]
+                                            val next = merge(prev, ab, already)
+                                            if (!already || next != prev) {
+                                                ts += idx
+                                                tm[idx] = next
+                                                changed = true
+                                            }
+                                        }
+                                    }
+                                    if (stmt.destTempId != null && isStrOrNullableStr(stmt.returnType)) {
+                                        val rb = if (stmt.targetFunctionId in returnSeen) returnBounds[stmt.targetFunctionId]
+                                        else declaredStrBound(stmt.returnType)
+                                        if (rec("t:${stmt.destTempId}", rb)) innerChanged = true
+                                    }
+                                }
+                                else -> Unit
+                            }
+                        }
+                        val term = blk.terminator
+                        if (term is IrTerminator.Return && term.value != null && isStrOrNullableStr(fn.returnType)) {
+                            val rb = boundOf(term.value)
+                            val already = fid in returnSeen
+                            val prev = returnBounds[fid]
+                            val next = merge(prev, rb, already)
+                            if (!already || next != prev) {
+                                returnSeen += fid
+                                returnBounds[fid] = next
+                                changed = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return paramBounds to returnBounds
+    }
+
+    private fun independentlyVerifyCallbacks(
+        module: IrModule,
+        structById: Map<String, IrStructDef>,
+        reachableFns: Set<String>,
+        reachableBlocksByFn: Map<String, List<IrBlock>>,
+        loopInfoByFn: Map<String, CfgLoopAnalysis>,
+        budgets: StorageBudgetConfig,
+        contracts: Map<String, StorageBindingContract>,
+        diagnostics: MutableList<StorageDiagnostic>,
+    ) {
+        val fnById = module.functions.associateBy { it.id }
+        val callbackSlotById = module.callbackSlots.associateBy { it.slotId }
+        val globals = module.globals.map { EffectGlobal(it.id, 4L, 4L, it.isMutable, it.span) }
+        fun vName(a: IrAtom): String? = when (a) {
+            is IrAtom.ParamRef -> "p:${a.paramIndex}"
+            is IrAtom.LocalRef -> "l:${a.localId}"
+            is IrAtom.TempRef -> "t:${a.tempId}"
+            else -> null
+        }
+        val fns = mutableListOf<EffectFunction>()
+        for (fid in reachableFns) {
+            val fn = fnById[fid] ?: continue
+            val li = loopInfoByFn[fid] ?: continue
+            val blocks = reachableBlocksByFn[fid].orEmpty()
+            var nextSynthBlockId = (blocks.maxOfOrNull { it.id } ?: 0) + 1000
+            val outBlks = mutableListOf<EffectBlock>()
+            for (blk in blocks) {
+                val inLoop = blk.id in li.loopBlocks
+                val scope = if (inLoop) StorageScopeKind.ITERATION_SCRATCH else StorageScopeKind.LOCAL_FRAME
+                var curBlockId = blk.id
+                var curLabel = blk.label
+                var ops = mutableListOf<EffectOp>()
+                for ((idx, stmt) in blk.statements.withIndex()) {
+                    when (stmt) {
+                        is IrStmt.AllocIntArray -> ops += EffectOp.Alloc("val_arr:${fn.id}:slot_${stmt.slotId}", "t:${stmt.destTempId}", scope, 1L, 0L, 4L, span = stmt.span)
+                        is IrStmt.AllocStruct -> {
+                            ops += EffectOp.Alloc("val_st:${fn.id}:slot_${stmt.slotId}", "t:${stmt.destTempId}", scope, 1L, 0L, 4L, span = stmt.span)
+                            stmt.fieldValues.forEachIndexed { fIdx, fv ->
+                                if (isRefBearing(fv.type, structById)) {
+                                    vName(fv)?.let { vn -> ops += EffectOp.FieldStore("t:${stmt.destTempId}", "f$fIdx", vn, stmt.span) }
+                                }
+                            }
+                        }
+                        is IrStmt.FormatString -> ops += EffectOp.Alloc("val_sb:${fn.id}:slot_${stmt.slotId}", "t:${stmt.destTempId}", scope, 1L, 0L, 4L, mutable = false, span = stmt.span)
+                        is IrStmt.EvalTemp -> when (val e = stmt.expr) {
+                            is IrExpr.Atom -> vName(e.atom)?.let { ops += EffectOp.Alias("t:${stmt.tempId}", it, stmt.span) }
+                            is IrExpr.WrapNullable -> vName(e.value)?.let { ops += EffectOp.Alias("t:${stmt.tempId}", it, stmt.span) }
+                            is IrExpr.UnwrapNullable -> vName(e.operand)?.let { ops += EffectOp.Alias("t:${stmt.tempId}", it, stmt.span) }
+                            is IrExpr.SliceView -> vName(e.array)?.let { ops += EffectOp.Alias("t:${stmt.tempId}", it, stmt.span) }
+                            is IrExpr.AddrOfLocal -> ops += EffectOp.CreateCapturedCell("${fn.id}_l${e.localId}_b${blk.id}_s${idx}", "t:${stmt.tempId}", StorageScopeKind.LOCAL_FRAME, 4L, true, stmt.span)
+                            is IrExpr.ConstructStructVal -> {
+                                val refArgs = e.fieldValues.mapNotNull { fv -> if (isRefBearing(fv.type, structById)) vName(fv) else null }
+                                if (refArgs.size == 1) {
+                                    ops += EffectOp.Alias("t:${stmt.tempId}", refArgs[0], stmt.span)
+                                } else if (refArgs.size > 1) {
+                                    ops += EffectOp.Alloc("val_sv:${fn.id}:b${blk.id}_s${idx}", "t:${stmt.tempId}", scope, 1L, 0L, 4L, mutable = false, span = stmt.span)
+                                    refArgs.forEachIndexed { rIdx, vn -> ops += EffectOp.FieldStore("t:${stmt.tempId}", "f$rIdx", vn, stmt.span) }
+                                }
+                            }
+                            is IrExpr.FieldGet -> vName(e.target)?.let { ops += EffectOp.Alias("t:${stmt.tempId}", it, stmt.span) }
+                            is IrExpr.LoadCell -> vName(e.cell)?.let { ops += EffectOp.Alias("t:${stmt.tempId}", it, stmt.span) }
+                            else -> Unit
+                        }
+                        is IrStmt.AssignTemp -> vName(stmt.value)?.let { ops += EffectOp.Alias("t:${stmt.tempId}", it, stmt.span) }
+                        is IrStmt.StoreLocal -> vName(stmt.value)?.let { ops += EffectOp.Alias("l:${stmt.localId}", it, stmt.span) }
+                        is IrStmt.FieldSet -> {
+                            val tName = vName(stmt.target)
+                            val vN = vName(stmt.value)
+                            if (tName != null && vN != null && isRefBearing(stmt.value.type, structById)) {
+                                ops += EffectOp.FieldStore(tName, "f${stmt.fieldIndex}", vN, stmt.span)
+                            }
+                        }
+                        is IrStmt.StoreCell -> {
+                            val cName = vName(stmt.cell)
+                            val vN = vName(stmt.value)
+                            if (cName != null && vN != null && isRefBearing(stmt.value.type, structById)) {
+                                ops += EffectOp.FieldStore(cName, "cell", vN, stmt.span)
+                            }
+                        }
+                        is IrStmt.RegisterCallback -> {
+                            val caps = stmt.capturedAtoms.filter { isRefBearing(it.type, structById) }.mapNotNull { vName(it) }
+                            ops += EffectOp.RegisterCallback(stmt.slotId, stmt.handlerFunctionId, StorageScopeKind.STATIC_STARTUP, caps, emptyList(), false, stmt.span)
+                        }
+                        is IrStmt.ClearCallback -> ops += EffectOp.DeregisterCallback(stmt.slotId, stmt.span)
+                        is IrStmt.DispatchCallback -> {
+                            // C5: Model dispatch as non-deterministic call to any registered handler in slot (or no-op)
+                            val cbSlot = callbackSlotById[stmt.slotId]
+                            val handlers = cbSlot?.handlers?.filter { it.handlerFunctionId in reachableFns }.orEmpty()
+                            if (handlers.isNotEmpty()) {
+                                val joinId = nextSynthBlockId++
+                                val branchTargets = handlers.map { it to nextSynthBlockId++ }
+                                val emptyId = nextSynthBlockId++
+                                var prevBlockId = curBlockId
+                                var prevLabel = curLabel
+                                var prevOps = ops
+                                for ((hIdx, pair) in branchTargets.withIndex()) {
+                                    val (_, hBlkId) = pair
+                                    val nextElseId = if (hIdx == branchTargets.lastIndex) emptyId else nextSynthBlockId++
+                                    outBlks += EffectBlock(prevBlockId, prevLabel, prevOps, EffectTerminator.Branch(hBlkId, nextElseId, stmt.span))
+                                    if (hIdx < branchTargets.lastIndex) {
+                                        prevBlockId = nextElseId
+                                        prevLabel = "${blk.label}_disp_${idx}_$hIdx"
+                                        prevOps = mutableListOf()
+                                    }
+                                }
+                                for ((h, hBlkId) in branchTargets) {
+                                    val args = h.capturedParamTypes.indices.map { cIdx -> "__cb_cap_${stmt.slotId}_${h.tag}_$cIdx" }
+                                    outBlks += EffectBlock(
+                                        hBlkId,
+                                        "${blk.label}_disp_${idx}_h${h.tag}",
+                                        listOf(EffectOp.Call(h.handlerFunctionId, args, null, span = stmt.span)),
+                                        EffectTerminator.Goto(joinId, stmt.span),
+                                    )
+                                }
+                                outBlks += EffectBlock(emptyId, "${blk.label}_disp_${idx}_none", emptyList(), EffectTerminator.Goto(joinId, stmt.span))
+                                curBlockId = joinId
+                                curLabel = "${blk.label}_disp_${idx}_join"
+                                ops = mutableListOf()
+                            }
+                        }
+                        is IrStmt.Call -> if (stmt.targetFunctionId in reachableFns) {
+                            ops += EffectOp.Call(stmt.targetFunctionId, stmt.args.mapIndexed { i, a -> vName(a) ?: "__c$i" }, stmt.destTempId?.let { "t:$it" }, span = stmt.span)
+                        }
+                        else -> Unit
+                    }
+                }
+                val term = when (val t = blk.terminator) {
+                    is IrTerminator.Goto -> EffectTerminator.Goto(t.targetBlockId, t.span)
+                    is IrTerminator.Branch -> EffectTerminator.Branch(t.trueBlockId, t.falseBlockId, t.span)
+                    is IrTerminator.Return -> EffectTerminator.Return(t.value?.let { vName(it) }, t.span)
+                    is IrTerminator.Fault -> EffectTerminator.FaultExit(t.detail, t.span)
+                }
+                outBlks += EffectBlock(curBlockId, curLabel, ops, term)
+            }
+            fns += EffectFunction(fn.id, fn.kotlinName, fn.params.map { "p:${it.index}" }, outBlks, false, span = fn.span)
+        }
+        // C5: Synthesize startup root invoking all global initializers before entryFunctionId
+        val initCalls = module.globals.mapNotNull { it.initFunctionId }.filter { it in reachableFns }
+        val rootOps = mutableListOf<EffectOp>()
+        for (initId in initCalls) {
+            rootOps += EffectOp.Call(initId, emptyList(), null, span = fnById[initId]?.span ?: SourceSpan("<init>", 1, 1, 0, 0))
+        }
+        val entrySpan = fnById[module.entryFunctionId]?.span ?: SourceSpan("<entry>", 1, 1, 0, 0)
+        rootOps += EffectOp.Call(module.entryFunctionId, emptyList(), null, span = entrySpan)
+        val rootId = "__kotl_val_effect_root__"
+        fns += EffectFunction(
+            id = rootId,
+            name = rootId,
+            paramNames = emptyList(),
+            blocks = listOf(EffectBlock(0, "entry", rootOps, EffectTerminator.Return(null, entrySpan))),
+            isEntry = true,
+            span = entrySpan,
+        )
+        val effBudgets = budgets.copy(
+            maxStaticRamBytes = maxOf(budgets.maxStaticRamBytes, 1024L * 1024L),
+            maxScratchBytes = maxOf(budgets.maxScratchBytes, 1024L * 1024L),
+            maxStackBytes = maxOf(budgets.maxStackBytes, 1024L * 1024L),
+            maxTotalRamBytes = maxOf(budgets.maxTotalRamBytes, 4L * 1024L * 1024L),
+        )
+        val res = AliasAndEffectEngine.analyze(EffectModule(rootId, globals, fns), effBudgets, contracts)
+        val codes = setOf(
+            StorageDiagnosticCodes.OVERWRITTEN_CALLBACK_RETENTION,
+            StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
+            StorageDiagnosticCodes.CROSS_LIFETIME_REFERENCE_CYCLE,
+            StorageDiagnosticCodes.FORGOTTEN_REPLACEABLE_SLOT,
+            StorageDiagnosticCodes.ALIAS_OR_RETENTION_CONTRACT_VIOLATION,
+            StorageDiagnosticCodes.ANALYSIS_LIMIT_EXCEEDED,
+        )
+        for (d in res.analysis.diagnostics) {
+            if (d.code in codes) diagnostics += d
+        }
+    }
+
     private fun independentlyVerifyFunction(
         fn: IrFunction,
+        structById: Map<String, IrStructDef>,
         reachableBlocks: List<IrBlock>,
+        loopBlocks: Set<Int>,
         allocBySiteId: Map<String, PlannedAllocation>,
         independentSummaries: Map<String, ValFunctionSummary>,
         ownCallerSlotSpec: CallerSlotSpec?,
         callerSlotSpecs: Map<String, CallerSlotSpec>,
+        paramMaxStrBytes: Map<Int, Long?>,
+        returnMaxStrBytesByFn: Map<String, Long?>,
         contracts: Map<String, StorageBindingContract>,
         budgets: StorageBudgetConfig,
         independentLivePtsOut: MutableMap<String, Set<Int>>,
@@ -1156,6 +1859,8 @@ object StoragePlanValidator {
         val entryId = reachableBlocks.first().id
         val ptsIn = LinkedHashMap<Int, Map<String, Set<String>>>()
         val ptsOut = LinkedHashMap<Int, Map<String, Set<String>>>()
+        val bodyFieldPts = LinkedHashMap<Pair<String, Int>, MutableSet<String>>()
+        val callReturnStrBoundByTemp = HashMap<Int, Long?>()
         ptsIn[entryId] = fn.params.associate { "p:${it.index}" to setOf("param:${it.index}") }
 
         fun atomSites(atom: IrAtom, env: Map<String, Set<String>>): Set<String> = when (atom) {
@@ -1163,8 +1868,73 @@ object StoragePlanValidator {
             is IrAtom.LocalRef -> env["l:${atom.localId}"].orEmpty()
             is IrAtom.ParamRef -> env["p:${atom.paramIndex}"].orEmpty()
             is IrAtom.GlobalRef -> setOf("global:${atom.globalId}")
+            is IrAtom.ConstStr -> setOf("strlit:${atom.literalId}:${atom.byteLen}")
             else -> emptySet()
         }
+
+        fun expandBodySites(seeds: Set<String>): Set<String> {
+            if (seeds.isEmpty() || bodyFieldPts.isEmpty()) return seeds
+            val visited = LinkedHashSet<String>(seeds)
+            val q = ArrayDeque<String>()
+            seeds.forEach { q.addLast(it) }
+            while (q.isNotEmpty()) {
+                val cur = q.removeFirst()
+                for ((k, vals) in bodyFieldPts) {
+                    if (k.first == cur) {
+                        for (v in vals) {
+                            if (visited.add(v)) q.addLast(v)
+                        }
+                    }
+                }
+            }
+            return visited
+        }
+
+        fun exprSites(expr: IrExpr, env: Map<String, Set<String>>): Set<String> = when (expr) {
+            is IrExpr.Atom -> atomSites(expr.atom, env)
+            is IrExpr.WrapNullable -> atomSites(expr.value, env)
+            is IrExpr.UnwrapNullable -> atomSites(expr.operand, env)
+            is IrExpr.SliceView -> atomSites(expr.array, env)
+            is IrExpr.AddrOfLocal -> setOf("localcell:${fn.id}:l${expr.localId}")
+            is IrExpr.ConstructStructVal -> {
+                val out = LinkedHashSet<String>()
+                for (fv in expr.fieldValues) out.addAll(atomSites(fv, env))
+                out
+            }
+            is IrExpr.FieldGet -> {
+                val out = LinkedHashSet<String>()
+                for (ow in atomSites(expr.target, env)) {
+                    bodyFieldPts[ow to expr.fieldIndex]?.let { out.addAll(it) }
+                    bodyFieldPts[ow to -1]?.let { out.addAll(it) }
+                    if (isRefBearing(expr.type, structById) &&
+                        (ow.startsWith("param:") || ow.startsWith("global:") || expr.target.type is IrType.StructVal)
+                    ) {
+                        out += ow
+                    }
+                }
+                out
+            }
+            is IrExpr.LoadCell -> {
+                val out = LinkedHashSet<String>()
+                val localCellPrefix = "localcell:${fn.id}:l"
+                for (co in atomSites(expr.cell, env)) {
+                    if (co.startsWith(localCellPrefix)) {
+                        val lid = co.removePrefix(localCellPrefix).toIntOrNull()
+                        if (lid != null) out.addAll(env["l:$lid"].orEmpty())
+                    }
+                    bodyFieldPts[co to 0]?.let { out.addAll(it) }
+                    if (isRefBearing(expr.type, structById) &&
+                        (co.startsWith("param:") || co.startsWith("global:"))
+                    ) {
+                        out += co
+                    }
+                }
+                out
+            }
+            else -> emptySet()
+        }
+
+        val byteBufCapBySlot = fn.byteBufSlots.associate { it.slotId to it.capacityBytes.toLong() }
 
         fun mergeMaps(a: Map<String, Set<String>>?, b: Map<String, Set<String>>): Map<String, Set<String>> {
             if (a == null) return b
@@ -1174,10 +1944,18 @@ object StoragePlanValidator {
             return m.mapValues { it.value.toSet() }
         }
 
+        var fieldPtsGrew = false
         fun resolveCallDestSites(blkId: Int, stmtIdx: Int, stmt: IrStmt.Call, env: Map<String, Set<String>>): Set<String> {
             val out = LinkedHashSet<String>()
             if (stmt.targetFunctionId in callerSlotSpecs) {
-                out += "callslot:${fn.id}:b${blkId}_s${stmtIdx}"
+                val csId = "callslot:${fn.id}:b${blkId}_s${stmtIdx}"
+                out += csId
+                for (arg in stmt.args) {
+                    val argSites = atomSites(arg, env)
+                    if (argSites.isNotEmpty() && bodyFieldPts.getOrPut(csId to -1) { LinkedHashSet() }.addAll(argSites)) {
+                        fieldPtsGrew = true
+                    }
+                }
             }
             val cs = independentSummaries[stmt.targetFunctionId]
             if (cs != null) {
@@ -1190,6 +1968,9 @@ object StoragePlanValidator {
                     }
                 }
             }
+            if (stmt.destTempId != null && isStrOrNullableStr(stmt.returnType)) {
+                callReturnStrBoundByTemp[stmt.destTempId] = returnMaxStrBytesByFn[stmt.targetFunctionId]
+            }
             return out
         }
 
@@ -1197,6 +1978,7 @@ object StoragePlanValidator {
         var iter = 0
         while (changed && iter < budgets.maxFixpointIterations) {
             changed = false
+            fieldPtsGrew = false
             iter++
             for (blk in reachableBlocks) {
                 val start = ptsIn[blk.id] ?: continue
@@ -1204,9 +1986,45 @@ object StoragePlanValidator {
                 for ((i, stmt) in blk.statements.withIndex()) {
                     when (stmt) {
                         is IrStmt.AllocIntArray -> env["t:${stmt.destTempId}"] = setOf("alloc:${fn.id}:slot_${stmt.slotId}")
-                        is IrStmt.EvalTemp -> env["t:${stmt.tempId}"] = if (stmt.expr is IrExpr.Atom) atomSites(stmt.expr.atom, env) else emptySet()
+                        is IrStmt.AllocStruct -> {
+                            val siteId = "structalloc:${fn.id}:slot_${stmt.slotId}"
+                            env["t:${stmt.destTempId}"] = setOf(siteId)
+                            stmt.fieldValues.forEachIndexed { fIdx, fv ->
+                                val fvOrig = atomSites(fv, env)
+                                if (fvOrig.isNotEmpty() && bodyFieldPts.getOrPut(siteId to fIdx) { LinkedHashSet() }.addAll(fvOrig)) {
+                                    fieldPtsGrew = true
+                                }
+                            }
+                        }
+                        is IrStmt.FormatString -> env["t:${stmt.destTempId}"] = setOf("sbuf:${fn.id}:slot_${stmt.slotId}")
+                        is IrStmt.EvalTemp -> env["t:${stmt.tempId}"] = exprSites(stmt.expr, env)
                         is IrStmt.AssignTemp -> env["t:${stmt.tempId}"] = atomSites(stmt.value, env)
                         is IrStmt.StoreLocal -> env["l:${stmt.localId}"] = atomSites(stmt.value, env)
+                        is IrStmt.FieldSet -> {
+                            val valOrig = atomSites(stmt.value, env)
+                            if (valOrig.isNotEmpty()) {
+                                for (ow in atomSites(stmt.target, env)) {
+                                    if (bodyFieldPts.getOrPut(ow to stmt.fieldIndex) { LinkedHashSet() }.addAll(valOrig)) {
+                                        fieldPtsGrew = true
+                                    }
+                                }
+                            }
+                        }
+                        is IrStmt.StoreCell -> {
+                            val valOrig = atomSites(stmt.value, env)
+                            if (valOrig.isNotEmpty()) {
+                                val localCellPrefix = "localcell:${fn.id}:l"
+                                for (co in atomSites(stmt.cell, env)) {
+                                    if (co.startsWith(localCellPrefix)) {
+                                        val lid = co.removePrefix(localCellPrefix).toIntOrNull()
+                                        if (lid != null) env["l:$lid"] = env["l:$lid"].orEmpty() + valOrig
+                                    }
+                                    if (bodyFieldPts.getOrPut(co to 0) { LinkedHashSet() }.addAll(valOrig)) {
+                                        fieldPtsGrew = true
+                                    }
+                                }
+                            }
+                        }
                         is IrStmt.Call -> if (stmt.destTempId != null) env["t:${stmt.destTempId}"] = resolveCallDestSites(blk.id, i, stmt, env)
                         is IrStmt.IntrinsicCall -> if (stmt.destTempId != null) env["t:${stmt.destTempId}"] = emptySet()
                         else -> Unit
@@ -1224,6 +2042,7 @@ object StoragePlanValidator {
                     }
                 }
             }
+            if (fieldPtsGrew) changed = true
         }
         if (changed) {
             diagnostics += StorageDiagnostic(
@@ -1256,12 +2075,29 @@ object StoragePlanValidator {
                 is IrExpr.Cast -> readKeys(e.operand)
                 is IrExpr.ArrayLen -> readKeys(e.array)
                 is IrExpr.ArrayGet -> readKeys(e.array) + readKeys(e.index)
+                is IrExpr.WrapNullable -> readKeys(e.value)
+                is IrExpr.IsNull -> readKeys(e.operand)
+                is IrExpr.UnwrapNullable -> readKeys(e.operand)
+                is IrExpr.FieldGet -> readKeys(e.target)
+                is IrExpr.ConstructStructVal -> e.fieldValues.flatMapTo(LinkedHashSet()) { readKeys(it) }
+                is IrExpr.AddrOfLocal -> setOf("l:${e.localId}")
+                is IrExpr.LoadCell -> readKeys(e.cell)
+                is IrExpr.StrUtf16Len -> readKeys(e.str)
+                is IrExpr.StrByteLen -> readKeys(e.str)
+                is IrExpr.StrEq -> readKeys(e.left) + readKeys(e.right)
+                is IrExpr.SliceView -> readKeys(e.array) + readKeys(e.length)
             }
             is IrStmt.AssignTemp -> readKeys(stmt.value)
             is IrStmt.StoreLocal -> readKeys(stmt.value)
             is IrStmt.StoreGlobal -> readKeys(stmt.value)
             is IrStmt.AllocIntArray -> emptySet()
             is IrStmt.ArraySet -> readKeys(stmt.array) + readKeys(stmt.index) + readKeys(stmt.value)
+            is IrStmt.AllocStruct -> stmt.fieldValues.flatMapTo(LinkedHashSet()) { readKeys(it) }
+            is IrStmt.FieldSet -> readKeys(stmt.target) + readKeys(stmt.value)
+            is IrStmt.StoreCell -> readKeys(stmt.cell) + readKeys(stmt.value)
+            is IrStmt.FormatString -> stmt.parts.flatMapTo(LinkedHashSet()) { readKeys(it) }
+            is IrStmt.RegisterCallback -> stmt.capturedAtoms.flatMapTo(LinkedHashSet()) { readKeys(it) }
+            is IrStmt.DispatchCallback, is IrStmt.ClearCallback -> emptySet()
             is IrStmt.Call -> stmt.args.flatMapTo(LinkedHashSet()) { readKeys(it) }
             is IrStmt.IntrinsicCall -> stmt.args.flatMapTo(LinkedHashSet()) { readKeys(it) }
         }
@@ -1271,6 +2107,8 @@ object StoragePlanValidator {
             is IrStmt.AssignTemp -> "t:${stmt.tempId}"
             is IrStmt.StoreLocal -> "l:${stmt.localId}"
             is IrStmt.AllocIntArray -> "t:${stmt.destTempId}"
+            is IrStmt.AllocStruct -> "t:${stmt.destTempId}"
+            is IrStmt.FormatString -> "t:${stmt.destTempId}"
             is IrStmt.Call -> stmt.destTempId?.let { "t:$it" }
             is IrStmt.IntrinsicCall -> stmt.destTempId?.let { "t:$it" }
             else -> null
@@ -1313,8 +2151,67 @@ object StoragePlanValidator {
 
         val fnSitePts = LinkedHashMap<String, MutableSet<Int>>()
         val localPrefix = "alloc:${fn.id}:slot_"
+        val structPrefix = "structalloc:${fn.id}:slot_"
+        val sbufPrefix = "sbuf:${fn.id}:slot_"
+        val cellPrefix = "localcell:${fn.id}:"
         val callSlotPrefix = "callslot:${fn.id}:"
-        fun isOwnedSite(siteId: String): Boolean = siteId.startsWith(localPrefix) || siteId.startsWith(callSlotPrefix)
+        fun isPlannedOwnedSite(siteId: String): Boolean =
+            siteId.startsWith(localPrefix) ||
+                siteId.startsWith(structPrefix) ||
+                siteId.startsWith(sbufPrefix) ||
+                siteId.startsWith(callSlotPrefix)
+        fun isOwnedSite(siteId: String): Boolean = isPlannedOwnedSite(siteId) || siteId.startsWith(cellPrefix)
+
+        // C2: Caller-materialized callslot:* lives in THIS function's frame (rank 1 or 0), NEVER rank 3!
+        // Rank 3 is strictly reserved for incoming Param and the callee's single delegated kotl_out_slot.
+        val allowedDelegatedSite = ownCallerSlotSpec?.let {
+            if (it.isStruct) "structalloc:${fn.id}:slot_${it.returnedSlotId}"
+            else "alloc:${fn.id}:slot_${it.returnedSlotId}"
+        }
+        fun siteLifetimeRank(siteId: String): Int = when {
+            siteId.startsWith("global:") || siteId.startsWith("strlit:") -> 4
+            siteId.startsWith("param:") -> 3
+            siteId == allowedDelegatedSite -> 3
+            siteId.startsWith(callSlotPrefix) -> {
+                if (allocBySiteId[siteId]?.scope == StorageScopeKind.ITERATION_SCRATCH) 0 else 1
+            }
+            siteId.startsWith(localPrefix) || siteId.startsWith(structPrefix) || siteId.startsWith(sbufPrefix) -> {
+                if (allocBySiteId[siteId]?.scope == StorageScopeKind.ITERATION_SCRATCH) 0 else 1
+            }
+            siteId.startsWith(cellPrefix) -> 1
+            else -> 1
+        }
+
+        fun worstStrBytes(arg: IrAtom, pts: Map<String, Set<String>>): Long? {
+            if (arg is IrAtom.ConstStr) return arg.byteLen.toLong()
+            if (arg is IrAtom.ConstNull) return 0L
+            var maxB: Long? = declaredStrBound(arg.type)
+            if (arg is IrAtom.TempRef && arg.tempId in callReturnStrBoundByTemp) {
+                val rb = callReturnStrBoundByTemp[arg.tempId] ?: return null
+                maxB = if (maxB == null) rb else maxOf(maxB, rb)
+            }
+            var unbounded = false
+            for (s in atomSites(arg, pts)) {
+                when {
+                    s.startsWith(sbufPrefix) -> {
+                        val sid = s.removePrefix(sbufPrefix).toIntOrNull()
+                        val cap = sid?.let { byteBufCapBySlot[it] }
+                        if (cap == null) unbounded = true else maxB = if (maxB == null) cap else maxOf(maxB, cap)
+                    }
+                    s.startsWith("strlit:") -> {
+                        val b = s.substringAfterLast(':').toLongOrNull()
+                        if (b == null) unbounded = true else maxB = if (maxB == null) b else maxOf(maxB, b)
+                    }
+                    s.startsWith("param:") -> {
+                        val pidx = s.removePrefix("param:").toIntOrNull()
+                        val pb = pidx?.let { paramMaxStrBytes[it] }
+                        if (pb == null) unbounded = true else maxB = if (maxB == null) pb else maxOf(maxB, pb)
+                    }
+                    else -> unbounded = true
+                }
+            }
+            return if (unbounded) null else maxB
+        }
 
         for (blk in reachableBlocks) {
             val env = LinkedHashMap(ptsIn[blk.id].orEmpty())
@@ -1323,9 +2220,23 @@ object StoragePlanValidator {
                 envBefore += HashMap(env)
                 when (stmt) {
                     is IrStmt.AllocIntArray -> env["t:${stmt.destTempId}"] = setOf("alloc:${fn.id}:slot_${stmt.slotId}")
-                    is IrStmt.EvalTemp -> env["t:${stmt.tempId}"] = if (stmt.expr is IrExpr.Atom) atomSites(stmt.expr.atom, env) else emptySet()
+                    is IrStmt.AllocStruct -> env["t:${stmt.destTempId}"] = setOf("structalloc:${fn.id}:slot_${stmt.slotId}")
+                    is IrStmt.FormatString -> env["t:${stmt.destTempId}"] = setOf("sbuf:${fn.id}:slot_${stmt.slotId}")
+                    is IrStmt.EvalTemp -> env["t:${stmt.tempId}"] = exprSites(stmt.expr, env)
                     is IrStmt.AssignTemp -> env["t:${stmt.tempId}"] = atomSites(stmt.value, env)
                     is IrStmt.StoreLocal -> env["l:${stmt.localId}"] = atomSites(stmt.value, env)
+                    is IrStmt.StoreCell -> {
+                        val valOrig = atomSites(stmt.value, env)
+                        if (valOrig.isNotEmpty()) {
+                            val localCellPrefix = "localcell:${fn.id}:l"
+                            for (co in atomSites(stmt.cell, env)) {
+                                if (co.startsWith(localCellPrefix)) {
+                                    val lid = co.removePrefix(localCellPrefix).toIntOrNull()
+                                    if (lid != null) env["l:$lid"] = env["l:$lid"].orEmpty() + valOrig
+                                }
+                            }
+                        }
+                    }
                     is IrStmt.Call -> if (stmt.destTempId != null) env["t:${stmt.destTempId}"] = resolveCallDestSites(blk.id, i, stmt, env)
                     is IrStmt.IntrinsicCall -> if (stmt.destTempId != null) env["t:${stmt.destTempId}"] = emptySet()
                     else -> Unit
@@ -1346,8 +2257,8 @@ object StoragePlanValidator {
             }
 
             fun checkBorrowLive(atom: IrAtom, pt: Int, pts: Map<String, Set<String>>, span: SourceSpan) {
-                for (siteId in atomSites(atom, pts)) {
-                    if (!isOwnedSite(siteId)) continue
+                for (siteId in expandBodySites(atomSites(atom, pts))) {
+                    if (!isPlannedOwnedSite(siteId)) continue
                     val planned = allocBySiteId[siteId] ?: continue
                     if (pt < planned.liveStartPoint || pt > planned.liveEndPoint) {
                         diagnostics += StorageDiagnostic(
@@ -1364,8 +2275,8 @@ object StoragePlanValidator {
                 val pts = envBefore[i]
                 val liveHere = liveBeforeArr[i] + liveAfterArr[i]
                 for (vk in liveHere) {
-                    for (siteId in pts[vk].orEmpty()) {
-                        if (isOwnedSite(siteId)) fnSitePts.getOrPut(siteId) { LinkedHashSet() }.add(pt)
+                    for (siteId in expandBodySites(pts[vk].orEmpty())) {
+                        if (isPlannedOwnedSite(siteId)) fnSitePts.getOrPut(siteId) { LinkedHashSet() }.add(pt)
                     }
                 }
 
@@ -1373,29 +2284,117 @@ object StoragePlanValidator {
                     is IrStmt.AllocIntArray -> {
                         val siteId = "alloc:${fn.id}:slot_${stmt.slotId}"
                         fnSitePts.getOrPut(siteId) { LinkedHashSet() }.add(pt)
-                        val leaked = liveBeforeArr[i].any { vk -> siteId in pts[vk].orEmpty() }
+                        val leaked = liveBeforeArr[i].any { vk -> siteId in expandBodySites(pts[vk].orEmpty()) }
                         if (leaked) {
                             diagnostics += StorageDiagnostic(
-                                code = StorageDiagnosticCodes.VALIDATOR_OBLIGATION_VIOLATION,
+                                code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
                                 span = stmt.span,
                                 summary = "Independent validator: loop-reallocated '$siteId' still has a live reference at re-allocation",
                             )
                         }
                     }
+                    is IrStmt.AllocStruct -> {
+                        val siteId = "structalloc:${fn.id}:slot_${stmt.slotId}"
+                        fnSitePts.getOrPut(siteId) { LinkedHashSet() }.add(pt)
+                        val leaked = liveBeforeArr[i].any { vk -> siteId in expandBodySites(pts[vk].orEmpty()) }
+                        if (leaked) {
+                            diagnostics += StorageDiagnostic(
+                                code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
+                                span = stmt.span,
+                                summary = "Independent validator: loop-reallocated '$siteId' still has a live reference at re-allocation",
+                            )
+                        }
+                        val ownerRank = if (siteId == allowedDelegatedSite && blk.id !in loopBlocks) 3
+                        else if (blk.id in loopBlocks) 0 else 1
+                        stmt.fieldValues.forEach { fv ->
+                            checkBorrowLive(fv, pt, pts, stmt.span)
+                            // C1 + C2 + C3: Struct construction may NOT store shorter-lived reference into longer-lived struct!
+                            for (vo in expandBodySites(atomSites(fv, pts))) {
+                                if (isOwnedSite(vo) && ownerRank > siteLifetimeRank(vo)) {
+                                    diagnostics += StorageDiagnostic(
+                                        code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
+                                        span = stmt.span,
+                                        summary = "Independent validator: shorter-lived storage '$vo' stored into longer-lived struct '$siteId'",
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    is IrStmt.FormatString -> {
+                        val siteId = "sbuf:${fn.id}:slot_${stmt.slotId}"
+                        fnSitePts.getOrPut(siteId) { LinkedHashSet() }.add(pt)
+                        val leaked = liveBeforeArr[i].any { vk -> siteId in expandBodySites(pts[vk].orEmpty()) }
+                        if (leaked) {
+                            diagnostics += StorageDiagnostic(
+                                code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
+                                span = stmt.span,
+                                summary = "Independent validator: loop-reallocated '$siteId' still has a live reference at re-allocation",
+                            )
+                        }
+                        stmt.parts.forEach { checkBorrowLive(it, pt, pts, stmt.span) }
+                    }
                     is IrStmt.EvalTemp -> when (val e = stmt.expr) {
                         is IrExpr.ArrayGet -> checkBorrowLive(e.array, pt, pts, stmt.span)
                         is IrExpr.ArrayLen -> checkBorrowLive(e.array, pt, pts, stmt.span)
+                        is IrExpr.FieldGet -> checkBorrowLive(e.target, pt, pts, stmt.span)
+                        is IrExpr.ConstructStructVal -> e.fieldValues.forEach { checkBorrowLive(it, pt, pts, stmt.span) }
+                        is IrExpr.LoadCell -> checkBorrowLive(e.cell, pt, pts, stmt.span)
+                        is IrExpr.StrUtf16Len -> checkBorrowLive(e.str, pt, pts, stmt.span)
+                        is IrExpr.StrByteLen -> checkBorrowLive(e.str, pt, pts, stmt.span)
+                        is IrExpr.StrEq -> {
+                            checkBorrowLive(e.left, pt, pts, stmt.span)
+                            checkBorrowLive(e.right, pt, pts, stmt.span)
+                        }
+                        is IrExpr.SliceView -> checkBorrowLive(e.array, pt, pts, stmt.span)
                         else -> Unit
                     }
                     is IrStmt.ArraySet -> checkBorrowLive(stmt.array, pt, pts, stmt.span)
+                    is IrStmt.FieldSet -> {
+                        checkBorrowLive(stmt.target, pt, pts, stmt.span)
+                        checkBorrowLive(stmt.value, pt, pts, stmt.span)
+                        // C1 + C2 + C3: Independent FieldSet lifetime containment check!
+                        val targetSites = atomSites(stmt.target, pts)
+                        val valSites = expandBodySites(atomSites(stmt.value, pts))
+                        for (ow in targetSites) {
+                            val owRank = siteLifetimeRank(ow)
+                            for (vo in valSites) {
+                                if (isOwnedSite(vo) && owRank > siteLifetimeRank(vo)) {
+                                    diagnostics += StorageDiagnostic(
+                                        code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
+                                        span = stmt.span,
+                                        summary = "Independent validator: shorter-lived storage '$vo' escapes into longer-lived field owner '$ow'",
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    is IrStmt.StoreCell -> {
+                        checkBorrowLive(stmt.cell, pt, pts, stmt.span)
+                        checkBorrowLive(stmt.value, pt, pts, stmt.span)
+                        // C4: Independent StoreCell lifetime containment check!
+                        val cellSites = atomSites(stmt.cell, pts)
+                        val valSites = expandBodySites(atomSites(stmt.value, pts))
+                        for (co in cellSites) {
+                            val coRank = siteLifetimeRank(co)
+                            for (vo in valSites) {
+                                if (isOwnedSite(vo) && coRank > siteLifetimeRank(vo)) {
+                                    diagnostics += StorageDiagnostic(
+                                        code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
+                                        span = stmt.span,
+                                        summary = "Independent validator: shorter-lived storage '$vo' escapes into longer-lived captured cell '$co'",
+                                    )
+                                }
+                            }
+                        }
+                    }
                     is IrStmt.Call -> {
                         if (stmt.targetFunctionId in callerSlotSpecs) {
                             val callSiteId = "callslot:${fn.id}:b${blk.id}_s${i}"
                             fnSitePts.getOrPut(callSiteId) { LinkedHashSet() }.add(pt)
-                            val leaked = liveBeforeArr[i].any { vk -> callSiteId in pts[vk].orEmpty() }
+                            val leaked = liveBeforeArr[i].any { vk -> callSiteId in expandBodySites(pts[vk].orEmpty()) }
                             if (leaked) {
                                 diagnostics += StorageDiagnostic(
-                                    code = StorageDiagnosticCodes.VALIDATOR_OBLIGATION_VIOLATION,
+                                    code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
                                     span = stmt.span,
                                     summary = "Independent validator: loop caller-slot '$callSiteId' still has a live reference across loop back-edge",
                                 )
@@ -1405,10 +2404,10 @@ object StoragePlanValidator {
                         stmt.args.forEachIndexed { idx, arg ->
                             checkBorrowLive(arg, pt, pts, stmt.span)
                             if (calleeSum != null && idx in calleeSum.retainedParams) {
-                                for (s in atomSites(arg, pts)) {
+                                for (s in expandBodySites(atomSites(arg, pts))) {
                                     if (isOwnedSite(s)) {
                                         diagnostics += StorageDiagnostic(
-                                            code = StorageDiagnosticCodes.VALIDATOR_OBLIGATION_VIOLATION,
+                                            code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
                                             span = stmt.span,
                                             summary = "Independent validator: local/caller-slot storage '$s' retained past scope by callee '${stmt.targetFunctionId}'",
                                         )
@@ -1431,24 +2430,34 @@ object StoragePlanValidator {
                             if (c != null) {
                                 val mode = c.paramModes.getOrNull(idx) ?: ParamAccessMode.READ
                                 if (idx in c.retainedParamIndices || mode == ParamAccessMode.RETAIN || mode == ParamAccessMode.PINNED_DMA) {
-                                    for (s in atomSites(arg, pts)) {
+                                    for (s in expandBodySites(atomSites(arg, pts))) {
                                         if (isOwnedSite(s)) {
                                             diagnostics += StorageDiagnostic(
-                                                code = StorageDiagnosticCodes.VALIDATOR_OBLIGATION_VIOLATION,
+                                                code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
                                                 span = stmt.span,
                                                 summary = "Independent validator: local/caller-slot storage '$s' retained by native binding '${stmt.intrinsicId}'",
                                             )
                                         }
                                     }
                                 }
+                                if (isStrOrNullableStr(arg.type) && c.outputMaxBytes != null) {
+                                    val maxB = worstStrBytes(arg, pts)
+                                    if (maxB == null || maxB > c.outputMaxBytes) {
+                                        diagnostics += StorageDiagnostic(
+                                            code = StorageDiagnosticCodes.STRING_OUTPUT_CAPACITY_EXCEEDED,
+                                            span = stmt.span,
+                                            summary = "Independent validator: String arg#$idx (${maxB?.let { "${it}B" } ?: "unbounded"}) exceeds '${stmt.intrinsicId}' outputMaxBytes (${c.outputMaxBytes}B)",
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                     is IrStmt.StoreGlobal -> {
-                        for (s in atomSites(stmt.value, pts)) {
+                        for (s in expandBodySites(atomSites(stmt.value, pts))) {
                             if (isOwnedSite(s)) {
                                 diagnostics += StorageDiagnostic(
-                                    code = StorageDiagnosticCodes.VALIDATOR_OBLIGATION_VIOLATION,
+                                    code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
                                     span = stmt.span,
                                     summary = "Independent validator: local/caller-slot storage '$s' escapes into static global '${stmt.globalId}'",
                                 )
@@ -1459,21 +2468,20 @@ object StoragePlanValidator {
                 }
             }
 
-            // Terminator liveness & return escape check (C5: only the single allowed CALLER_SLOT may be returned!)
+            // Terminator liveness & return escape check (C1 + C2 + C5: only the single allowed CALLER_SLOT may be returned!)
             val termPt = pointOf.getValue(blk.id to blk.statements.size)
             val termPts = envBefore[blk.statements.size]
             for (vk in liveAtTerm) {
-                for (siteId in termPts[vk].orEmpty()) {
-                    if (isOwnedSite(siteId)) fnSitePts.getOrPut(siteId) { LinkedHashSet() }.add(termPt)
+                for (siteId in expandBodySites(termPts[vk].orEmpty())) {
+                    if (isPlannedOwnedSite(siteId)) fnSitePts.getOrPut(siteId) { LinkedHashSet() }.add(termPt)
                 }
             }
             val term = blk.terminator
             if (term is IrTerminator.Return && term.value != null) {
-                val allowedSite = ownCallerSlotSpec?.let { "alloc:${fn.id}:slot_${it.returnedSlotId}" }
-                for (s in atomSites(term.value, termPts)) {
-                    if (isOwnedSite(s) && s != allowedSite) {
+                for (s in expandBodySites(atomSites(term.value, termPts))) {
+                    if (isOwnedSite(s) && s != allowedDelegatedSite) {
                         diagnostics += StorageDiagnostic(
-                            code = StorageDiagnosticCodes.VALIDATOR_OBLIGATION_VIOLATION,
+                            code = StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
                             span = term.span,
                             summary = "Independent validator: local/caller-slot storage '$s' escapes via return from '${fn.kotlinName}'",
                         )

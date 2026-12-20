@@ -394,6 +394,8 @@ object AliasAndEffectEngine {
         val summary: FunctionStorageSummary,
         val activeCallbackSlotsOnExit: Map<String, Set<Pair<String, SourceSpan>>>,
         val deregisteredCallbackSlots: Set<String>,
+        val mayRegisterBeforeMustClear: Map<String, Set<Pair<String, SourceSpan>>> = emptyMap(),
+        val mustClearBeforeExit: Set<String> = emptySet(),
     )
 
     fun analyze(
@@ -1331,8 +1333,14 @@ object AliasAndEffectEngine {
         val outPts = LinkedHashMap<Int, Map<String, Set<String>>>()
         val inCb = LinkedHashMap<Int, Map<String, Set<Pair<String, SourceSpan>>>>()
         val outCb = LinkedHashMap<Int, Map<String, Set<Pair<String, SourceSpan>>>>()
+        val inMustCleared = LinkedHashMap<Int, Set<String>>()
+        val outMustCleared = LinkedHashMap<Int, Set<String>>()
+        val inMayRegBeforeClear = LinkedHashMap<Int, Map<String, Set<Pair<String, SourceSpan>>>>()
+        val outMayRegBeforeClear = LinkedHashMap<Int, Map<String, Set<Pair<String, SourceSpan>>>>()
         inPts[entryId] = initPts
         inCb[entryId] = emptyMap()
+        inMustCleared[entryId] = emptySet()
+        inMayRegBeforeClear[entryId] = emptyMap()
 
         fun joinStringMap(a: Map<String, Set<String>>?, b: Map<String, Set<String>>): Map<String, Set<String>> {
             if (a == null) return b
@@ -1353,6 +1361,9 @@ object AliasAndEffectEngine {
             return res
         }
 
+        fun meetMustSet(a: Set<String>?, b: Set<String>): Set<String> =
+            if (a == null) b else (a intersect b)
+
         var changed = true
         var iter = 0
         while (changed && iter < budgets.maxFixpointIterations) {
@@ -1364,6 +1375,9 @@ object AliasAndEffectEngine {
                 val pts = LinkedHashMap<String, Set<String>>(curPts)
                 val cb = LinkedHashMap<String, MutableSet<Pair<String, SourceSpan>>>()
                 for ((k, v) in curCb) cb[k] = v.toMutableSet()
+                val mustCleared = LinkedHashSet<String>(inMustCleared[blk.id].orEmpty())
+                val mayRegBefore = LinkedHashMap<String, MutableSet<Pair<String, SourceSpan>>>()
+                for ((k, v) in inMayRegBeforeClear[blk.id].orEmpty()) mayRegBefore[k] = v.toMutableSet()
 
                 for (op in blk.ops) {
                     when (op) {
@@ -1371,8 +1385,21 @@ object AliasAndEffectEngine {
                         is EffectOp.Alias -> pts[op.destVar] = pts[op.sourceVar].orEmpty()
                         is EffectOp.LoadGlobal -> pts[op.destVar] = setOf("global:${op.globalId}")
                         is EffectOp.CreateCapturedCell -> pts[op.destVar] = setOf("cell:${op.cellId}")
-                        is EffectOp.RegisterCallback -> cb.getOrPut(op.slotId) { LinkedHashSet() }.add(op.callbackName to op.span)
-                        is EffectOp.DeregisterCallback -> cb.remove(op.slotId)
+                        is EffectOp.RegisterCallback -> {
+                            if (op.slotId !in mustCleared && !op.previousReleaseProven) {
+                                mayRegBefore.getOrPut(op.slotId) { LinkedHashSet() }.add(op.callbackName to op.span)
+                            }
+                            if (op.previousReleaseProven) {
+                                cb[op.slotId] = linkedSetOf(op.callbackName to op.span)
+                            } else {
+                                cb.getOrPut(op.slotId) { LinkedHashSet() }.add(op.callbackName to op.span)
+                            }
+                            mustCleared.remove(op.slotId)
+                        }
+                        is EffectOp.DeregisterCallback -> {
+                            cb.remove(op.slotId)
+                            mustCleared.add(op.slotId)
+                        }
                         is EffectOp.Call -> {
                             val cExt = summaries[op.calleeId]
                             if (cExt != null) {
@@ -1388,11 +1415,18 @@ object AliasAndEffectEngine {
                                     }
                                     pts[op.destVar] = destSet
                                 }
-                                for (dSlot in cExt.deregisteredCallbackSlots) {
-                                    if (dSlot !in cExt.activeCallbackSlotsOnExit) cb.remove(dSlot)
+                                for ((slot, entries) in cExt.mayRegisterBeforeMustClear) {
+                                    if (slot !in mustCleared) {
+                                        mayRegBefore.getOrPut(slot) { LinkedHashSet() }.addAll(entries)
+                                    }
+                                }
+                                for (dSlot in cExt.mustClearBeforeExit) {
+                                    cb.remove(dSlot)
+                                    mustCleared.add(dSlot)
                                 }
                                 for ((slot, entries) in cExt.activeCallbackSlotsOnExit) {
                                     cb.getOrPut(slot) { LinkedHashSet() }.addAll(entries)
+                                    mustCleared.remove(slot)
                                 }
                             }
                         }
@@ -1400,9 +1434,17 @@ object AliasAndEffectEngine {
                     }
                 }
                 val nextCb: Map<String, Set<Pair<String, SourceSpan>>> = cb.mapValues { it.value.toSet() }
-                if (pts != outPts[blk.id] || nextCb != outCb[blk.id]) {
+                val nextMustCleared = mustCleared.toSet()
+                val nextMayRegBefore: Map<String, Set<Pair<String, SourceSpan>>> = mayRegBefore.mapValues { it.value.toSet() }
+                if (pts != outPts[blk.id] ||
+                    nextCb != outCb[blk.id] ||
+                    nextMustCleared != outMustCleared[blk.id] ||
+                    nextMayRegBefore != outMayRegBeforeClear[blk.id]
+                ) {
                     outPts[blk.id] = pts
                     outCb[blk.id] = nextCb
+                    outMustCleared[blk.id] = nextMustCleared
+                    outMayRegBeforeClear[blk.id] = nextMayRegBefore
                     changed = true
                 }
                 val succs = when (val t = blk.terminator) {
@@ -1414,9 +1456,13 @@ object AliasAndEffectEngine {
                     if (s !in loopInfo.reachableIds) continue
                     val mPts = joinStringMap(inPts[s], pts)
                     val mCb = joinCbMap(inCb[s], nextCb)
-                    if (mPts != inPts[s] || mCb != inCb[s]) {
+                    val mMust = meetMustSet(inMustCleared[s], nextMustCleared)
+                    val mMayReg = joinCbMap(inMayRegBeforeClear[s], nextMayRegBefore)
+                    if (mPts != inPts[s] || mCb != inCb[s] || mMust != inMustCleared[s] || mMayReg != inMayRegBeforeClear[s]) {
                         inPts[s] = mPts
                         inCb[s] = mCb
+                        inMustCleared[s] = mMust
+                        inMayRegBeforeClear[s] = mMayReg
                         changed = true
                     }
                 }
@@ -1435,12 +1481,17 @@ object AliasAndEffectEngine {
         val released = LinkedHashSet<String>()
         val exitCb = LinkedHashMap<String, MutableSet<Pair<String, SourceSpan>>>()
         val deregSlots = LinkedHashSet<String>()
+        val totalMayRegBeforeClear = LinkedHashMap<String, MutableSet<Pair<String, SourceSpan>>>()
+        var exitMustCleared: Set<String>? = null
         var hasFailure = false
 
         for (blk in reachableBlocks) {
             val pts = LinkedHashMap<String, Set<String>>(inPts[blk.id].orEmpty())
             val cb = LinkedHashMap<String, MutableSet<Pair<String, SourceSpan>>>()
             for ((k, v) in inCb[blk.id].orEmpty()) cb[k] = v.toMutableSet()
+            for ((k, v) in outMayRegBeforeClear[blk.id].orEmpty()) {
+                totalMayRegBeforeClear.getOrPut(k) { LinkedHashSet() }.addAll(v)
+            }
 
             for (op in blk.ops) {
                 when (op) {
@@ -1511,9 +1562,9 @@ object AliasAndEffectEngine {
                             for ((slot, cnt) in cSum.callbackMultiplicity) {
                                 cbMult[slot] = (cbMult[slot] ?: 0) + cnt
                             }
-                            for (dSlot in cExt.deregisteredCallbackSlots) {
+                            for (dSlot in cExt.mustClearBeforeExit) {
                                 deregSlots += dSlot
-                                if (dSlot !in cExt.activeCallbackSlotsOnExit) cb.remove(dSlot)
+                                cb.remove(dSlot)
                             }
                             for ((slot, entries) in cExt.activeCallbackSlotsOnExit) {
                                 cb.getOrPut(slot) { LinkedHashSet() }.addAll(entries)
@@ -1557,12 +1608,15 @@ object AliasAndEffectEngine {
                 is EffectTerminator.Return -> {
                     if (t.valueVar != null) returnAliases.addAll(pts[t.valueVar].orEmpty())
                     for ((slot, entries) in cb) exitCb.getOrPut(slot) { LinkedHashSet() }.addAll(entries)
+                    val blkMustCleared = outMustCleared[blk.id].orEmpty() - cb.keys
+                    exitMustCleared = if (exitMustCleared == null) blkMustCleared else (exitMustCleared intersect blkMustCleared)
                 }
                 is EffectTerminator.FaultExit, is EffectTerminator.CancelExit -> hasFailure = true
                 is EffectTerminator.Goto, is EffectTerminator.Branch -> Unit
             }
         }
 
+        val finalMustCleared = (exitMustCleared ?: emptySet()) - exitCb.keys
         val result = EffectSummaryExt(
             summary = FunctionStorageSummary(
                 functionId = fn.id,
@@ -1584,7 +1638,9 @@ object AliasAndEffectEngine {
                 usesCallerResultSlot = fn.callerResultSlotBytes != null,
             ),
             activeCallbackSlotsOnExit = exitCb.mapValues { it.value.toSet() },
-            deregisteredCallbackSlots = deregSlots,
+            deregisteredCallbackSlots = finalMustCleared,
+            mayRegisterBeforeMustClear = totalMayRegBeforeClear.mapValues { it.value.toSet() },
+            mustClearBeforeExit = finalMustCleared,
         )
         return result to converged
     }
@@ -2047,25 +2103,25 @@ object AliasAndEffectEngine {
                                         }
                                     }
                                 }
-                                // H2: Interprocedural overwritten callback check!
-                                for ((slotId, calleeEntries) in calleeExt.activeCallbackSlotsOnExit) {
+                                // C5: Sound interprocedural overwritten callback check using mayRegisterBeforeMustClear!
+                                for ((slotId, calleeEntries) in calleeExt.mayRegisterBeforeMustClear) {
                                     val alreadyActive = activeCb[slotId].orEmpty()
-                                    if (alreadyActive.isNotEmpty() && slotId !in calleeExt.deregisteredCallbackSlots) {
+                                    if (alreadyActive.isNotEmpty()) {
                                         val prev = alreadyActive.first()
                                         val nextCb = calleeEntries.first()
                                         diagnostics += StorageDiagnostic(
                                             code = StorageDiagnosticCodes.OVERWRITTEN_CALLBACK_RETENTION,
                                             span = op.span,
-                                            summary = "Call to '${op.calleeId}' overwrites active callback slot '$slotId' without deregistration/release proof",
+                                            summary = "Call to '${op.calleeId}' may register callback on active slot '$slotId' before any guaranteed deregistration",
                                             originDetail = "previous callback '${prev.first}' at ${prev.second.file}:${prev.second.line} overwritten by '${nextCb.first}'",
                                             callPath = callPath + (fnById[op.calleeId]?.name ?: op.calleeId),
-                                            remediationHint = "Deregister '$slotId' before calling '${op.calleeId}'.",
+                                            remediationHint = "Deregister '$slotId' on all paths before calling '${op.calleeId}'.",
                                         )
                                     }
                                 }
                             }
-                            for (dSlot in calleeExt.deregisteredCallbackSlots) {
-                                if (dSlot !in calleeExt.activeCallbackSlotsOnExit) activeCb.remove(dSlot)
+                            for (dSlot in calleeExt.mustClearBeforeExit) {
+                                activeCb.remove(dSlot)
                             }
                             for ((slotId, calleeEntries) in calleeExt.activeCallbackSlotsOnExit) {
                                 activeCb.getOrPut(slotId) { LinkedHashSet() }.addAll(calleeEntries)
