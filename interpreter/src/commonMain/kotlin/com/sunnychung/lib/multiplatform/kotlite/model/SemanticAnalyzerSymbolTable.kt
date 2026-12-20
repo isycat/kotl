@@ -419,29 +419,26 @@ open class SemanticAnalyzerSymbolTable(
 
     open fun findExtensionFunctionsIncludingSuperClasses(receiverType: DataType, functionName: String, isThisScopeOnly: Boolean = false): List<ExtensionFunctionLookupResult> {
         val result = mutableListOf<ExtensionFunctionLookupResult>()
-
-//        var type: DataType = receiverType
-//        val resolver = (type as? ObjectType)?.let { ClassMemberResolver(this, it.clazz, it.arguments.map { it.toTypeNode() }) }
-//        var classTreeIndex = (type as? ObjectType)?.clazz?.index ?: 0
-
         val type = receiverType
-//        (listOf(receiverType) + ((receiverType as? ObjectType)?.superTypes ?: emptyList())).forEach { type ->
-            findExtensionFunctions(type, functionName, isThisScopeOnly)
-                .let { lookups ->
-                    result.addAll(lookups.map {
-                        ExtensionFunctionLookupResult(
-                            function = it.first,
-                            resolvedReceiverType = type!!,
-                            symbolTable = it.second,
-                        )
-                    })
-                }
-//        }
-
+        findExtensionFunctions(type, functionName, isThisScopeOnly = true)
+            .let { lookups ->
+                result.addAll(lookups.map {
+                    ExtensionFunctionLookupResult(
+                        function = it.first,
+                        resolvedReceiverType = type,
+                        symbolTable = it.second,
+                    )
+                })
+            }
+        if (!isThisScopeOnly) {
+            (parentScope as? SemanticAnalyzerSymbolTable)
+                ?.findExtensionFunctionsIncludingSuperClasses(receiverType, functionName, isThisScopeOnly = false)
+                ?.let { result.addAll(it) }
+        }
         return result
     }
 
-    fun findExtensionFunctions(receiverType: DataType, functionName: String, isThisScopeOnly: Boolean = false): List<Pair<FunctionDeclarationNode, SymbolTable>> {
+    open fun findExtensionFunctions(receiverType: DataType, functionName: String, isThisScopeOnly: Boolean = false): List<Pair<FunctionDeclarationNode, SymbolTable>> {
         return extensionFunctionDeclarations.values.filter { (funcReceiverType, func) ->
             func.name == functionName && (funcReceiverType.let {
                 if (!it.isConvertibleFrom(receiverType)) {

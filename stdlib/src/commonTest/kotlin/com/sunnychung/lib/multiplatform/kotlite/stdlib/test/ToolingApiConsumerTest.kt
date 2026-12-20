@@ -90,4 +90,106 @@ class ToolingApiConsumerTest {
         val interp = KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "evaluate()")
         assertEquals(2, (interp.eval() as IntValue).value)
     }
+
+    @Test
+    fun externalConsumerExportsCheckedBodyGraphWithoutInternalAstAccess() {
+        val env = ExecutionEnvironment.sandboxed {
+            install(AllStdLibModules())
+        }
+        val modules = listOf(
+            ModuleUnit(
+                moduleId = "math-lib",
+                sources = listOf(
+                    SourceUnit(
+                        path = "math/Ops.kt",
+                        code = """
+                            package math
+                            fun sumAbove(samples: IntArray, threshold: Int): Int {
+                                var total = 0
+                                for (i in 0 until samples.size) {
+                                    if (samples[i] > threshold) total += samples[i]
+                                }
+                                return total
+                            }
+                            fun unusedHelper(): Int = 999
+                        """.trimIndent(),
+                    ),
+                ),
+            ),
+            ModuleUnit(
+                moduleId = "app",
+                dependencies = listOf("math-lib"),
+                sources = listOf(
+                    SourceUnit(
+                        path = "app/Main.kt",
+                        code = """
+                            package app
+                            import math.sumAbove
+                            fun main(): Int {
+                                val arr = IntArray(4)
+                                arr[0] = 5
+                                arr[1] = 20
+                                arr[2] = 10
+                                arr[3] = 30
+                                return sumAbove(arr, 15)
+                            }
+                        """.trimIndent(),
+                    ),
+                ),
+            ),
+        )
+        val graph = KotlFrontendV1.exportModuleGraph(modules, env, entryExpression = "main()")
+        assertEquals(TOOLING_API_VERSION, graph.apiVersion)
+        assertEquals(3, graph.functions.size)
+        val sumAbove = graph.functions.first { it.name == "sumAbove" }
+        assertEquals("Int", sumAbove.returnType.name)
+        assertEquals(2, sumAbove.parameters.size)
+        assertEquals("IntArray", sumAbove.parameters[0].type.name)
+        assertTrue(sumAbove.body != null && sumAbove.body!!.statements.isNotEmpty())
+        assertTrue(graph.entryExpression != null)
+        val interp = KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "main()")
+        assertEquals(50, (interp.eval() as IntValue).value)
+    }
+
+    @Test
+    fun crossPackageImportedExtensionOperatorWorksInsideFunctionScope() {
+        val env = ExecutionEnvironment.sandboxed {
+            install(AllStdLibModules())
+        }
+        val modules = listOf(
+            ModuleUnit(
+                moduleId = "vec-ops",
+                sources = listOf(
+                    SourceUnit(
+                        path = "ops/Vec.kt",
+                        code = """
+                            package ops
+                            class Vec(val x: Int)
+                            operator fun Vec.plus(other: Vec): Vec = Vec(this.x + other.x)
+                        """.trimIndent(),
+                    ),
+                ),
+            ),
+            ModuleUnit(
+                moduleId = "app",
+                dependencies = listOf("vec-ops"),
+                sources = listOf(
+                    SourceUnit(
+                        path = "app/UseVec.kt",
+                        code = """
+                            package app
+                            import ops.Vec
+                            import ops.plus
+                            fun addVecs(): Int {
+                                val c = Vec(17) + Vec(25)
+                                return c.x
+                            }
+                        """.trimIndent(),
+                    ),
+                ),
+            ),
+        )
+        val interp = KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "addVecs()")
+        assertEquals(42, (interp.eval() as IntValue).value)
+    }
 }

@@ -359,10 +359,9 @@ internal object ModuleCompiler {
             return result
         }
 
-        override fun findExtensionFunctionsIncludingSuperClasses(
+        private fun findFileExtensionFunctions(
             receiverType: DataType,
             functionName: String,
-            isThisScopeOnly: Boolean,
         ): List<ExtensionFunctionLookupResult> {
             val result = mutableListOf<ExtensionFunctionLookupResult>()
             val seen = HashSet<String>()
@@ -401,9 +400,36 @@ internal object ModuleCompiler {
             if (!hadExplicit) {
                 starExtFunctions.forEach { consider(it, it.name) }
             }
-
-            result += super.findExtensionFunctionsIncludingSuperClasses(receiverType, functionName, isThisScopeOnly)
             return result
+        }
+
+        override fun findExtensionFunctionsIncludingSuperClasses(
+            receiverType: DataType,
+            functionName: String,
+            isThisScopeOnly: Boolean,
+        ): List<ExtensionFunctionLookupResult> {
+            val result = mutableListOf<ExtensionFunctionLookupResult>()
+            result += findFileExtensionFunctions(receiverType, functionName)
+            result += super.findExtensionFunctions(receiverType, functionName, isThisScopeOnly = true).map {
+                ExtensionFunctionLookupResult(it.first, receiverType, it.second)
+            }
+            if (!isThisScopeOnly) {
+                (parentScope as? SemanticAnalyzerSymbolTable)
+                    ?.findExtensionFunctionsIncludingSuperClasses(receiverType, functionName, isThisScopeOnly = false)
+                    ?.let { result += it }
+            }
+            return result
+        }
+
+        override fun findExtensionFunctions(
+            receiverType: DataType,
+            functionName: String,
+            isThisScopeOnly: Boolean,
+        ): List<Pair<FunctionDeclarationNode, SymbolTable>> {
+            val fromFile = findFileExtensionFunctions(receiverType, functionName)
+                .map { it.function to it.symbolTable }
+            val fromSelfAndParents = super.findExtensionFunctions(receiverType, functionName, isThisScopeOnly)
+            return fromFile + fromSelfAndParents
         }
 
         override fun findExtensionPropertyByDeclaration(

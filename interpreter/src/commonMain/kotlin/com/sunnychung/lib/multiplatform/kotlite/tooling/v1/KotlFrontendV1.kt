@@ -1,6 +1,7 @@
 package com.sunnychung.lib.multiplatform.kotlite.tooling.v1
 
 import com.sunnychung.lib.multiplatform.kotlite.Interpreter
+import com.sunnychung.lib.multiplatform.kotlite.frontend.CheckedBodyExporter
 import com.sunnychung.lib.multiplatform.kotlite.frontend.FrontendCompiler
 import com.sunnychung.lib.multiplatform.kotlite.frontend.ModuleCompiler
 import com.sunnychung.lib.multiplatform.kotlite.frontend.SideTableCollector
@@ -55,6 +56,43 @@ object KotlFrontendV1 {
             recordSideTableInputs = true,
         )
         return SideTableCollector.collect(checked)
+    }
+
+    /**
+     * Checks a single script [source] against [environment] and exports its immutable checked-body
+     * graph ([CheckedProgramGraphV1]) for downstream native compilers and storage verification.
+     * Never called during live script interpretation.
+     */
+    fun exportScriptGraph(
+        source: SourceUnit,
+        environment: ExecutionEnvironment,
+    ): CheckedProgramGraphV1 {
+        val checked = FrontendCompiler.checkScript(
+            filename = source.path,
+            code = source.code,
+            executionEnvironment = environment,
+            recordSideTableInputs = true,
+        )
+        return CheckedBodyExporter.export(checked)
+    }
+
+    /**
+     * Checks a multi-file, multi-module source graph [modules] against [environment] and exports
+     * its immutable checked-body graph ([CheckedProgramGraphV1]) for downstream native compilers
+     * and storage verification. Never called during live script interpretation.
+     */
+    fun exportModuleGraph(
+        modules: List<ModuleUnit>,
+        environment: ExecutionEnvironment,
+        entryExpression: String? = null,
+    ): CheckedProgramGraphV1 {
+        val checked = ModuleCompiler.compile(
+            modules = modules,
+            executionEnvironment = environment,
+            entryExpression = entryExpression,
+            recordSideTableInputs = true,
+        )
+        return CheckedBodyExporter.export(checked)
     }
 
     /**
