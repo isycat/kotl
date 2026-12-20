@@ -1,0 +1,57 @@
+---
+format: 1
+registry: "core-1"
+producer:
+  compiler: "kotl-example-1"
+  language: "kotl-1"
+component:
+  coordinates: "com.example:geometry:1.2.0"
+  variant: "jvm-sources"
+  sourceSets:
+    - "main"
+  archiveSha256: "dfcfd2e078075dcf991b58b176e75885927fcd5dd442d39d2dd2de4885b47925"
+status: "indexed"
+requirements:
+  features: []
+  apiIds: []
+  capabilities: []
+  unknown:
+    - "signature:java.io.File"
+    - "unresolved:file.writeText"
+dependencies: []
+files:
+  - path: "src/geometry/Example.kt"
+    sha256: "c6294864a850e2c6befa3a1aefbbb473633f1478c5576b130231ab05bb93326c"
+    status: "indexed"
+    requirements:
+      features: []
+      apiIds: []
+      capabilities: []
+      unknown:
+        - "signature:java.io.File"
+        - "unresolved:file.writeText"
+    declarations:
+      - id: "com.example:geometry:1.2.0#geometry.clamp(kotlin.Int)"
+        start: 18
+        end: 62
+        status: "checked"
+        requirements:
+          features: []
+          apiIds: []
+          capabilities: []
+          unknown: []
+        references: []
+      - id: "com.example:geometry:1.2.0#geometry.save(kotlin.Int,java.io.File)"
+        start: 64
+        end: 137
+        status: "indexed"
+        requirements:
+          features: []
+          apiIds: []
+          capabilities: []
+          unknown:
+            - "signature:java.io.File"
+            - "unresolved:file.writeText"
+        references: []
+checks: []
+...
