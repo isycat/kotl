@@ -1,3 +1,4 @@
+---
 name: Publish
 
 # Publishes com.isycat.kotl:{interpreter,stdlib} (JVM, Wasm, Linux, Windows, macOS, iOS) to https://repo.isycat.com.
@@ -81,3 +82,4 @@ jobs:
           if [ "$VISIBILITY" = "private" ]; then REPO=IsycatPrivate; else REPO=Isycat; fi
           echo "Publishing com.isycat.kotl $CLEAN_VERSION to $REPO"
           ./gradlew "-PpublishVersion=$CLEAN_VERSION" ":interpreter:publishAllPublicationsTo${REPO}Repository" ":stdlib:publishAllPublicationsTo${REPO}Repository" --parallel
+...

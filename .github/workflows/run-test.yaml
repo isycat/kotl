@@ -1,3 +1,4 @@
+---
 name: Verification Tests
 
 on:
@@ -26,6 +27,38 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+      - name: Provision LLVM clang and lld (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+          clang --version
+          ld.lld --version
+      - name: Provision LLVM clang and lld (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm lld
+          LLVM_BIN="$(brew --prefix llvm)/bin"
+          LLD_BIN="$(brew --prefix lld)/bin"
+          echo "KOTL_CLANG=${LLVM_BIN}/clang" >> "$GITHUB_ENV"
+          echo "KOTL_LLD=${LLD_BIN}/ld.lld" >> "$GITHUB_ENV"
+          echo "SDKROOT=$(xcrun --show-sdk-path)" >> "$GITHUB_ENV"
+          "${LLVM_BIN}/clang" --version
+          "${LLD_BIN}/ld.lld" --version
+      - name: Provision LLVM clang and lld (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $llvmBin = "C:\Program Files\LLVM\bin"
+          if (-not (Test-Path (Join-Path $llvmBin "ld.lld.exe"))) {
+            choco install llvm -y --no-progress
+          }
+          if (Test-Path (Join-Path $llvmBin "clang.exe")) {
+            echo "KOTL_CLANG=$(Join-Path $llvmBin 'clang.exe')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+          if (Test-Path (Join-Path $llvmBin "ld.lld.exe")) {
+            echo "KOTL_LLD=$(Join-Path $llvmBin 'ld.lld.exe')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
       - uses: gradle/actions/setup-gradle@v4
       - name: Run verification tests
         run: ./gradlew check --parallel -PCICD=GitHubActions
@@ -39,3 +72,16 @@ jobs:
           name: test-result_${{ matrix.os }}_stdlib
           path: stdlib/build/reports/tests
         if: ${{ !cancelled() }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-result_${{ matrix.os }}_compiler_and_boards
+          path: |
+            source-index/build/reports/tests
+            kotl-gradle-plugin/build/reports/tests
+            compiler/build/reports/tests
+            compiler-embedded/build/reports/tests
+            board-pico/build/reports/tests
+            board-esp32/build/reports/tests
+            benchmarks/build/reports/tests
+        if: ${{ !cancelled() }}
+...

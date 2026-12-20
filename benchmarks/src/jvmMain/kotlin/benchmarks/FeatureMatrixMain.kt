@@ -647,9 +647,9 @@ object FeatureMatrixGenerator {
         append("# Kotl Generated Language Feature Matrix (`$CORE_REGISTRY_ID`)\n\n")
         append("Generated automatically from **${rows.size}** executable conformance fixtures (`./gradlew :benchmarks:generateFeatureMatrix`) and verified against drift by `:benchmarks:jvmTest` (`FeatureMatrixTest`).\n\n")
         append("- **Interpreter (`:interpreter` + `:stdlib`)**: **$interpCount / ${rows.size}** supported (every fixture parsed, type-checked, requirement-verified, and executed).\n")
-        append("- **Firmware (`:compiler` + Phase 6 `KOTL-XMM` verifier + `:compiler-embedded` C11, `rp2040-tier1-strict-no-float`)**: **$fwCount / ${rows.size}** supported; **$fwUnsup / ${rows.size}** rejected with explicit target diagnostics.\n")
+        append("- **Firmware (`:compiler` + Phase 6 `KOTL-XMM` verifier + `:compiler-embedded` C11, strict no-float profile shared across RP2040, RP2350 Arm, and ESP32-C3; per-board intrinsics and evidence scopes defined in `:board-pico` / `:board-esp32`)**: **$fwCount / ${rows.size}** supported; **$fwUnsup / ${rows.size}** rejected with explicit target diagnostics.\n")
         append("- **Invariant**: Every firmware-supported feature is also supported by the interpreter (zero compiler-exclusive features).\n\n")
-        append("| Feature ID | Baseline | Fixture | Interpreter | Firmware (RP2040 C11) | Firmware Diagnostic / Note |\n")
+        append("| Feature ID | Baseline | Fixture | Interpreter | Firmware (No-Float C11) | Firmware Diagnostic / Note |\n")
         append("|---|---|---|---|---|---|\n")
         for (r in rows) {
             val base = if (r.baseline) "yes" else "no"
