@@ -36,7 +36,11 @@ kotlin {
 
     linuxX64()
     linuxArm64()
-    mingwX64()
+    mingwX64 {
+        binaries.all {
+            linkerOpts("-Wl,--stack,8388608")
+        }
+    }
     macosArm64()
     macosX64()
     iosArm64()

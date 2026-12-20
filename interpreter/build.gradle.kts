@@ -16,7 +16,12 @@ kotlin {
 
     linuxX64()
     linuxArm64()
-    mingwX64()
+    mingwX64 {
+        // Match Linux/macOS's 8 MB default thread stack so debug test binaries don't hit Windows' 1 MB PE stack limit during recursion tests.
+        binaries.all {
+            linkerOpts("-Wl,--stack,8388608")
+        }
+    }
     macosArm64()
     macosX64()
     iosArm64()
