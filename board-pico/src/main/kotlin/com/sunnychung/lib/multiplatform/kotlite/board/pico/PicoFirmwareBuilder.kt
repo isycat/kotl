@@ -14,6 +14,7 @@ import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.EmittedC11Unit
 import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.ToolchainDiscovery
 import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.Yaml12Writer
 import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.YamlVal
+import com.sunnychung.lib.multiplatform.kotlite.model.MemoryExplicitnessPolicy
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.KotlFrontendV1
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.ModuleUnit
 import java.nio.charset.StandardCharsets
@@ -230,12 +231,16 @@ void kotl_main(void) {
         sequenceLoweringMode: SequenceLoweringMode = SequenceLoweringMode.FUSED,
         maxFormattedStringBytes: Int = 256,
         profile: BoardTargetDefinition = Rp2040BoardProfile.DEFINITION,
+        memoryExplicitness: MemoryExplicitnessPolicy = MemoryExplicitnessPolicy.DEFAULT,
     ): PicoFirmwareBuildResult {
         val effectiveClangFlags = clangFlagsOverride ?: profile.clangFlags
         Files.createDirectories(outputDir)
 
         // 1. Export CheckedProgramGraphV1 via public KotlFrontendV1 API, lower, prune, verify, emit C11
-        val checkEnv = DifferentialTester.createCheckEnvironment(profile.allowedIntrinsics)
+        val checkEnv = DifferentialTester.createCheckEnvironment(
+            intrinsics = profile.allowedIntrinsics,
+            memoryExplicitness = memoryExplicitness,
+        )
         val graph = KotlFrontendV1.exportModuleGraph(modules, checkEnv)
         val compiled = KotlCompilerPipeline.compile(
             graph = graph,
@@ -248,6 +253,7 @@ void kotl_main(void) {
                 sequenceLoweringMode = sequenceLoweringMode,
                 maxFormattedStringBytes = maxFormattedStringBytes,
                 maxStaticArrayLength = profile.maxStaticArrayLength,
+                memoryExplicitness = memoryExplicitness,
             ),
         )
         val emitted = C11Emitter.emit(compiled, C11EmitOptions(unitName = "kotl_app"))

@@ -15,8 +15,10 @@ import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
 import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
 import com.sunnychung.lib.multiplatform.kotlite.model.LambdaValue
 import com.sunnychung.lib.multiplatform.kotlite.model.LongValue
+import com.sunnychung.lib.multiplatform.kotlite.model.MemoryExplicitnessPolicy
 import com.sunnychung.lib.multiplatform.kotlite.model.NullValue
 import com.sunnychung.lib.multiplatform.kotlite.model.RuntimeValue
+import com.sunnychung.lib.multiplatform.kotlite.model.SandboxPolicy
 import com.sunnychung.lib.multiplatform.kotlite.model.SourcePosition
 import com.sunnychung.lib.multiplatform.kotlite.model.StringValue
 import com.sunnychung.lib.multiplatform.kotlite.model.UIntValue
@@ -129,7 +131,17 @@ object DifferentialTester {
 
     fun createCheckEnvironment(
         intrinsics: List<IntrinsicContract> = StandardBoardIntrinsics.ALL,
-    ): ExecutionEnvironment = ExecutionEnvironment.trusted {
+        memoryExplicitness: MemoryExplicitnessPolicy = MemoryExplicitnessPolicy.DEFAULT,
+    ): ExecutionEnvironment = ExecutionEnvironment.trusted(
+        policy = SandboxPolicy.trusted().narrow {
+            memory {
+                requireExplicitReclaim = memoryExplicitness.requireExplicitReclaim
+                requireExplicitBorrow = memoryExplicitness.requireExplicitBorrow
+                requireExplicitSurrender = memoryExplicitness.requireExplicitSurrender
+                applyToDependencies = memoryExplicitness.applyToDependencies
+            }
+        },
+    ) {
         install(AllStdLibModules { })
         IntrinsicDeclarations.registerForChecking(this, intrinsics)
     }

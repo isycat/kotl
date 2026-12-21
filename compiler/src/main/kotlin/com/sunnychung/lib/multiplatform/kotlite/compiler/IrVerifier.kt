@@ -798,6 +798,11 @@ object IrVerifier {
                     is IrStmt.RegisterCallback,
                     is IrStmt.DispatchCallback,
                     is IrStmt.ClearCallback,
+                    is IrStmt.EnterReclaimScope,
+                    is IrStmt.ExitReclaimScope,
+                    is IrStmt.BeginBorrow,
+                    is IrStmt.EndBorrow,
+                    is IrStmt.SurrenderValue,
                     -> Unit
                 }
             }
@@ -1260,6 +1265,54 @@ object IrVerifier {
                                 message = "ClearCallback targets undeclared slot '${stmt.slotId}'",
                             )
                         }
+                    }
+                    is IrStmt.EnterReclaimScope -> {
+                        if (stmt.scopeId < 0) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-XMM-SCOPE",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "EnterReclaimScope scopeId must be >= 0, got ${stmt.scopeId}",
+                            )
+                        }
+                    }
+                    is IrStmt.ExitReclaimScope -> {
+                        if (stmt.scopeId < 0) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-XMM-SCOPE",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "ExitReclaimScope scopeId must be >= 0, got ${stmt.scopeId}",
+                            )
+                        }
+                    }
+                    is IrStmt.BeginBorrow -> {
+                        if (stmt.borrowId < 0) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-XMM-BORROW",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "BeginBorrow borrowId must be >= 0, got ${stmt.borrowId}",
+                            )
+                        }
+                        checkAtom(stmt.target, defT, defL, isReachable, bid, stmt.span)
+                    }
+                    is IrStmt.EndBorrow -> {
+                        if (stmt.borrowId < 0) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-XMM-BORROW",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = stmt.span,
+                                message = "EndBorrow borrowId must be >= 0, got ${stmt.borrowId}",
+                            )
+                        }
+                    }
+                    is IrStmt.SurrenderValue -> {
+                        checkAtom(stmt.target, defT, defL, isReachable, bid, stmt.span)
                     }
                     is IrStmt.Call -> {
                         stmt.args.forEach { checkAtom(it, defT, defL, isReachable, bid, stmt.span) }

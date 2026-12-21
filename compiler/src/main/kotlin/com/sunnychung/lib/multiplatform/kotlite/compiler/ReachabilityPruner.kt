@@ -235,6 +235,12 @@ object ReachabilityPruner {
                                 reachedIntrinsics[intrId] = "called by $fnId"
                             }
                         }
+                        is IrStmt.EnterReclaimScope,
+                        is IrStmt.ExitReclaimScope,
+                        is IrStmt.EndBorrow,
+                        -> Unit
+                        is IrStmt.BeginBorrow -> scanAtom(stmt.target, fnId)
+                        is IrStmt.SurrenderValue -> scanAtom(stmt.target, fnId)
                     }
                 }
                 when (val term = block.terminator) {

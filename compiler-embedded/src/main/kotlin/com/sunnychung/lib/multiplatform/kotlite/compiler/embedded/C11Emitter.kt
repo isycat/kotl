@@ -1367,7 +1367,14 @@ object C11Emitter {
                             stmt.parts.forEach { scanRead(it, bid, stmtIdx) }
                         }
                         is IrStmt.RegisterCallback -> stmt.capturedAtoms.forEach { scanRead(it, bid, stmtIdx) }
-                        is IrStmt.DispatchCallback, is IrStmt.ClearCallback -> Unit
+                        is IrStmt.DispatchCallback,
+                        is IrStmt.ClearCallback,
+                        is IrStmt.EnterReclaimScope,
+                        is IrStmt.ExitReclaimScope,
+                        is IrStmt.BeginBorrow,
+                        is IrStmt.EndBorrow,
+                        is IrStmt.SurrenderValue,
+                        -> Unit
                         is IrStmt.Call -> {
                             stmt.args.forEach { scanRead(it, bid, stmtIdx) }
                             stmt.destTempId?.let { recordDef(it) }
@@ -1535,7 +1542,14 @@ object C11Emitter {
                         consumeAtom(p, p.type is IrType.Nullable)
                     }
                     is IrStmt.RegisterCallback -> stmt.capturedAtoms.forEach { consumeAtom(it, false) }
-                    is IrStmt.DispatchCallback, is IrStmt.ClearCallback -> Unit
+                    is IrStmt.DispatchCallback,
+                    is IrStmt.ClearCallback,
+                    is IrStmt.EnterReclaimScope,
+                    is IrStmt.ExitReclaimScope,
+                    is IrStmt.BeginBorrow,
+                    is IrStmt.EndBorrow,
+                    is IrStmt.SurrenderValue,
+                    -> Unit
                     is IrStmt.Call -> stmt.args.forEach { consumeAtom(it, false) }
                     is IrStmt.IntrinsicCall -> stmt.args.forEach { consumeAtom(it, false) }
                 }
@@ -1563,6 +1577,16 @@ object C11Emitter {
             }
 
             for ((idx, stmt) in blk.statements.withIndex()) {
+                // XMM Layer 2: zero-runtime-cost annotations emit zero C code and never disrupt folding or loop structuring.
+                if (stmt is IrStmt.EnterReclaimScope ||
+                    stmt is IrStmt.ExitReclaimScope ||
+                    stmt is IrStmt.BeginBorrow ||
+                    stmt is IrStmt.EndBorrow ||
+                    stmt is IrStmt.SurrenderValue
+                ) {
+                    foldedStmtIndices += idx
+                    continue
+                }
                 // Collect dependencies BEFORE consuming candidates (in case stmt itself becomes a candidate!)
                 var newCand: FoldCandidate? = null
                 val destTid = when (stmt) {
@@ -2373,6 +2397,12 @@ object C11Emitter {
                     val sId = sanitizeIdent(stmt.slotId)
                     out += FnEmitEntry.Mapped("${indent}kotl_cb_${sId}_tag = INT32_C(0);", stmt.span)
                 }
+                is IrStmt.EnterReclaimScope,
+                is IrStmt.ExitReclaimScope,
+                is IrStmt.BeginBorrow,
+                is IrStmt.EndBorrow,
+                is IrStmt.SurrenderValue,
+                -> Unit
                 is IrStmt.Call -> {
                     val calleeSym = cSymByFnId.getValue(stmt.targetFunctionId)
                     val argList = stmt.args.map { formatAtom(fn, it, foldMap) }.toMutableList()

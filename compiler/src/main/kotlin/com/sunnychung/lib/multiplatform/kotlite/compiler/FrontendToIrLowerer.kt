@@ -3,6 +3,7 @@ package com.sunnychung.lib.multiplatform.kotlite.compiler
 import com.sunnychung.lib.multiplatform.kotlite.compiler.registry.OperationLoweringKind
 import com.sunnychung.lib.multiplatform.kotlite.compiler.registry.OperationRegistryEntry
 import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StorageDiagnosticCodes
+import com.sunnychung.lib.multiplatform.kotlite.model.XmmIntrinsics
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckMode
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedArgV1
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CheckedAsOpV1
@@ -85,6 +86,7 @@ object FrontendToIrLowerer {
         val label: String?,
         val continueBlockId: Int,
         val breakBlockId: Int,
+        val xmmScopeDepth: Int = 0,
     )
 
     private data class DefaultEvalScope(
@@ -97,7 +99,13 @@ object FrontendToIrLowerer {
         val resultTempId: Int?,
         val exitBlockId: Int,
         val allowNonLocal: Boolean,
+        val xmmScopeDepth: Int = 0,
     )
+
+    private sealed interface ActiveXmmScope {
+        data class Reclaim(val scopeId: Int, val span: SourceSpan) : ActiveXmmScope
+        data class Borrow(val borrowId: Int, val span: SourceSpan) : ActiveXmmScope
+    }
 
     private enum class RangeKind { INCLUSIVE, EXCLUSIVE, DOWN_TO }
 
@@ -788,6 +796,9 @@ object FrontendToIrLowerer {
                     val blk = blockById[curBlockId] ?: return false
                     while (stmtIdx < blk.statements.size) {
                         val s = blk.statements[stmtIdx++]
+                        if (s is IrStmt.ExitReclaimScope || s is IrStmt.EndBorrow || s is IrStmt.SurrenderValue) {
+                            continue
+                        }
                         if (isUnitReturn) {
                             val isUnitNoOp = (s is IrStmt.AssignTemp && s.value === IrAtom.ConstUnit) ||
                                 (s is IrStmt.EvalTemp && s.expr is IrExpr.Atom && s.expr.atom === IrAtom.ConstUnit)
@@ -897,6 +908,11 @@ object FrontendToIrLowerer {
                 is IrStmt.ClearCallback -> s
                 is IrStmt.Call -> s.copy(args = s.args.map(::rAtom))
                 is IrStmt.IntrinsicCall -> s.copy(args = s.args.map(::rAtom))
+                is IrStmt.EnterReclaimScope -> s
+                is IrStmt.ExitReclaimScope -> s
+                is IrStmt.BeginBorrow -> s.copy(target = rAtom(s.target))
+                is IrStmt.EndBorrow -> s
+                is IrStmt.SurrenderValue -> s.copy(target = rAtom(s.target))
             }
 
             fun rTerm(t: IrTerminator): IrTerminator = when (t) {
@@ -942,6 +958,12 @@ object FrontendToIrLowerer {
                     }
                     for ((loc, tmpRef) in argTemps) {
                         stmts += IrStmt.StoreLocal(loc.id, tmpRef, call.span)
+                    }
+                    for (i in (tailIdx + 1) until blk.statements.size) {
+                        val post = blk.statements[i]
+                        if (post is IrStmt.ExitReclaimScope || post is IrStmt.EndBorrow) {
+                            stmts += post
+                        }
                     }
                     rewrittenBlocks += IrBlock(
                         id = blk.id,
@@ -1608,7 +1630,9 @@ object FrontendToIrLowerer {
                         }
                         is CheckedNavigationV1 -> visitExpr(expr.subject)
                         is CheckedCallV1 -> {
-                            enqueueFnByTarget(expr.targetId, expr.transformedRefName, expr.ownerTypeName, expr.functionName, expr.receiver?.type?.name)
+                            if (!(expr.receiver == null && expr.targetId in XmmIntrinsics.ALL_IDS)) {
+                                enqueueFnByTarget(expr.targetId, expr.transformedRefName, expr.ownerTypeName, expr.functionName, expr.receiver?.type?.name)
+                            }
                             expr.typeArguments.forEach(::enqueueType)
                             visitExpr(expr.receiver)
                             expr.arguments.forEach { visitExpr(it.value) }
@@ -2169,6 +2193,18 @@ object FrontendToIrLowerer {
             private val maxStrBytesByTempId = HashMap<Int, Int>()
             private val localConstInts = HashMap<String, Int>()
             private val inlineReturnTargetStack = ArrayDeque<InlineReturnTarget>()
+            private var nextXmmScopeId = 0
+            private var nextXmmBorrowId = 0
+            private val activeXmmScopes = ArrayDeque<ActiveXmmScope>()
+
+            private fun emitXmmScopeExitsDownTo(targetDepth: Int, span: SourceSpan) {
+                for (i in activeXmmScopes.size - 1 downTo targetDepth) {
+                    when (val scope = activeXmmScopes[i]) {
+                        is ActiveXmmScope.Reclaim -> emitStmt(IrStmt.ExitReclaimScope(scope.scopeId, span))
+                        is ActiveXmmScope.Borrow -> emitStmt(IrStmt.EndBorrow(scope.borrowId, span))
+                    }
+                }
+            }
 
             init {
                 scopeStack.addLast(LinkedHashMap())
@@ -2877,6 +2913,7 @@ object FrontendToIrLowerer {
                         } else if (ret.value != null) {
                             lowerExpr(ret.value!!)
                         }
+                        emitXmmScopeExitsDownTo(matched.xmmScopeDepth, ret.span)
                         terminate(IrTerminator.Goto(matched.exitBlockId, ret.span))
                         return
                     }
@@ -2901,6 +2938,7 @@ object FrontendToIrLowerer {
                     if (retVal != null) {
                         lowerExpr(retVal)
                     }
+                    emitXmmScopeExitsDownTo(0, ret.span)
                     terminate(IrTerminator.Return(null, ret.span))
                 } else {
                     val expr = ret.value
@@ -2913,6 +2951,7 @@ object FrontendToIrLowerer {
                         return
                     }
                     val atom = lowerExprWithCoercion(expr, returnType) ?: return
+                    emitXmmScopeExitsDownTo(0, ret.span)
                     terminate(IrTerminator.Return(atom, ret.span))
                 }
             }
@@ -2932,11 +2971,13 @@ object FrontendToIrLowerer {
 
             private fun lowerBreak(brk: CheckedBreakV1) {
                 val loop = resolveLoop(brk.label, brk.span, "break") ?: return
+                emitXmmScopeExitsDownTo(loop.xmmScopeDepth, brk.span)
                 terminate(IrTerminator.Goto(loop.breakBlockId, brk.span))
             }
 
             private fun lowerContinue(cont: CheckedContinueV1) {
                 val loop = resolveLoop(cont.label, cont.span, "continue") ?: return
+                emitXmmScopeExitsDownTo(loop.xmmScopeDepth, cont.span)
                 terminate(IrTerminator.Goto(loop.continueBlockId, cont.span))
             }
 
@@ -2962,7 +3003,7 @@ object FrontendToIrLowerer {
                 }
 
                 startBlock(bodyId, "while_body")
-                loopStack.addLast(LoopTarget(stmt.label, continueBlockId = headerId, breakBlockId = exitId))
+                loopStack.addLast(LoopTarget(stmt.label, continueBlockId = headerId, breakBlockId = exitId, xmmScopeDepth = activeXmmScopes.size))
                 try {
                     stmt.body?.let { lowerBlockStatements(it.statements, expectValue = false) }
                 } finally {
@@ -2983,7 +3024,7 @@ object FrontendToIrLowerer {
                 terminate(IrTerminator.Goto(bodyId, stmt.span))
 
                 startBlock(bodyId, "dowhile_body")
-                loopStack.addLast(LoopTarget(stmt.label, continueBlockId = condId, breakBlockId = exitId))
+                loopStack.addLast(LoopTarget(stmt.label, continueBlockId = condId, breakBlockId = exitId, xmmScopeDepth = activeXmmScopes.size))
                 try {
                     stmt.body?.let { lowerBlockStatements(it.statements, expectValue = false) }
                 } finally {
@@ -3080,7 +3121,7 @@ object FrontendToIrLowerer {
 
                     startBlock(bodyId, "for_arr_body")
                     scopeStack.addLast(LinkedHashMap())
-                    loopStack.addLast(LoopTarget(stmt.label, continueBlockId = stepId, breakBlockId = exitId))
+                    loopStack.addLast(LoopTarget(stmt.label, continueBlockId = stepId, breakBlockId = exitId, xmmScopeDepth = activeXmmScopes.size))
                     try {
                         val bodyIdxAtom = IrAtom.LocalRef(idxLocal.id, idxLocal.name, IrType.I32)
                         val elem = evalTemp(IrExpr.ArrayGet(arrAtom, bodyIdxAtom, loopVar.span))
@@ -3172,7 +3213,7 @@ object FrontendToIrLowerer {
                             terminate(IrTerminator.Branch(cond, bodyId, exitId, span))
 
                             startBlock(bodyId, "for_body")
-                            loopStack.addLast(LoopTarget(label, continueBlockId = stepId, breakBlockId = exitId))
+                            loopStack.addLast(LoopTarget(label, continueBlockId = stepId, breakBlockId = exitId, xmmScopeDepth = activeXmmScopes.size))
                             try {
                                 lowerBlockStatements(body.statements, expectValue = false)
                             } finally {
@@ -3193,7 +3234,7 @@ object FrontendToIrLowerer {
                             terminate(IrTerminator.Branch(enterCond, bodyId, exitId, span))
 
                             startBlock(bodyId, "for_body")
-                            loopStack.addLast(LoopTarget(label, continueBlockId = stepId, breakBlockId = exitId))
+                            loopStack.addLast(LoopTarget(label, continueBlockId = stepId, breakBlockId = exitId, xmmScopeDepth = activeXmmScopes.size))
                             try {
                                 lowerBlockStatements(body.statements, expectValue = false)
                             } finally {
@@ -4680,6 +4721,13 @@ object FrontendToIrLowerer {
                     }
                     return lowerSafeCall(call)
                 }
+
+                // XMM Layer 2: Recognize kotl.xmm.* intrinsics strictly via resolved targetId (never by simple name!),
+                // supported in BOTH PHASE5_MINIMAL and PHASE7_IDIOMATIC profiles.
+                if (isXmmIntrinsicCall(call)) {
+                    return lowerXmmIntrinsicCall(call)
+                }
+
                 if (!isPhase7 && call.typeArguments.isNotEmpty()) {
                     errors += IrAllowlistError("KOTL-IR-GENERIC-CALL", call.span, "Generic call '${call.functionName}<...>' is rejected in Phase 5")
                     return null
@@ -4785,6 +4833,152 @@ object FrontendToIrLowerer {
                     reason = "Call '${call.functionName}' (target=${call.targetId}, kind=${call.calleeKind}) is unresolved or outside the Phase 5 allowlist",
                 )
                 return null
+            }
+
+            private fun isXmmIntrinsicCall(call: CheckedCallV1): Boolean {
+                val tid = call.targetId ?: return false
+                if (call.receiver != null || tid !in XmmIntrinsics.ALL_IDS) return false
+                if (call.calleeKind != "Function" && call.calleeKind != "builtin") return false
+                if (call.transformedRefName != null && call.transformedRefName in allFunctionsByRef) return false
+                if (tid in uniqueFunctionsById) return false
+                return true
+            }
+
+            private fun findXmmArg(call: CheckedCallV1, name: String, posIndex: Int): CheckedArgV1? =
+                call.arguments.firstOrNull { it.name == name } ?: call.arguments.getOrNull(posIndex)
+
+            private fun extractXmmLambda(call: CheckedCallV1, name: String, posIndex: Int): CheckedLambdaV1? {
+                val arg = findXmmArg(call, name, posIndex)?.value
+                val lam = when (arg) {
+                    is CheckedLambdaV1 -> arg
+                    is CheckedVarRefV1 -> localLambdaVals[arg.transformedRefName]
+                    else -> null
+                }
+                if (lam == null) {
+                    errors += IrAllowlistError(
+                        code = "KOTL-IR-LAMBDA-REQUIRED",
+                        span = call.span,
+                        reason = "XMM intrinsic '${call.functionName}' (${call.targetId}) requires a statically known inline lambda block",
+                    )
+                }
+                return lam
+            }
+
+            private fun lowerXmmReturnType(type: CheckedTypeV1, span: SourceSpan): IrType? {
+                val resolved = substituteType(type, typeSubst)
+                if (!resolved.isNullable && resolved.name == "Unit") return IrType.UNIT
+                if (!resolved.isNullable && resolved.name == "Nothing") return IrType.VOID
+                return lowerType(
+                    type = resolved,
+                    span = span,
+                    allowUnit = true,
+                    allowArray = true,
+                    typeSubst = typeSubst,
+                    packageHint = packageName,
+                )
+            }
+
+            private fun lowerXmmIntrinsicCall(call: CheckedCallV1): IrAtom? {
+                return when (call.targetId) {
+                    XmmIntrinsics.RECLAIM_ID -> {
+                        if (call.arguments.size != 1) {
+                            errors += IrAllowlistError("KOTL-IR-XMM-ARITY", call.span, "reclaim expects 1 block argument, got ${call.arguments.size}")
+                            return null
+                        }
+                        val blockLam = extractXmmLambda(call, "block", 0) ?: return null
+                        val retT = lowerXmmReturnType(call.type, call.span) ?: return null
+                        val scopeId = nextXmmScopeId++
+                        emitStmt(IrStmt.EnterReclaimScope(scopeId, call.span))
+                        activeXmmScopes.addLast(ActiveXmmScope.Reclaim(scopeId, call.span))
+                        val result = try {
+                            inlineLambdaBody(
+                                lambda = blockLam,
+                                argAtoms = emptyList(),
+                                expectedRetType = retT,
+                                span = call.span,
+                                callSiteLabel = "reclaim",
+                                allowNonLocal = true,
+                            )
+                        } finally {
+                            activeXmmScopes.removeLast()
+                        }
+                        if (blockOpen) {
+                            emitStmt(IrStmt.ExitReclaimScope(scopeId, call.span))
+                        }
+                        result
+                    }
+                    XmmIntrinsics.BORROW_ID -> {
+                        if (call.arguments.size != 2) {
+                            errors += IrAllowlistError("KOTL-IR-XMM-ARITY", call.span, "borrow expects 2 arguments (value, block), got ${call.arguments.size}")
+                            return null
+                        }
+                        val valueArg = findXmmArg(call, "value", 0)
+                        if (valueArg == null) {
+                            errors += IrAllowlistError("KOTL-IR-XMM-ARITY", call.span, "borrow missing value argument")
+                            return null
+                        }
+                        val blockLam = extractXmmLambda(call, "block", 1) ?: return null
+                        val valAtom = lowerExpr(valueArg.value) ?: return null
+                        val retT = lowerXmmReturnType(call.type, call.span) ?: return null
+                        val borrowId = nextXmmBorrowId++
+                        emitStmt(IrStmt.BeginBorrow(borrowId, valAtom, call.span))
+                        activeXmmScopes.addLast(ActiveXmmScope.Borrow(borrowId, call.span))
+                        val result = try {
+                            inlineLambdaBody(
+                                lambda = blockLam,
+                                argAtoms = listOf(valAtom),
+                                expectedRetType = retT,
+                                span = call.span,
+                                callSiteLabel = "borrow",
+                                allowNonLocal = true,
+                            )
+                        } finally {
+                            activeXmmScopes.removeLast()
+                        }
+                        if (blockOpen) {
+                            emitStmt(IrStmt.EndBorrow(borrowId, call.span))
+                        }
+                        result
+                    }
+                    XmmIntrinsics.SURRENDER_ID -> {
+                        if (call.arguments.size != 1) {
+                            errors += IrAllowlistError("KOTL-IR-XMM-ARITY", call.span, "surrender expects 1 value argument, got ${call.arguments.size}")
+                            return null
+                        }
+                        val valueArg = findXmmArg(call, "value", 0)
+                        if (valueArg == null) {
+                            errors += IrAllowlistError("KOTL-IR-XMM-ARITY", call.span, "surrender missing value argument")
+                            return null
+                        }
+                        val valAtom = lowerExpr(valueArg.value) ?: return null
+                        emitStmt(IrStmt.SurrenderValue(valAtom, call.span))
+                        valAtom
+                    }
+                    XmmIntrinsics.SURRENDER_SCOPED_ID -> {
+                        if (call.arguments.size != 2) {
+                            errors += IrAllowlistError("KOTL-IR-XMM-ARITY", call.span, "surrender(value, block) expects 2 arguments, got ${call.arguments.size}")
+                            return null
+                        }
+                        val valueArg = findXmmArg(call, "value", 0)
+                        if (valueArg == null) {
+                            errors += IrAllowlistError("KOTL-IR-XMM-ARITY", call.span, "surrender missing value argument")
+                            return null
+                        }
+                        val blockLam = extractXmmLambda(call, "block", 1) ?: return null
+                        val valAtom = lowerExpr(valueArg.value) ?: return null
+                        val retT = lowerXmmReturnType(call.type, call.span) ?: return null
+                        emitStmt(IrStmt.SurrenderValue(valAtom, call.span))
+                        inlineLambdaBody(
+                            lambda = blockLam,
+                            argAtoms = listOf(valAtom),
+                            expectedRetType = retT,
+                            span = call.span,
+                            callSiteLabel = "surrender",
+                            allowNonLocal = true,
+                        )
+                    }
+                    else -> null
+                }
             }
 
             private fun lowerSafeCall(call: CheckedCallV1): IrAtom? {
@@ -5440,6 +5634,9 @@ object FrontendToIrLowerer {
                         bindingMap[p.transformedRefName] = argVal
                     }
                 }
+                if (lambda.parameters.isEmpty() && argAtoms.size == 1) {
+                    bindingMap["it"] = argAtoms[0]
+                }
                 val isUnit = expectedRetType === IrType.UNIT || expectedRetType === IrType.VOID
                 if (!blockContainsReturn(lambda.body)) {
                     inlineParamBindings.addLast(bindingMap)
@@ -5467,7 +5664,7 @@ object FrontendToIrLowerer {
                 val effectiveLabel = lambda.label?.takeIf { it.isNotEmpty() } ?: callSiteLabel
 
                 inlineParamBindings.addLast(bindingMap)
-                inlineReturnTargetStack.addLast(InlineReturnTarget(effectiveLabel, resultTid, exitBlk, allowNonLocal))
+                inlineReturnTargetStack.addLast(InlineReturnTarget(effectiveLabel, resultTid, exitBlk, allowNonLocal, xmmScopeDepth = activeXmmScopes.size))
                 try {
                     if (isUnit) {
                         lowerBlockStatements(lambda.body.statements, expectValue = false)

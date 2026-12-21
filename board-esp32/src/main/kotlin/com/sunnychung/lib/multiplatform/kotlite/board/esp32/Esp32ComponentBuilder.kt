@@ -27,6 +27,7 @@ import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StorageFingerpr
 import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StoragePlan
 import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StoragePlanValidator
 import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StorageRegionKind
+import com.sunnychung.lib.multiplatform.kotlite.model.MemoryExplicitnessPolicy
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.KotlFrontendV1
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.ModuleUnit
 import java.io.File
@@ -125,6 +126,7 @@ object Esp32ComponentBuilder {
             Esp32ExternalSdkHeapAccounting()
         },
         emitStandaloneIdfProject: Boolean = false,
+        memoryExplicitness: MemoryExplicitnessPolicy = MemoryExplicitnessPolicy.DEFAULT,
     ): Esp32ComponentBuildResult {
         require(taskPriority in 1..20) { "taskPriority must be in 1..20, got $taskPriority" }
         require(boundedQueueCapacity in 1..128) { "boundedQueueCapacity must be in 1..128, got $boundedQueueCapacity" }
@@ -152,7 +154,10 @@ object Esp32ComponentBuilder {
 
         try {
             // 1. Typecheck via KotlFrontendV1, lower to IR, prune, and verify IR
-            val checkEnv = DifferentialTester.createCheckEnvironment(profile.allowedIntrinsics)
+            val checkEnv = DifferentialTester.createCheckEnvironment(
+                intrinsics = profile.allowedIntrinsics,
+                memoryExplicitness = memoryExplicitness,
+            )
             val graph = KotlFrontendV1.exportModuleGraph(modules, checkEnv)
             val compiled = KotlCompilerPipeline.compile(
                 graph = graph,
@@ -165,11 +170,12 @@ object Esp32ComponentBuilder {
                     sequenceLoweringMode = sequenceLoweringMode,
                     maxFormattedStringBytes = maxFormattedStringBytes,
                     maxStaticArrayLength = profile.maxStaticArrayLength,
+                    memoryExplicitness = memoryExplicitness,
                 ),
             )
 
             // 2. Run StorageAnalyzer + independent StoragePlanValidator BEFORE emitting any C/ELF files!
-            val budgets = profile.toStorageBudgetConfig(effectiveClangFlags)
+            val budgets = profile.toStorageBudgetConfig(effectiveClangFlags).copy(memoryExplicitness = memoryExplicitness)
             val storageRes = StorageAnalyzer.analyze(
                 module = compiled.module,
                 budgets = budgets,

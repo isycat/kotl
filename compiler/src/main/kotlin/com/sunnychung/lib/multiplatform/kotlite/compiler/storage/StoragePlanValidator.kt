@@ -10,6 +10,7 @@ import com.sunnychung.lib.multiplatform.kotlite.compiler.IrStmt
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrStructDef
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrTerminator
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrType
+import com.sunnychung.lib.multiplatform.kotlite.model.MemoryExplicitnessPolicy
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.SourceSpan
 import java.util.BitSet
 
@@ -157,6 +158,7 @@ object StoragePlanValidator {
         // 2. Independently compute reachable blocks & Tarjan SCC loops per function
         val loopInfoByFn = LinkedHashMap<String, CfgLoopAnalysis>()
         val reachableBlocksByFn = LinkedHashMap<String, List<IrBlock>>()
+        val succsByFn = LinkedHashMap<String, Map<Int, List<Int>>>()
         for (fn in module.functions) {
             val allIds = fn.blocks.map { it.id }
             val allSet = allIds.toSet()
@@ -169,6 +171,7 @@ object StoragePlanValidator {
                     else -> emptyList()
                 }
             }
+            succsByFn[fn.id] = succs
             val li = if (allIds.isNotEmpty()) CfgLoopDetector.analyze(allIds.first(), allIds, succs)
             else CfgLoopAnalysis(emptySet(), emptySet(), emptySet(), emptyMap())
             loopInfoByFn[fn.id] = li
@@ -299,6 +302,25 @@ object StoragePlanValidator {
             reachableBlocksByFn = reachableBlocksByFn,
             contracts = contracts,
             budgets = budgets,
+            diagnostics = diagnostics,
+        )
+
+        // 4b. XMM Layer 2: Independently cross-check IR-level reclaim/borrow/surrender & explicitness obligations!
+        val effectiveExplicitness = budgets.memoryExplicitness
+            .narrowFrom(MemoryExplicitnessPolicy.fromCompilerFlags(budgets.compilerFlags))
+            .narrowFrom(MemoryExplicitnessPolicy.fromCompilerFlags(compilerFlags))
+        IrXmmVerifier.verify(
+            module = module,
+            reachableFns = reachableFns,
+            reachableBlocksByFn = reachableBlocksByFn,
+            succsByFn = succsByFn,
+            loopBlocksByFn = loopInfoByFn.mapValues { it.value.loopBlocks },
+            retainedParamsByFn = independentSummaries.mapValues { it.value.retainedParams },
+            returnAliasesByFn = independentSummaries.mapValues { it.value.returnAliases },
+            contracts = contracts,
+            policy = effectiveExplicitness,
+            callPathByFn = reachableFns.associateWith { listOf(fnById[it]?.kotlinName ?: it) },
+            maxFixpointIterations = budgets.maxFixpointIterations,
             diagnostics = diagnostics,
         )
 
@@ -2229,7 +2251,14 @@ object StoragePlanValidator {
                 is IrStmt.StoreCell -> { markRead(stmt.cell, bs); markRead(stmt.value, bs) }
                 is IrStmt.FormatString -> stmt.parts.forEach { markRead(it, bs) }
                 is IrStmt.RegisterCallback -> stmt.capturedAtoms.forEach { markRead(it, bs) }
-                is IrStmt.DispatchCallback, is IrStmt.ClearCallback -> Unit
+                is IrStmt.DispatchCallback,
+                is IrStmt.ClearCallback,
+                is IrStmt.EnterReclaimScope,
+                is IrStmt.ExitReclaimScope,
+                is IrStmt.BeginBorrow,
+                is IrStmt.EndBorrow,
+                is IrStmt.SurrenderValue,
+                -> Unit
                 is IrStmt.Call -> stmt.args.forEach { markRead(it, bs) }
                 is IrStmt.IntrinsicCall -> stmt.args.forEach { markRead(it, bs) }
             }

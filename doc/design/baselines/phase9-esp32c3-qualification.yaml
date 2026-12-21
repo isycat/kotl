@@ -149,8 +149,8 @@ tier1_riscv32_elf:
   forbidden_symbols: []
   unused_library_delta_bytes: 0
   unused_library_mem_delta_bytes: 0
-  ir_sha256: df4e3cfcbda28f302e0abff4b565e5b85b1d21fb3ba1192aed85d79fb2425216
-  storage_plan_sha256: "5466a4001b670f811594d7cf5fa28adef3729b6bfe61043cb3e62ce6ddaf9b5d"
+  ir_sha256: f23752c05e82b944195e90f62ded5d0df9e5e76d7d3f53126a78d87082e03a1d
+  storage_plan_sha256: da6f927afd4eaa775bab778acf7a1275d156b77cfc48891f2dbf80e861cef36f
   linker_map_sections: 43
   source_map_entries: 83
 verification_status:

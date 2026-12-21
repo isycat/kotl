@@ -1,6 +1,7 @@
 package com.sunnychung.lib.multiplatform.kotlite.compiler
 
 import com.sunnychung.lib.multiplatform.kotlite.compiler.registry.StdlibOperationRegistry
+import com.sunnychung.lib.multiplatform.kotlite.model.MemoryExplicitnessPolicy
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.SourceSpan
 
 /**
@@ -535,6 +536,37 @@ sealed interface IrStmt {
         val returnType: IrType,
         override val span: SourceSpan,
     ) : IrStmt
+
+    /** Zero-runtime-cost XMM marker opening an explicit deterministic reclaim scope. */
+    data class EnterReclaimScope(
+        val scopeId: Int,
+        override val span: SourceSpan,
+    ) : IrStmt
+
+    /** Zero-runtime-cost XMM marker closing an explicit deterministic reclaim scope. */
+    data class ExitReclaimScope(
+        val scopeId: Int,
+        override val span: SourceSpan,
+    ) : IrStmt
+
+    /** Zero-runtime-cost XMM marker opening an explicit scoped borrow of [target]. */
+    data class BeginBorrow(
+        val borrowId: Int,
+        val target: IrAtom,
+        override val span: SourceSpan,
+    ) : IrStmt
+
+    /** Zero-runtime-cost XMM marker closing an explicit scoped borrow. */
+    data class EndBorrow(
+        val borrowId: Int,
+        override val span: SourceSpan,
+    ) : IrStmt
+
+    /** Zero-runtime-cost XMM marker recording an explicit ownership surrender of [target]. */
+    data class SurrenderValue(
+        val target: IrAtom,
+        override val span: SourceSpan,
+    ) : IrStmt
 }
 
 sealed interface IrTerminator {
@@ -870,7 +902,11 @@ data class LoweringConfig(
     val sequenceLoweringMode: SequenceLoweringMode = SequenceLoweringMode.FUSED,
     val maxFormattedStringBytes: Int = 256,
     val operationRegistry: StdlibOperationRegistry = StdlibOperationRegistry.V1,
-)
+    val memoryExplicitness: MemoryExplicitnessPolicy = MemoryExplicitnessPolicy.DEFAULT,
+) {
+    fun withCompilerFlags(flags: Iterable<String>): LoweringConfig =
+        copy(memoryExplicitness = memoryExplicitness.narrowFrom(MemoryExplicitnessPolicy.fromCompilerFlags(flags)))
+}
 
 /**
  * Structured fail-closed allowlist diagnostic carrying exact source location and reason.

@@ -886,6 +886,11 @@ object IrOptimizer {
                     is IrStmt.FieldSet,
                     is IrStmt.RegisterCallback,
                     is IrStmt.ClearCallback,
+                    is IrStmt.EnterReclaimScope,
+                    is IrStmt.ExitReclaimScope,
+                    is IrStmt.BeginBorrow,
+                    is IrStmt.EndBorrow,
+                    is IrStmt.SurrenderValue,
                     -> Unit
                 }
             }
@@ -1783,6 +1788,12 @@ object IrOptimizer {
                 is IrStmt.DispatchCallback, is IrStmt.ClearCallback -> Unit
                 is IrStmt.Call -> stmt.args.forEach(::chk)
                 is IrStmt.IntrinsicCall -> stmt.args.forEach(::chk)
+                is IrStmt.EnterReclaimScope,
+                is IrStmt.ExitReclaimScope,
+                is IrStmt.BeginBorrow,
+                is IrStmt.EndBorrow,
+                is IrStmt.SurrenderValue,
+                -> Unit
             }
             return bad
         }
@@ -2372,6 +2383,9 @@ object IrOptimizer {
             is IrStmt.DispatchCallback, is IrStmt.ClearCallback -> Unit
             is IrStmt.Call -> s.args.forEach(f)
             is IrStmt.IntrinsicCall -> s.args.forEach(f)
+            is IrStmt.EnterReclaimScope, is IrStmt.ExitReclaimScope, is IrStmt.EndBorrow -> Unit
+            is IrStmt.BeginBorrow -> f(s.target)
+            is IrStmt.SurrenderValue -> f(s.target)
         }
     }
 
@@ -2419,6 +2433,9 @@ object IrOptimizer {
         is IrStmt.DispatchCallback, is IrStmt.ClearCallback -> s
         is IrStmt.Call -> s.copy(args = s.args.map(f))
         is IrStmt.IntrinsicCall -> s.copy(args = s.args.map(f))
+        is IrStmt.EnterReclaimScope, is IrStmt.ExitReclaimScope, is IrStmt.EndBorrow -> s
+        is IrStmt.BeginBorrow -> s.copy(target = f(s.target))
+        is IrStmt.SurrenderValue -> s.copy(target = f(s.target))
     }
 
     private fun mapTermReadAtoms(t: IrTerminator, f: (IrAtom) -> IrAtom): IrTerminator = when (t) {

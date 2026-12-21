@@ -11,6 +11,7 @@ import com.sunnychung.lib.multiplatform.kotlite.compiler.IrStmt
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrStructDef
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrTerminator
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrType
+import com.sunnychung.lib.multiplatform.kotlite.model.MemoryExplicitnessPolicy
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.SourceSpan
 import java.util.BitSet
 
@@ -752,6 +753,25 @@ object StorageAnalyzer {
             )
         }
 
+        // 6c. XMM Layer 2: IR-level reclaim/borrow/surrender & explicitness verification!
+        val effectiveExplicitness = budgets.memoryExplicitness
+            .narrowFrom(MemoryExplicitnessPolicy.fromCompilerFlags(budgets.compilerFlags))
+            .narrowFrom(MemoryExplicitnessPolicy.fromCompilerFlags(compilerFlags))
+        IrXmmVerifier.verify(
+            module = module,
+            reachableFns = reachableFns,
+            reachableBlocksByFn = cfgByFn.mapValues { it.value.reachableBlocks },
+            succsByFn = cfgByFn.mapValues { it.value.succs },
+            loopBlocksByFn = cfgByFn.mapValues { it.value.loopBlocks },
+            retainedParamsByFn = summaries.mapValues { it.value.retainedParamIndices },
+            returnAliasesByFn = summaries.mapValues { it.value.returnAliasOrigins },
+            contracts = contracts,
+            policy = effectiveExplicitness,
+            callPathByFn = callPathToFn,
+            maxFixpointIterations = budgets.maxFixpointIterations,
+            diagnostics = diagnostics,
+        )
+
         // 7. Deterministic aligned offset assignment, conflict-free scratch packing, transitive peaks (H3) & exact budgets!
         val regions = mutableListOf<PlannedRegion>()
         val plannedAllocations = mutableListOf<PlannedAllocation>()
@@ -1101,10 +1121,16 @@ object StorageAnalyzer {
             val siteDiags = diagsBySiteId[origin.siteId].orEmpty()
             val safeDiag = siteDiags.firstOrNull {
                 it.code == StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE ||
-                    it.code == StorageDiagnosticCodes.ALIAS_OR_RETENTION_CONTRACT_VIOLATION
+                    it.code == StorageDiagnosticCodes.ALIAS_OR_RETENTION_CONTRACT_VIOLATION ||
+                    it.code == StorageDiagnosticCodes.RECLAIM_SCOPE_ESCAPE ||
+                    it.code == StorageDiagnosticCodes.BORROW_SCOPE_ESCAPE ||
+                    it.code == StorageDiagnosticCodes.SURRENDER_OF_BORROWED ||
+                    it.code == StorageDiagnosticCodes.INVALIDATION_OF_BORROWED
             }
             val reclDiag = siteDiags.firstOrNull {
-                it.code == StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE
+                it.code == StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE ||
+                    it.code == StorageDiagnosticCodes.RECLAIM_SCOPE_ESCAPE ||
+                    it.code == StorageDiagnosticCodes.EXPLICIT_RECLAIM_REQUIRED
             }
             val capDiag = siteDiags.firstOrNull {
                 it.code == StorageDiagnosticCodes.UNBOUNDED_ALLOCATION ||
@@ -2098,6 +2124,11 @@ object StorageAnalyzer {
                         is IrStmt.RegisterCallback,
                         is IrStmt.DispatchCallback,
                         is IrStmt.ClearCallback,
+                        is IrStmt.EnterReclaimScope,
+                        is IrStmt.ExitReclaimScope,
+                        is IrStmt.BeginBorrow,
+                        is IrStmt.EndBorrow,
+                        is IrStmt.SurrenderValue,
                         -> Unit
                     }
                 }
@@ -2206,7 +2237,14 @@ object StorageAnalyzer {
                             }
                         }
                     }
-                    is IrStmt.DispatchCallback, is IrStmt.ClearCallback -> Unit
+                    is IrStmt.DispatchCallback,
+                    is IrStmt.ClearCallback,
+                    is IrStmt.EnterReclaimScope,
+                    is IrStmt.ExitReclaimScope,
+                    is IrStmt.BeginBorrow,
+                    is IrStmt.EndBorrow,
+                    is IrStmt.SurrenderValue,
+                    -> Unit
                     is IrStmt.Call -> {
                         val cSum = summaries[stmt.targetFunctionId]
                         if (cSum != null) {
@@ -2691,6 +2729,11 @@ object StorageAnalyzer {
                     is IrStmt.RegisterCallback,
                     is IrStmt.DispatchCallback,
                     is IrStmt.ClearCallback,
+                    is IrStmt.EnterReclaimScope,
+                    is IrStmt.ExitReclaimScope,
+                    is IrStmt.BeginBorrow,
+                    is IrStmt.EndBorrow,
+                    is IrStmt.SurrenderValue,
                     -> Unit
                 }
             }
@@ -2810,7 +2853,14 @@ object StorageAnalyzer {
                 is IrStmt.StoreCell -> { markAtomRead(stmt.cell, bs); markAtomRead(stmt.value, bs) }
                 is IrStmt.FormatString -> stmt.parts.forEach { markAtomRead(it, bs) }
                 is IrStmt.RegisterCallback -> stmt.capturedAtoms.forEach { markAtomRead(it, bs) }
-                is IrStmt.DispatchCallback, is IrStmt.ClearCallback -> Unit
+                is IrStmt.DispatchCallback,
+                is IrStmt.ClearCallback,
+                is IrStmt.EnterReclaimScope,
+                is IrStmt.ExitReclaimScope,
+                is IrStmt.BeginBorrow,
+                is IrStmt.EndBorrow,
+                is IrStmt.SurrenderValue,
+                -> Unit
                 is IrStmt.Call -> stmt.args.forEach { markAtomRead(it, bs) }
                 is IrStmt.IntrinsicCall -> stmt.args.forEach { markAtomRead(it, bs) }
             }

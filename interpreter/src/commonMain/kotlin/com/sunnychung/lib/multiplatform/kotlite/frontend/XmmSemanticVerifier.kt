@@ -66,6 +66,13 @@ internal object XmmSemanticVerifier {
         "Unit", "Nothing",
     )
 
+    private val PRIMITIVE_ELEMENT_CONTAINER_NAMES: Set<String> = setOf(
+        "IntArray", "LongArray", "ShortArray", "ByteArray",
+        "UIntArray", "ULongArray", "UShortArray", "UByteArray",
+        "FloatArray", "DoubleArray", "BooleanArray", "CharArray",
+        "String",
+    )
+
     private val MUTATING_METHOD_NAMES: Set<String> = setOf(
         "add", "addAll", "put", "putAll", "set", "remove", "removeAt", "removeFirst", "removeLast",
         "clear", "fill", "sort", "sortBy", "reverse", "shuffle", "enqueue", "push", "append",
@@ -193,6 +200,7 @@ internal object XmmSemanticVerifier {
             is com.sunnychung.lib.multiplatform.kotlite.model.BooleanNode,
             is com.sunnychung.lib.multiplatform.kotlite.model.CharNode,
             -> true
+            is IndexOpNode -> baseTypeName(exprTypeNode(node.subject)) in PRIMITIVE_ELEMENT_CONTAINER_NAMES
             else -> false
         }
     }
@@ -1451,7 +1459,7 @@ internal object XmmSemanticVerifier {
                                 "Cannot reassign '${existing.displayName}' while an active borrow references its storage",
                             )
                         }
-                        if (!rhs.isPrimitive) {
+                        if (!existing.isPrimitive && !rhs.isPrimitive) {
                             // Escape check: cannot store borrowed reference into outer variable, nor reclaim-scoped value into outer variable!
                             if (rhs.borrowedDepth > 0 && existing.declReclaimDepth < borrowDepth) {
                                 xmmError(

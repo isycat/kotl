@@ -4,6 +4,7 @@ import com.sunnychung.lib.multiplatform.kotlite.compiler.IrFaultKind
 import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.CanonicalHashBuilder
 import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.ParamAccessMode
 import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StorageBindingContract
+import com.sunnychung.lib.multiplatform.kotlite.model.XmmIntrinsics
 
 /**
  * Explicit version of the Phase 7 Kotl standard library operation registry.
@@ -1595,6 +1596,87 @@ class StdlibOperationRegistry private constructor(
                 workCost = OperationCost.LINEAR_INPUT,
                 storageContract = pureContract("IOLibModule.print1", 1, allocatesNativeHeap = true),
                 loweringKind = OperationLoweringKind.INTERPRETER_ONLY_REJECT,
+            )
+
+            // =====================================================================
+            // Extreme Memory Management (XMM) compiler-recognized intrinsics
+            // =====================================================================
+            list += OperationRegistryEntry(
+                apiId = XmmIntrinsics.RECLAIM_ID,
+                origin = StdlibOrigin.HANDWRITTEN_MODULE,
+                moduleName = "XmmIntrinsics",
+                ownerType = null,
+                name = "reclaim",
+                paramTypes = listOf("() -> R"),
+                returnType = "R",
+                interpreterSemantics = "Executes block() directly in an explicit deterministic reclaim scope with zero runtime overhead.",
+                workCost = OperationCost.CONSTANT,
+                storageContract = pureContract(
+                    id = "xmm.reclaim",
+                    paramCount = 1,
+                    mayFault = false,
+                    allocatesNativeHeap = false,
+                    desc = "Explicit deterministic XMM reclaim scope boundary.",
+                ),
+                loweringKind = OperationLoweringKind.DIRECT_INTRINSIC,
+            )
+            list += OperationRegistryEntry(
+                apiId = XmmIntrinsics.BORROW_ID,
+                origin = StdlibOrigin.HANDWRITTEN_MODULE,
+                moduleName = "XmmIntrinsics",
+                ownerType = null,
+                name = "borrow",
+                paramTypes = listOf("T", "(T) -> R"),
+                returnType = "R",
+                interpreterSemantics = "Executes block(value) with a scoped non-escaping borrow of value and zero runtime overhead.",
+                workCost = OperationCost.CONSTANT,
+                storageContract = pureContract(
+                    id = "xmm.borrow",
+                    paramCount = 2,
+                    mayFault = false,
+                    allocatesNativeHeap = false,
+                    desc = "Explicit XMM scoped borrow boundary.",
+                ),
+                loweringKind = OperationLoweringKind.DIRECT_INTRINSIC,
+            )
+            list += OperationRegistryEntry(
+                apiId = XmmIntrinsics.SURRENDER_ID,
+                origin = StdlibOrigin.HANDWRITTEN_MODULE,
+                moduleName = "XmmIntrinsics",
+                ownerType = null,
+                name = "surrender",
+                paramTypes = listOf("T"),
+                returnType = "T",
+                interpreterSemantics = "Explicitly surrenders ownership of value and returns it directly with zero copy and zero runtime overhead.",
+                workCost = OperationCost.CONSTANT,
+                storageContract = pureContract(
+                    id = "xmm.surrender",
+                    paramCount = 1,
+                    mayFault = false,
+                    allocatesNativeHeap = false,
+                    desc = "Explicit XMM ownership surrender expression.",
+                ),
+                loweringKind = OperationLoweringKind.DIRECT_INTRINSIC,
+                resultAliasesInput = true,
+            )
+            list += OperationRegistryEntry(
+                apiId = XmmIntrinsics.SURRENDER_SCOPED_ID,
+                origin = StdlibOrigin.HANDWRITTEN_MODULE,
+                moduleName = "XmmIntrinsics",
+                ownerType = null,
+                name = "surrender",
+                paramTypes = listOf("T", "(T) -> R"),
+                returnType = "R",
+                interpreterSemantics = "Explicitly surrenders ownership of value into block(value) with zero copy and zero runtime overhead.",
+                workCost = OperationCost.CONSTANT,
+                storageContract = pureContract(
+                    id = "xmm.surrender.scoped",
+                    paramCount = 2,
+                    mayFault = false,
+                    allocatesNativeHeap = false,
+                    desc = "Explicit XMM scoped ownership surrender.",
+                ),
+                loweringKind = OperationLoweringKind.DIRECT_INTRINSIC,
             )
 
             return StdlibOperationRegistry(STDLIB_REGISTRY_VERSION, list)

@@ -12,6 +12,7 @@ import com.sunnychung.lib.multiplatform.kotlite.compiler.IrStructDef
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrTerminator
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrType
 import com.sunnychung.lib.multiplatform.kotlite.compiler.StandardBoardIntrinsics
+import com.sunnychung.lib.multiplatform.kotlite.model.MemoryExplicitnessPolicy
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.SourceSpan
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -52,6 +53,15 @@ object StorageDiagnosticCodes {
     const val POST_LINK_ELF_OR_SYMBOL_VIOLATION = "KOTL-XMM-032"
     const val POST_LINK_STACK_BUDGET_EXCEEDED = "KOTL-XMM-033"
     const val POST_LINK_REGION_OR_ALIGNMENT_VIOLATION = "KOTL-XMM-034"
+
+    // XMM explicitness policy & IR-level lifetime/borrow verification codes (Layer 2)
+    const val EXPLICIT_SURRENDER_REQUIRED = "KOTL-XMM-101"
+    const val EXPLICIT_RECLAIM_REQUIRED = "KOTL-XMM-102"
+    const val EXPLICIT_BORROW_REQUIRED = "KOTL-XMM-103"
+    const val RECLAIM_SCOPE_ESCAPE = "KOTL-XMM-201"
+    const val BORROW_SCOPE_ESCAPE = "KOTL-XMM-202"
+    const val SURRENDER_OF_BORROWED = "KOTL-XMM-203"
+    const val INVALIDATION_OF_BORROWED = "KOTL-XMM-204"
 }
 
 /**
@@ -510,6 +520,7 @@ data class StorageBudgetConfig(
     val pointerSizeBytes: Long = 4L,
     val pointerAlignmentBytes: Long = 4L,
     val compilerFlags: List<String> = emptyList(),
+    val memoryExplicitness: MemoryExplicitnessPolicy = MemoryExplicitnessPolicy.DEFAULT,
 ) {
     init {
         require(maxStaticRamBytes >= 0L) { "maxStaticRamBytes must be >= 0" }
@@ -927,8 +938,14 @@ object StorageFingerprints {
         h.writeInt(budgets.maxStaticArrayLength)
         h.writeInt(budgets.maxContextsPerFunction)
         h.writeInt(budgets.maxFixpointIterations)
+        h.writeBool(budgets.memoryExplicitness.requireExplicitReclaim)
+        h.writeBool(budgets.memoryExplicitness.requireExplicitBorrow)
+        h.writeBool(budgets.memoryExplicitness.requireExplicitSurrender)
+        h.writeBool(budgets.memoryExplicitness.applyToDependencies)
         return h.digestHex()
     }
+
+    fun budgetFingerprint(budgets: StorageBudgetConfig): String = targetProfileSha256(budgets)
 
     fun contractsFingerprint(contracts: Map<String, StorageBindingContract>): String {
         val h = CanonicalHashBuilder("kotl.contracts.v2")
@@ -1377,6 +1394,27 @@ object StorageFingerprints {
             is IrStmt.ClearCallback -> {
                 h.writeByte(15)
                 h.writeString(s.slotId)
+            }
+            is IrStmt.EnterReclaimScope -> {
+                h.writeByte(16)
+                h.writeInt(s.scopeId)
+            }
+            is IrStmt.ExitReclaimScope -> {
+                h.writeByte(17)
+                h.writeInt(s.scopeId)
+            }
+            is IrStmt.BeginBorrow -> {
+                h.writeByte(18)
+                h.writeInt(s.borrowId)
+                encodeAtom(h, s.target)
+            }
+            is IrStmt.EndBorrow -> {
+                h.writeByte(19)
+                h.writeInt(s.borrowId)
+            }
+            is IrStmt.SurrenderValue -> {
+                h.writeByte(20)
+                encodeAtom(h, s.target)
             }
         }
     }
