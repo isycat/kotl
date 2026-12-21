@@ -12,7 +12,7 @@ data class CompiledIrResult(
 )
 
 /**
- * Convenience pipeline chaining [FrontendToIrLowerer] -> [ReachabilityPruner] -> [IrVerifier].
+ * Convenience pipeline chaining [FrontendToIrLowerer] -> [ReachabilityPruner] -> [IrOptimizer] -> [IrVerifier].
  */
 object KotlCompilerPipeline {
 
@@ -25,9 +25,10 @@ object KotlCompilerPipeline {
     ): CompiledIrResult {
         val rawModule = FrontendToIrLowerer.lower(graph, config)
         val pruned = ReachabilityPruner.prune(rawModule, setOf(rawModule.entryFunctionId))
-        IrVerifier.verify(pruned.module, maxStaticArrayLength = config.maxStaticArrayLength)
+        val optimizedModule = IrOptimizer.optimize(pruned.module)
+        IrVerifier.verify(optimizedModule, maxStaticArrayLength = config.maxStaticArrayLength)
         return CompiledIrResult(
-            module = pruned.module,
+            module = optimizedModule,
             retainedSymbols = pruned.retainedSymbols,
             prunedSymbols = pruned.prunedSymbols,
         )

@@ -12,6 +12,7 @@ import com.sunnychung.lib.multiplatform.kotlite.compiler.IrStructDef
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrTerminator
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrType
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.SourceSpan
+import java.util.BitSet
 
 /**
  * Phase 6A + 6B Storage Analyzer over lowered [IrModule] (hardened for C2, C4, C5, H1, H3, M2, M3).
@@ -420,6 +421,8 @@ object StorageAnalyzer {
         }
 
         // 5. Monotone CFG fixed-point interprocedural summary computation (C2, C4)
+        // Traverse in reverse topological order (callees before callers) so acyclic call graphs converge in 1 pass.
+        val summaryOrder = AliasAndEffectEngine.reverseTopologicalOrder(reachableFns, directCallees)
         val summaries = LinkedHashMap<String, FunctionStorageSummary>()
         for (fid in reachableFns) {
             val fn = fnById.getValue(fid)
@@ -450,7 +453,7 @@ object StorageAnalyzer {
         while (sumChanged && sumIter < budgets.maxFixpointIterations && !sumLimitHit) {
             sumChanged = false
             sumIter++
-            for (fid in reachableFns) {
+            for (fid in summaryOrder) {
                 val cfg = cfgByFn.getValue(fid)
                 val (next, converged) = computeIrFunctionSummaryMonotone(
                     cfg = cfg,
@@ -806,12 +809,16 @@ object StorageAnalyzer {
 
             val ownFrameBytesByFn = LinkedHashMap<String, Long>()
             val ownScratchBytesByFn = LinkedHashMap<String, Long>()
+            val nonStaticOriginsByFn = LinkedHashMap<String, MutableList<AllocationOrigin>>()
+            for (o in originsBySiteId.values) {
+                if (o.scope != StorageScopeKind.STATIC_STARTUP) {
+                    nonStaticOriginsByFn.getOrPut(o.functionId) { mutableListOf() }.add(o)
+                }
+            }
 
             for (fid in reachableFns) {
                 val fn = fnById.getValue(fid)
-                val fnOrigins = originsBySiteId.values.filter {
-                    it.functionId == fid && it.scope != StorageScopeKind.STATIC_STARTUP
-                }
+                val fnOrigins = nonStaticOriginsByFn[fid].orEmpty()
                 val scratchOrigins = fnOrigins.filter { it.scope == StorageScopeKind.ITERATION_SCRATCH }
                 val calleeDelegatedCallerSlots = fnOrigins.filter { it.scope == StorageScopeKind.CALLER_SLOT && !it.inFunctionFrame }
                 val frameOrigins = fnOrigins.filter {
@@ -907,7 +914,7 @@ object StorageAnalyzer {
                                 false
                             } else {
                                 val intervalOverlap = !(lEnd < prev.liveStartPoint || prev.liveEndPoint < lStart)
-                                val ptOverlap = (livePts intersect prevPts).isNotEmpty()
+                                val ptOverlap = livePts.any { it in prevPts }
                                 intervalOverlap || ptOverlap
                             }
                         }
@@ -1072,6 +1079,11 @@ object StorageAnalyzer {
 
         // 8. M2: Match site obligations STRICTLY by explicit `diag.siteId == origin.siteId`!
         val plannedBySite = plannedAllocations.associateBy { it.siteId }
+        val diagsBySiteId = LinkedHashMap<String, MutableList<StorageDiagnostic>>()
+        for (d in diagnostics) {
+            val sid = d.siteId
+            if (sid != null) diagsBySiteId.getOrPut(sid) { mutableListOf() }.add(d)
+        }
         val siteReports = mutableListOf<StorageSiteReport>()
         for (origin in originsBySiteId.values) {
             val planned = plannedBySite[origin.siteId]
@@ -1086,24 +1098,18 @@ object StorageAnalyzer {
                 StorageRegionKind.ITERATION_SCRATCH -> budgets.maxScratchBytes
                 else -> budgets.maxStackBytes
             }
-            val siteDiags = diagnostics.filter { it.siteId == origin.siteId }
+            val siteDiags = diagsBySiteId[origin.siteId].orEmpty()
             val safeDiag = siteDiags.firstOrNull {
-                it.code in setOf(
-                    StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
-                    StorageDiagnosticCodes.ALIAS_OR_RETENTION_CONTRACT_VIOLATION,
-                )
+                it.code == StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE ||
+                    it.code == StorageDiagnosticCodes.ALIAS_OR_RETENTION_CONTRACT_VIOLATION
             }
             val reclDiag = siteDiags.firstOrNull {
-                it.code in setOf(
-                    StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
-                )
+                it.code == StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE
             }
             val capDiag = siteDiags.firstOrNull {
-                it.code in setOf(
-                    StorageDiagnosticCodes.UNBOUNDED_ALLOCATION,
-                    StorageDiagnosticCodes.STORAGE_ARITHMETIC_OVERFLOW,
-                    StorageDiagnosticCodes.STORAGE_CAPACITY_EXCEEDED,
-                )
+                it.code == StorageDiagnosticCodes.UNBOUNDED_ALLOCATION ||
+                    it.code == StorageDiagnosticCodes.STORAGE_ARITHMETIC_OVERFLOW ||
+                    it.code == StorageDiagnosticCodes.STORAGE_CAPACITY_EXCEEDED
             }
             val safeOk = safeDiag == null
             val reclOk = reclDiag == null
@@ -1718,6 +1724,10 @@ object StorageAnalyzer {
                     is IrTerminator.Branch -> EffectTerminator.Branch(t.trueBlockId, t.falseBlockId, t.span)
                     is IrTerminator.Return -> EffectTerminator.Return(t.value?.let { atomVarName(it) }, t.span)
                     is IrTerminator.Fault -> EffectTerminator.FaultExit(t.detail, t.span)
+                    is IrTerminator.Switch -> EffectTerminator.Switch(
+                        (t.cases.map { it.second } + t.defaultBlockId).distinct(),
+                        t.span,
+                    )
                 }
                 eBlocks += EffectBlock(curBlkId, curLabel, ops, eTerm)
             }
@@ -1763,7 +1773,12 @@ object StorageAnalyzer {
             maxStackBytes = maxOf(budgets.maxStackBytes, 1024L * 1024L),
             maxTotalRamBytes = maxOf(budgets.maxTotalRamBytes, 4L * 1024L * 1024L),
         )
-        val effectRes = AliasAndEffectEngine.analyze(effectModule, effectBudgets, contracts)
+        val effectRes = AliasAndEffectEngine.analyze(
+            module = effectModule,
+            budgets = effectBudgets,
+            contracts = contracts,
+            skipPlanAndFingerprints = true,
+        )
         val callbackCodes = setOf(
             StorageDiagnosticCodes.OVERWRITTEN_CALLBACK_RETENTION,
             StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
@@ -1786,6 +1801,7 @@ object StorageAnalyzer {
             succs[b.id] = when (val t = b.terminator) {
                 is IrTerminator.Goto -> listOf(t.targetBlockId).filter { it in allBlockById }
                 is IrTerminator.Branch -> listOf(t.trueBlockId, t.falseBlockId).filter { it in allBlockById }
+                is IrTerminator.Switch -> (t.cases.map { it.second } + t.defaultBlockId).filter { it in allBlockById }.distinct()
                 is IrTerminator.Return, is IrTerminator.Fault -> emptyList()
             }
         }
@@ -1891,33 +1907,53 @@ object StorageAnalyzer {
         }
 
         val entryId = cfg.reachableBlocks.first().id
-        val initPts = fn.params.associate { "p:${it.index}" to setOf("param:${it.index}") }
-        val inPts = LinkedHashMap<Int, Map<String, Set<String>>>()
-        val outPts = LinkedHashMap<Int, Map<String, Set<String>>>()
+        val initPts = LinkedHashMap<String, LinkedHashSet<String>>()
+        for (p in fn.params) {
+            if (isReferenceBearingType(p.type, structById)) {
+                initPts["p:${p.index}"] = linkedSetOf("param:${p.index}")
+            }
+        }
+        val inPts = LinkedHashMap<Int, LinkedHashMap<String, LinkedHashSet<String>>>()
         val fieldPts = LinkedHashMap<Pair<String, Int>, MutableSet<String>>()
+        val fieldPtsByOwner = LinkedHashMap<String, MutableSet<String>>()
         inPts[entryId] = initPts
+
+        fun addFieldPts(owner: String, fieldIdx: Int, vals: Set<String>): Boolean {
+            if (vals.isEmpty()) return false
+            val added = fieldPts.getOrPut(owner to fieldIdx) { LinkedHashSet() }.addAll(vals)
+            if (added) {
+                fieldPtsByOwner.getOrPut(owner) { LinkedHashSet() }.addAll(vals)
+            }
+            return added
+        }
+
+        fun setEnv(env: LinkedHashMap<String, Set<String>>, key: String, orig: Set<String>) {
+            if (orig.isEmpty()) env.remove(key) else env[key] = orig
+        }
 
         fun atomOrigins(atom: IrAtom, env: Map<String, Set<String>>): Set<String> = when (atom) {
             is IrAtom.ParamRef -> env["p:${atom.paramIndex}"].orEmpty()
             is IrAtom.LocalRef -> env["l:${atom.localId}"].orEmpty()
             is IrAtom.TempRef -> env["t:${atom.tempId}"].orEmpty()
-            is IrAtom.GlobalRef -> setOf("global:${atom.globalId}")
+            is IrAtom.GlobalRef -> if (isReferenceBearingType(atom.type, structById)) setOf("global:${atom.globalId}") else emptySet()
             else -> emptySet()
         }
 
         fun expandTransitiveOrigins(seeds: Set<String>): Set<String> {
-            if (seeds.isEmpty() || fieldPts.isEmpty()) return seeds
+            if (seeds.isEmpty() || fieldPtsByOwner.isEmpty()) return seeds
+            var anyOut = false
+            for (s in seeds) {
+                if (s in fieldPtsByOwner) { anyOut = true; break }
+            }
+            if (!anyOut) return seeds
             val visited = LinkedHashSet<String>(seeds)
             val q = ArrayDeque<String>()
             seeds.forEach { q.addLast(it) }
             while (q.isNotEmpty()) {
                 val cur = q.removeFirst()
-                for ((k, vals) in fieldPts) {
-                    if (k.first == cur) {
-                        for (v in vals) {
-                            if (visited.add(v)) q.addLast(v)
-                        }
-                    }
+                val vals = fieldPtsByOwner[cur] ?: continue
+                for (v in vals) {
+                    if (visited.add(v)) q.addLast(v)
                 }
             }
             return visited
@@ -1968,12 +2004,22 @@ object StorageAnalyzer {
             else -> emptySet()
         }
 
-        fun joinMap(a: Map<String, Set<String>>?, b: Map<String, Set<String>>): Map<String, Set<String>> {
-            if (a == null) return b
-            val res = LinkedHashMap<String, MutableSet<String>>()
-            for ((k, v) in a) res.getOrPut(k) { LinkedHashSet() }.addAll(v)
-            for ((k, v) in b) res.getOrPut(k) { LinkedHashSet() }.addAll(v)
-            return res.mapValues { it.value.toSet() }
+        fun joinMapInto(
+            target: LinkedHashMap<String, LinkedHashSet<String>>,
+            src: Map<String, Set<String>>,
+        ): Boolean {
+            var modified = false
+            for ((k, v) in src) {
+                if (v.isEmpty()) continue
+                val existing = target[k]
+                if (existing == null) {
+                    target[k] = LinkedHashSet(v)
+                    modified = true
+                } else if (existing.addAll(v)) {
+                    modified = true
+                }
+            }
+            return modified
         }
 
         var changed = true
@@ -1983,7 +2029,10 @@ object StorageAnalyzer {
             iter++
             for (blk in cfg.reachableBlocks) {
                 val start = inPts[blk.id] ?: continue
-                val env = LinkedHashMap<String, Set<String>>(start)
+                val env = LinkedHashMap<String, Set<String>>(start.size * 2)
+                for ((k, v) in start) {
+                    if (v.isNotEmpty()) env[k] = v
+                }
                 for (stmt in blk.statements) {
                     when (stmt) {
                         is IrStmt.AllocIntArray -> env["t:${stmt.destTempId}"] = setOf("alloc:${fn.id}:slot_${stmt.slotId}")
@@ -1992,20 +2041,20 @@ object StorageAnalyzer {
                             env["t:${stmt.destTempId}"] = setOf(siteId)
                             stmt.fieldValues.forEachIndexed { fIdx, fv ->
                                 val fvOrig = atomOrigins(fv, env)
-                                if (fvOrig.isNotEmpty() && fieldPts.getOrPut(siteId to fIdx) { LinkedHashSet() }.addAll(fvOrig)) {
+                                if (addFieldPts(siteId, fIdx, fvOrig)) {
                                     changed = true
                                 }
                             }
                         }
                         is IrStmt.FormatString -> env["t:${stmt.destTempId}"] = setOf("sbuf:${fn.id}:slot_${stmt.slotId}")
-                        is IrStmt.EvalTemp -> env["t:${stmt.tempId}"] = exprOrigins(stmt.expr, env)
-                        is IrStmt.AssignTemp -> env["t:${stmt.tempId}"] = atomOrigins(stmt.value, env)
-                        is IrStmt.StoreLocal -> env["l:${stmt.localId}"] = atomOrigins(stmt.value, env)
+                        is IrStmt.EvalTemp -> setEnv(env, "t:${stmt.tempId}", exprOrigins(stmt.expr, env))
+                        is IrStmt.AssignTemp -> setEnv(env, "t:${stmt.tempId}", atomOrigins(stmt.value, env))
+                        is IrStmt.StoreLocal -> setEnv(env, "l:${stmt.localId}", atomOrigins(stmt.value, env))
                         is IrStmt.FieldSet -> {
                             val valOrig = atomOrigins(stmt.value, env)
                             if (valOrig.isNotEmpty()) {
                                 for (ow in atomOrigins(stmt.target, env)) {
-                                    if (fieldPts.getOrPut(ow to stmt.fieldIndex) { LinkedHashSet() }.addAll(valOrig)) {
+                                    if (addFieldPts(ow, stmt.fieldIndex, valOrig)) {
                                         changed = true
                                     }
                                 }
@@ -2022,7 +2071,7 @@ object StorageAnalyzer {
                                             env["l:$lid"] = env["l:$lid"].orEmpty() + valOrig
                                         }
                                     }
-                                    if (fieldPts.getOrPut(co to 0) { LinkedHashSet() }.addAll(valOrig)) {
+                                    if (addFieldPts(co, 0, valOrig)) {
                                         changed = true
                                     }
                                 }
@@ -2041,9 +2090,9 @@ object StorageAnalyzer {
                                     }
                                 }
                             }
-                            env["t:${stmt.destTempId}"] = out
+                            setEnv(env, "t:${stmt.destTempId}", out)
                         }
-                        is IrStmt.IntrinsicCall -> if (stmt.destTempId != null) env["t:${stmt.destTempId}"] = emptySet()
+                        is IrStmt.IntrinsicCall -> if (stmt.destTempId != null) env.remove("t:${stmt.destTempId}")
                         is IrStmt.StoreGlobal,
                         is IrStmt.ArraySet,
                         is IrStmt.RegisterCallback,
@@ -2052,15 +2101,17 @@ object StorageAnalyzer {
                         -> Unit
                     }
                 }
-                if (env != outPts[blk.id]) {
-                    outPts[blk.id] = env
-                    changed = true
-                }
                 for (s in cfg.succs[blk.id].orEmpty()) {
                     if (s !in cfg.blockById) continue
-                    val merged = joinMap(inPts[s], env)
-                    if (merged != inPts[s]) {
-                        inPts[s] = merged
+                    val target = inPts[s]
+                    if (target == null) {
+                        val m = LinkedHashMap<String, LinkedHashSet<String>>(env.size * 2)
+                        for ((k, v) in env) {
+                            if (v.isNotEmpty()) m[k] = LinkedHashSet(v)
+                        }
+                        inPts[s] = m
+                        changed = true
+                    } else if (joinMapInto(target, env)) {
                         changed = true
                     }
                 }
@@ -2077,7 +2128,8 @@ object StorageAnalyzer {
         var hasFailure = false
 
         for (blk in cfg.reachableBlocks) {
-            val env = LinkedHashMap<String, Set<String>>(inPts[blk.id].orEmpty())
+            val env = LinkedHashMap<String, Set<String>>()
+            inPts[blk.id]?.forEach { (k, v) -> if (v.isNotEmpty()) env[k] = v }
             for (stmt in blk.statements) {
                 when (stmt) {
                     is IrStmt.AllocIntArray -> {
@@ -2096,16 +2148,16 @@ object StorageAnalyzer {
                         env["t:${stmt.destTempId}"] = setOf(siteId)
                     }
                     is IrStmt.EvalTemp -> {
-                        env["t:${stmt.tempId}"] = exprOrigins(stmt.expr, env)
+                        setEnv(env, "t:${stmt.tempId}", exprOrigins(stmt.expr, env))
                         when (val e = stmt.expr) {
-                            is IrExpr.ArrayGet -> hasFailure = true
+                            is IrExpr.ArrayGet -> if (e.boundsChecked) hasFailure = true
                             is IrExpr.UnwrapNullable -> if (e.checked) hasFailure = true
                             is IrExpr.AddrOfLocal -> capturedCells += "local:${fn.id}:l${e.localId}"
                             else -> Unit
                         }
                     }
-                    is IrStmt.AssignTemp -> env["t:${stmt.tempId}"] = atomOrigins(stmt.value, env)
-                    is IrStmt.StoreLocal -> env["l:${stmt.localId}"] = atomOrigins(stmt.value, env)
+                    is IrStmt.AssignTemp -> setEnv(env, "t:${stmt.tempId}", atomOrigins(stmt.value, env))
+                    is IrStmt.StoreLocal -> setEnv(env, "l:${stmt.localId}", atomOrigins(stmt.value, env))
                     is IrStmt.StoreGlobal -> {
                         written += "global:${stmt.globalId}"
                         for (o in expandTransitiveOrigins(atomOrigins(stmt.value, env))) {
@@ -2113,7 +2165,7 @@ object StorageAnalyzer {
                         }
                     }
                     is IrStmt.ArraySet -> {
-                        hasFailure = true
+                        if (stmt.boundsChecked) hasFailure = true
                         written.addAll(atomOrigins(stmt.array, env))
                     }
                     is IrStmt.FieldSet -> {
@@ -2432,37 +2484,59 @@ object StorageAnalyzer {
 
         // 2. Forward conservative-union points-to + field/cell points-to analysis across reachable CFG blocks
         val entryId = cfg.reachableBlocks.first().id
-        val ptsIn = LinkedHashMap<Int, Map<String, Set<IrOrigin>>>()
-        val ptsOut = LinkedHashMap<Int, Map<String, Set<IrOrigin>>>()
+        val ptsIn = LinkedHashMap<Int, LinkedHashMap<String, LinkedHashSet<IrOrigin>>>()
         val bodyFieldPts = LinkedHashMap<Pair<String, Int>, MutableSet<IrOrigin>>()
+        val bodyFieldPtsByOwner = LinkedHashMap<String, MutableSet<IrOrigin>>()
         val callReturnStrBoundByTemp = HashMap<Int, Long?>()
-        ptsIn[entryId] = fn.params.associate { "p:${it.index}" to setOf(IrOrigin.Param(fn.id, it.index)) }
+        val initBodyPts = LinkedHashMap<String, LinkedHashSet<IrOrigin>>()
+        for (p in fn.params) {
+            if (isReferenceBearingType(p.type, structById)) {
+                initBodyPts["p:${p.index}"] = linkedSetOf(IrOrigin.Param(fn.id, p.index))
+            }
+        }
+        ptsIn[entryId] = initBodyPts
+
+        fun addBodyFieldPts(ownerId: String, fieldIdx: Int, vals: Set<IrOrigin>): Boolean {
+            if (vals.isEmpty()) return false
+            val added = bodyFieldPts.getOrPut(ownerId to fieldIdx) { LinkedHashSet() }.addAll(vals)
+            if (added) {
+                bodyFieldPtsByOwner.getOrPut(ownerId) { LinkedHashSet() }.addAll(vals)
+            }
+            return added
+        }
+
+        fun setBodyEnv(env: LinkedHashMap<String, Set<IrOrigin>>, key: String, orig: Set<IrOrigin>) {
+            if (orig.isEmpty()) env.remove(key) else env[key] = orig
+        }
 
         fun atomPts(atom: IrAtom, env: Map<String, Set<IrOrigin>>): Set<IrOrigin> = when (atom) {
             is IrAtom.ParamRef -> env["p:${atom.paramIndex}"].orEmpty()
             is IrAtom.LocalRef -> env["l:${atom.localId}"].orEmpty()
             is IrAtom.TempRef -> env["t:${atom.tempId}"].orEmpty()
-            is IrAtom.GlobalRef -> setOf(IrOrigin.Global(atom.globalId))
+            is IrAtom.GlobalRef -> if (isReferenceBearingType(atom.type, structById)) setOf(IrOrigin.Global(atom.globalId)) else emptySet()
             is IrAtom.ConstStr -> setOf(IrOrigin.ConstStrOrigin(atom.literalId, atom.byteLen))
             else -> emptySet()
         }
 
         fun expandBodyOrigins(seeds: Set<IrOrigin>): Set<IrOrigin> {
-            if (seeds.isEmpty() || bodyFieldPts.isEmpty()) return seeds
+            if (seeds.isEmpty() || bodyFieldPtsByOwner.isEmpty()) return seeds
+            var anyOut = false
+            for (s in seeds) {
+                if (s.originId in bodyFieldPtsByOwner) { anyOut = true; break }
+            }
+            if (!anyOut) return seeds
             val visited = LinkedHashSet<IrOrigin>(seeds)
-            val seenIds = HashSet<String>(seeds.map { it.originId })
+            val seenIds = HashSet<String>(seeds.size * 2)
+            seeds.forEach { seenIds.add(it.originId) }
             val q = ArrayDeque<IrOrigin>()
             seeds.forEach { q.addLast(it) }
             while (q.isNotEmpty()) {
                 val cur = q.removeFirst()
-                for ((k, vals) in bodyFieldPts) {
-                    if (k.first == cur.originId) {
-                        for (v in vals) {
-                            if (seenIds.add(v.originId)) {
-                                visited += v
-                                q.addLast(v)
-                            }
-                        }
+                val vals = bodyFieldPtsByOwner[cur.originId] ?: continue
+                for (v in vals) {
+                    if (seenIds.add(v.originId)) {
+                        visited += v
+                        q.addLast(v)
                     }
                 }
             }
@@ -2512,17 +2586,30 @@ object StorageAnalyzer {
             else -> emptySet()
         }
 
-        fun joinPts(a: Map<String, Set<IrOrigin>>?, b: Map<String, Set<IrOrigin>>): Map<String, Set<IrOrigin>> {
-            if (a == null) return b
-            val res = LinkedHashMap<String, MutableSet<IrOrigin>>()
-            for ((k, v) in a) res.getOrPut(k) { LinkedHashSet() }.addAll(v)
-            for ((k, v) in b) res.getOrPut(k) { LinkedHashSet() }.addAll(v)
-            return res.mapValues { it.value.toSet() }
+        fun joinPtsInto(
+            target: LinkedHashMap<String, LinkedHashSet<IrOrigin>>,
+            src: Map<String, Set<IrOrigin>>,
+        ): Boolean {
+            var modified = false
+            for ((k, v) in src) {
+                if (v.isEmpty()) continue
+                val existing = target[k]
+                if (existing == null) {
+                    target[k] = LinkedHashSet(v)
+                    modified = true
+                } else if (existing.addAll(v)) {
+                    modified = true
+                }
+            }
+            return modified
         }
 
         var fieldPtsGrew = false
-        fun stepPts(blk: IrBlock, start: Map<String, Set<IrOrigin>>): Map<String, Set<IrOrigin>> {
-            val env = LinkedHashMap<String, Set<IrOrigin>>(start)
+        fun stepPts(blk: IrBlock, start: Map<String, Set<IrOrigin>>): LinkedHashMap<String, Set<IrOrigin>> {
+            val env = LinkedHashMap<String, Set<IrOrigin>>(start.size * 2)
+            for ((k, v) in start) {
+                if (v.isNotEmpty()) env[k] = v
+            }
             for ((stmtIdx, stmt) in blk.statements.withIndex()) {
                 when (stmt) {
                     is IrStmt.AllocIntArray -> {
@@ -2535,7 +2622,7 @@ object StorageAnalyzer {
                         env["t:${stmt.destTempId}"] = setOf(sOrig)
                         stmt.fieldValues.forEachIndexed { fIdx, fv ->
                             val fvOrig = atomPts(fv, env)
-                            if (fvOrig.isNotEmpty() && bodyFieldPts.getOrPut(sOrig.originId to fIdx) { LinkedHashSet() }.addAll(fvOrig)) {
+                            if (addBodyFieldPts(sOrig.originId, fIdx, fvOrig)) {
                                 fieldPtsGrew = true
                             }
                         }
@@ -2544,14 +2631,14 @@ object StorageAnalyzer {
                         val sc = byteBufScopeMap[stmt.slotId] ?: StorageScopeKind.LOCAL_FRAME
                         env["t:${stmt.destTempId}"] = setOf(IrOrigin.ByteBufSlot(fn.id, stmt.slotId, stmt.capacityBytes, sc))
                     }
-                    is IrStmt.EvalTemp -> env["t:${stmt.tempId}"] = exprPts(stmt.expr, env)
-                    is IrStmt.AssignTemp -> env["t:${stmt.tempId}"] = atomPts(stmt.value, env)
-                    is IrStmt.StoreLocal -> env["l:${stmt.localId}"] = atomPts(stmt.value, env)
+                    is IrStmt.EvalTemp -> setBodyEnv(env, "t:${stmt.tempId}", exprPts(stmt.expr, env))
+                    is IrStmt.AssignTemp -> setBodyEnv(env, "t:${stmt.tempId}", atomPts(stmt.value, env))
+                    is IrStmt.StoreLocal -> setBodyEnv(env, "l:${stmt.localId}", atomPts(stmt.value, env))
                     is IrStmt.FieldSet -> {
                         val valOrig = atomPts(stmt.value, env)
                         if (valOrig.isNotEmpty()) {
                             for (ow in atomPts(stmt.target, env)) {
-                                if (bodyFieldPts.getOrPut(ow.originId to stmt.fieldIndex) { LinkedHashSet() }.addAll(valOrig)) {
+                                if (addBodyFieldPts(ow.originId, stmt.fieldIndex, valOrig)) {
                                     fieldPtsGrew = true
                                 }
                             }
@@ -2564,7 +2651,7 @@ object StorageAnalyzer {
                                 if (co is IrOrigin.LocalCell && co.fnId == fn.id) {
                                     env["l:${co.localId}"] = env["l:${co.localId}"].orEmpty() + valOrig
                                 }
-                                if (bodyFieldPts.getOrPut(co.originId to 0) { LinkedHashSet() }.addAll(valOrig)) {
+                                if (addBodyFieldPts(co.originId, 0, valOrig)) {
                                     fieldPtsGrew = true
                                 }
                             }
@@ -2577,9 +2664,7 @@ object StorageAnalyzer {
                             out += materialized
                             for (arg in stmt.args) {
                                 val argOrig = atomPts(arg, env)
-                                if (argOrig.isNotEmpty() &&
-                                    bodyFieldPts.getOrPut(materialized.originId to -1) { LinkedHashSet() }.addAll(argOrig)
-                                ) {
+                                if (addBodyFieldPts(materialized.originId, -1, argOrig)) {
                                     fieldPtsGrew = true
                                 }
                             }
@@ -2598,9 +2683,9 @@ object StorageAnalyzer {
                         if (isStrOrNullableStr(stmt.returnType)) {
                             callReturnStrBoundByTemp[stmt.destTempId] = returnMaxStrBytesByFn[stmt.targetFunctionId]
                         }
-                        env["t:${stmt.destTempId}"] = out
+                        setBodyEnv(env, "t:${stmt.destTempId}", out)
                     }
-                    is IrStmt.IntrinsicCall -> if (stmt.destTempId != null) env["t:${stmt.destTempId}"] = emptySet()
+                    is IrStmt.IntrinsicCall -> if (stmt.destTempId != null) env.remove("t:${stmt.destTempId}")
                     is IrStmt.StoreGlobal,
                     is IrStmt.ArraySet,
                     is IrStmt.RegisterCallback,
@@ -2621,15 +2706,17 @@ object StorageAnalyzer {
             for (blk in cfg.reachableBlocks) {
                 val curIn = ptsIn[blk.id] ?: continue
                 val curOut = stepPts(blk, curIn)
-                if (curOut != ptsOut[blk.id]) {
-                    ptsOut[blk.id] = curOut
-                    ptsChanged = true
-                }
                 for (succId in cfg.succs[blk.id].orEmpty()) {
                     if (succId !in cfg.blockById) continue
-                    val merged = joinPts(ptsIn[succId], curOut)
-                    if (merged != ptsIn[succId]) {
-                        ptsIn[succId] = merged
+                    val target = ptsIn[succId]
+                    if (target == null) {
+                        val m = LinkedHashMap<String, LinkedHashSet<IrOrigin>>(curOut.size * 2)
+                        for ((k, v) in curOut) {
+                            if (v.isNotEmpty()) m[k] = LinkedHashSet(v)
+                        }
+                        ptsIn[succId] = m
+                        ptsChanged = true
+                    } else if (joinPtsInto(target, curOut)) {
                         ptsChanged = true
                     }
                 }
@@ -2646,119 +2733,183 @@ object StorageAnalyzer {
             )
         }
 
-        // 3. Exact backward liveness analysis over reachable CFG (C4: fail closed if non-convergent!)
-        val liveInBlock = LinkedHashMap<Int, Set<String>>()
-        val liveOutBlock = LinkedHashMap<Int, Set<String>>()
+        // 3. Exact backward liveness analysis restricted to reference-bearing vars using BitSet (C4: fail closed if non-convergent!)
+        val refVarKeysList = ArrayList<String>()
+        val paramRefBit = IntArray(fn.params.size) { -1 }
+        val localRefBit = IntArray(fn.locals.size) { -1 }
+        val tempRefBit = IntArray(fn.temps.size) { -1 }
+        val paramRefMap = HashMap<Int, Int>()
+        val localRefMap = HashMap<Int, Int>()
+        val tempRefMap = HashMap<Int, Int>()
+        for (p in fn.params) {
+            if (isReferenceBearingType(p.type, structById)) {
+                val bi = refVarKeysList.size
+                refVarKeysList.add("p:${p.index}")
+                if (p.index in paramRefBit.indices) paramRefBit[p.index] = bi else paramRefMap[p.index] = bi
+            }
+        }
+        for (l in fn.locals) {
+            if (isReferenceBearingType(l.type, structById)) {
+                val bi = refVarKeysList.size
+                refVarKeysList.add("l:${l.id}")
+                if (l.id in localRefBit.indices) localRefBit[l.id] = bi else localRefMap[l.id] = bi
+            }
+        }
+        for (t in fn.temps) {
+            if (isReferenceBearingType(t.type, structById)) {
+                val bi = refVarKeysList.size
+                refVarKeysList.add("t:${t.id}")
+                if (t.id in tempRefBit.indices) tempRefBit[t.id] = bi else tempRefMap[t.id] = bi
+            }
+        }
+        val refVarKeys = refVarKeysList.toTypedArray()
+        val numRefVars = refVarKeys.size
+
+        fun paramBit(idx: Int): Int = if (idx in paramRefBit.indices) paramRefBit[idx] else (paramRefMap[idx] ?: -1)
+        fun localBit(id: Int): Int = if (id in localRefBit.indices) localRefBit[id] else (localRefMap[id] ?: -1)
+        fun tempBit(id: Int): Int = if (id in tempRefBit.indices) tempRefBit[id] else (tempRefMap[id] ?: -1)
+
+        fun markAtomRead(atom: IrAtom?, bs: BitSet) {
+            val bi = when (atom) {
+                is IrAtom.TempRef -> tempBit(atom.tempId)
+                is IrAtom.LocalRef -> localBit(atom.localId)
+                is IrAtom.ParamRef -> paramBit(atom.paramIndex)
+                else -> -1
+            }
+            if (bi >= 0) bs.set(bi)
+        }
+
+        fun markStmtUses(stmt: IrStmt, bs: BitSet) {
+            when (stmt) {
+                is IrStmt.EvalTemp -> when (val e = stmt.expr) {
+                    is IrExpr.Atom -> markAtomRead(e.atom, bs)
+                    is IrExpr.Unary -> markAtomRead(e.operand, bs)
+                    is IrExpr.Binary -> { markAtomRead(e.left, bs); markAtomRead(e.right, bs) }
+                    is IrExpr.Cast -> markAtomRead(e.operand, bs)
+                    is IrExpr.ArrayLen -> markAtomRead(e.array, bs)
+                    is IrExpr.ArrayGet -> { markAtomRead(e.array, bs); markAtomRead(e.index, bs) }
+                    is IrExpr.WrapNullable -> markAtomRead(e.value, bs)
+                    is IrExpr.IsNull -> markAtomRead(e.operand, bs)
+                    is IrExpr.UnwrapNullable -> markAtomRead(e.operand, bs)
+                    is IrExpr.FieldGet -> markAtomRead(e.target, bs)
+                    is IrExpr.ConstructStructVal -> e.fieldValues.forEach { markAtomRead(it, bs) }
+                    is IrExpr.AddrOfLocal -> { val bi = localBit(e.localId); if (bi >= 0) bs.set(bi) }
+                    is IrExpr.LoadCell -> markAtomRead(e.cell, bs)
+                    is IrExpr.StrUtf16Len -> markAtomRead(e.str, bs)
+                    is IrExpr.StrByteLen -> markAtomRead(e.str, bs)
+                    is IrExpr.StrEq -> { markAtomRead(e.left, bs); markAtomRead(e.right, bs) }
+                    is IrExpr.SliceView -> { markAtomRead(e.array, bs); markAtomRead(e.length, bs) }
+                }
+                is IrStmt.AssignTemp -> markAtomRead(stmt.value, bs)
+                is IrStmt.StoreLocal -> markAtomRead(stmt.value, bs)
+                is IrStmt.StoreGlobal -> markAtomRead(stmt.value, bs)
+                is IrStmt.AllocIntArray -> Unit
+                is IrStmt.ArraySet -> { markAtomRead(stmt.array, bs); markAtomRead(stmt.index, bs); markAtomRead(stmt.value, bs) }
+                is IrStmt.AllocStruct -> stmt.fieldValues.forEach { markAtomRead(it, bs) }
+                is IrStmt.FieldSet -> { markAtomRead(stmt.target, bs); markAtomRead(stmt.value, bs) }
+                is IrStmt.StoreCell -> { markAtomRead(stmt.cell, bs); markAtomRead(stmt.value, bs) }
+                is IrStmt.FormatString -> stmt.parts.forEach { markAtomRead(it, bs) }
+                is IrStmt.RegisterCallback -> stmt.capturedAtoms.forEach { markAtomRead(it, bs) }
+                is IrStmt.DispatchCallback, is IrStmt.ClearCallback -> Unit
+                is IrStmt.Call -> stmt.args.forEach { markAtomRead(it, bs) }
+                is IrStmt.IntrinsicCall -> stmt.args.forEach { markAtomRead(it, bs) }
+            }
+        }
+
+        fun stmtDefBit(stmt: IrStmt): Int = when (stmt) {
+            is IrStmt.EvalTemp -> tempBit(stmt.tempId)
+            is IrStmt.AssignTemp -> tempBit(stmt.tempId)
+            is IrStmt.StoreLocal -> localBit(stmt.localId)
+            is IrStmt.AllocIntArray -> tempBit(stmt.destTempId)
+            is IrStmt.AllocStruct -> tempBit(stmt.destTempId)
+            is IrStmt.FormatString -> tempBit(stmt.destTempId)
+            is IrStmt.Call -> stmt.destTempId?.let { tempBit(it) } ?: -1
+            is IrStmt.IntrinsicCall -> stmt.destTempId?.let { tempBit(it) } ?: -1
+            else -> -1
+        }
+
+        fun markTermUses(term: IrTerminator, bs: BitSet) {
+            when (term) {
+                is IrTerminator.Branch -> markAtomRead(term.condition, bs)
+                is IrTerminator.Switch -> markAtomRead(term.subject, bs)
+                is IrTerminator.Return -> markAtomRead(term.value, bs)
+                is IrTerminator.Goto, is IrTerminator.Fault -> Unit
+            }
+        }
+
+        val liveInBlock = LinkedHashMap<Int, BitSet>(cfg.reachableBlocks.size * 2)
+        val liveOutBlock = LinkedHashMap<Int, BitSet>(cfg.reachableBlocks.size * 2)
         for (blk in cfg.reachableBlocks) {
-            liveInBlock[blk.id] = emptySet()
-            liveOutBlock[blk.id] = emptySet()
+            liveInBlock[blk.id] = BitSet(numRefVars)
+            liveOutBlock[blk.id] = BitSet(numRefVars)
         }
 
-        fun atomReadKeys(atom: IrAtom?): Set<String> = when (atom) {
-            is IrAtom.TempRef -> setOf("t:${atom.tempId}")
-            is IrAtom.LocalRef -> setOf("l:${atom.localId}")
-            is IrAtom.ParamRef -> setOf("p:${atom.paramIndex}")
-            else -> emptySet()
-        }
-
-        fun stmtUses(stmt: IrStmt): Set<String> = when (stmt) {
-            is IrStmt.EvalTemp -> when (val e = stmt.expr) {
-                is IrExpr.Atom -> atomReadKeys(e.atom)
-                is IrExpr.Unary -> atomReadKeys(e.operand)
-                is IrExpr.Binary -> atomReadKeys(e.left) + atomReadKeys(e.right)
-                is IrExpr.Cast -> atomReadKeys(e.operand)
-                is IrExpr.ArrayLen -> atomReadKeys(e.array)
-                is IrExpr.ArrayGet -> atomReadKeys(e.array) + atomReadKeys(e.index)
-                is IrExpr.WrapNullable -> atomReadKeys(e.value)
-                is IrExpr.IsNull -> atomReadKeys(e.operand)
-                is IrExpr.UnwrapNullable -> atomReadKeys(e.operand)
-                is IrExpr.FieldGet -> atomReadKeys(e.target)
-                is IrExpr.ConstructStructVal -> e.fieldValues.flatMapTo(LinkedHashSet()) { atomReadKeys(it) }
-                is IrExpr.AddrOfLocal -> setOf("l:${e.localId}")
-                is IrExpr.LoadCell -> atomReadKeys(e.cell)
-                is IrExpr.StrUtf16Len -> atomReadKeys(e.str)
-                is IrExpr.StrByteLen -> atomReadKeys(e.str)
-                is IrExpr.StrEq -> atomReadKeys(e.left) + atomReadKeys(e.right)
-                is IrExpr.SliceView -> atomReadKeys(e.array) + atomReadKeys(e.length)
-            }
-            is IrStmt.AssignTemp -> atomReadKeys(stmt.value)
-            is IrStmt.StoreLocal -> atomReadKeys(stmt.value)
-            is IrStmt.StoreGlobal -> atomReadKeys(stmt.value)
-            is IrStmt.AllocIntArray -> emptySet()
-            is IrStmt.ArraySet -> atomReadKeys(stmt.array) + atomReadKeys(stmt.index) + atomReadKeys(stmt.value)
-            is IrStmt.AllocStruct -> stmt.fieldValues.flatMapTo(LinkedHashSet()) { atomReadKeys(it) }
-            is IrStmt.FieldSet -> atomReadKeys(stmt.target) + atomReadKeys(stmt.value)
-            is IrStmt.StoreCell -> atomReadKeys(stmt.cell) + atomReadKeys(stmt.value)
-            is IrStmt.FormatString -> stmt.parts.flatMapTo(LinkedHashSet()) { atomReadKeys(it) }
-            is IrStmt.RegisterCallback -> stmt.capturedAtoms.flatMapTo(LinkedHashSet()) { atomReadKeys(it) }
-            is IrStmt.DispatchCallback, is IrStmt.ClearCallback -> emptySet()
-            is IrStmt.Call -> stmt.args.flatMapTo(LinkedHashSet()) { atomReadKeys(it) }
-            is IrStmt.IntrinsicCall -> stmt.args.flatMapTo(LinkedHashSet()) { atomReadKeys(it) }
-        }
-
-        fun stmtDef(stmt: IrStmt): String? = when (stmt) {
-            is IrStmt.EvalTemp -> "t:${stmt.tempId}"
-            is IrStmt.AssignTemp -> "t:${stmt.tempId}"
-            is IrStmt.StoreLocal -> "l:${stmt.localId}"
-            is IrStmt.AllocIntArray -> "t:${stmt.destTempId}"
-            is IrStmt.AllocStruct -> "t:${stmt.destTempId}"
-            is IrStmt.FormatString -> "t:${stmt.destTempId}"
-            is IrStmt.Call -> stmt.destTempId?.let { "t:$it" }
-            is IrStmt.IntrinsicCall -> stmt.destTempId?.let { "t:$it" }
-            is IrStmt.StoreGlobal,
-            is IrStmt.ArraySet,
-            is IrStmt.FieldSet,
-            is IrStmt.StoreCell,
-            is IrStmt.RegisterCallback,
-            is IrStmt.DispatchCallback,
-            is IrStmt.ClearCallback,
-            -> null
-        }
-
-        fun termUses(term: IrTerminator): Set<String> = when (term) {
-            is IrTerminator.Branch -> atomReadKeys(term.condition)
-            is IrTerminator.Return -> atomReadKeys(term.value)
-            is IrTerminator.Goto, is IrTerminator.Fault -> emptySet()
-        }
-
-        var liveChanged = true
-        var liveIter = 0
-        while (liveChanged && liveIter < budgets.maxFixpointIterations) {
-            liveChanged = false
-            liveIter++
-            for (blk in cfg.reachableBlocks.asReversed()) {
-                val outSet = LinkedHashSet<String>()
-                for (s in cfg.succs[blk.id].orEmpty()) outSet.addAll(liveInBlock[s].orEmpty())
-                val cur = LinkedHashSet<String>(outSet)
-                cur.addAll(termUses(blk.terminator))
+        if (numRefVars > 0) {
+            // Precompute per-block use/def BitSets once so the liveness loop is pure BitSet ops.
+            val blkUse = LinkedHashMap<Int, BitSet>(cfg.reachableBlocks.size * 2)
+            val blkDef = LinkedHashMap<Int, BitSet>(cfg.reachableBlocks.size * 2)
+            for (blk in cfg.reachableBlocks) {
+                val u = BitSet(numRefVars)
+                val d = BitSet(numRefVars)
+                markTermUses(blk.terminator, u)
                 for (stmt in blk.statements.asReversed()) {
-                    stmtDef(stmt)?.let { cur.remove(it) }
-                    cur.addAll(stmtUses(stmt))
+                    val defB = stmtDefBit(stmt)
+                    if (defB >= 0) {
+                        u.clear(defB)
+                        d.set(defB)
+                    }
+                    markStmtUses(stmt, u)
                 }
-                if (outSet != liveOutBlock[blk.id] || cur != liveInBlock[blk.id]) {
-                    liveOutBlock[blk.id] = outSet
-                    liveInBlock[blk.id] = cur
-                    liveChanged = true
+                blkUse[blk.id] = u
+                blkDef[blk.id] = d
+            }
+
+            val tmpOut = BitSet(numRefVars)
+            val tmpIn = BitSet(numRefVars)
+            var liveChanged = true
+            var liveIter = 0
+            while (liveChanged && liveIter < budgets.maxFixpointIterations) {
+                liveChanged = false
+                liveIter++
+                for (blk in cfg.reachableBlocks.asReversed()) {
+                    tmpOut.clear()
+                    for (s in cfg.succs[blk.id].orEmpty()) {
+                        liveInBlock[s]?.let { tmpOut.or(it) }
+                    }
+                    tmpIn.clear()
+                    tmpIn.or(tmpOut)
+                    tmpIn.andNot(blkDef.getValue(blk.id))
+                    tmpIn.or(blkUse.getValue(blk.id))
+                    val curOut = liveOutBlock.getValue(blk.id)
+                    val curIn = liveInBlock.getValue(blk.id)
+                    if (tmpOut != curOut || tmpIn != curIn) {
+                        curOut.clear()
+                        curOut.or(tmpOut)
+                        curIn.clear()
+                        curIn.or(tmpIn)
+                        liveChanged = true
+                    }
                 }
             }
-        }
-        if (liveChanged) {
-            diagnostics += StorageDiagnostic(
-                code = StorageDiagnosticCodes.ANALYSIS_LIMIT_EXCEEDED,
-                span = fn.span,
-                summary = "Backward liveness analysis in '${fn.kotlinName}' exceeded maxFixpointIterations (${budgets.maxFixpointIterations})",
-                callPath = callPath,
-                remediationHint = "Simplify CFG loop structure.",
-            )
+            if (liveChanged) {
+                diagnostics += StorageDiagnostic(
+                    code = StorageDiagnosticCodes.ANALYSIS_LIMIT_EXCEEDED,
+                    span = fn.span,
+                    summary = "Backward liveness analysis in '${fn.kotlinName}' exceeded maxFixpointIterations (${budgets.maxFixpointIterations})",
+                    callPath = callPath,
+                    remediationHint = "Simplify CFG loop structure.",
+                )
+            }
         }
 
         // 4. Per-statement live sets, loop back-edge checks, escape checks, string output caps & completion proofs!
         val ptsBeforeStmt = HashMap<Pair<Int, Int>, Map<String, Set<IrOrigin>>>()
-        val liveBeforeStmt = HashMap<Pair<Int, Int>, Set<String>>()
-        val liveAfterStmt = HashMap<Pair<Int, Int>, Set<String>>()
+        val liveBeforeStmt = HashMap<Pair<Int, Int>, BitSet>()
+        val liveAfterStmt = HashMap<Pair<Int, Int>, BitSet>()
 
         for (blk in cfg.reachableBlocks) {
-            val env = LinkedHashMap<String, Set<IrOrigin>>(ptsIn[blk.id].orEmpty())
+            val env = LinkedHashMap<String, Set<IrOrigin>>()
+            ptsIn[blk.id]?.forEach { (k, v) -> if (v.isNotEmpty()) env[k] = v }
             for ((idx, stmt) in blk.statements.withIndex()) {
                 ptsBeforeStmt[blk.id to idx] = HashMap(env)
                 when (stmt) {
@@ -2774,9 +2925,9 @@ object StorageAnalyzer {
                         val sc = byteBufScopeMap[stmt.slotId] ?: StorageScopeKind.LOCAL_FRAME
                         env["t:${stmt.destTempId}"] = setOf(IrOrigin.ByteBufSlot(fn.id, stmt.slotId, stmt.capacityBytes, sc))
                     }
-                    is IrStmt.EvalTemp -> env["t:${stmt.tempId}"] = exprPts(stmt.expr, env)
-                    is IrStmt.AssignTemp -> env["t:${stmt.tempId}"] = atomPts(stmt.value, env)
-                    is IrStmt.StoreLocal -> env["l:${stmt.localId}"] = atomPts(stmt.value, env)
+                    is IrStmt.EvalTemp -> setBodyEnv(env, "t:${stmt.tempId}", exprPts(stmt.expr, env))
+                    is IrStmt.AssignTemp -> setBodyEnv(env, "t:${stmt.tempId}", atomPts(stmt.value, env))
+                    is IrStmt.StoreLocal -> setBodyEnv(env, "l:${stmt.localId}", atomPts(stmt.value, env))
                     is IrStmt.StoreCell -> {
                         val valOrig = atomPts(stmt.value, env)
                         if (valOrig.isNotEmpty()) {
@@ -2801,23 +2952,44 @@ object StorageAnalyzer {
                                 }
                             }
                         }
-                        env["t:${stmt.destTempId}"] = out
+                        setBodyEnv(env, "t:${stmt.destTempId}", out)
                     }
-                    is IrStmt.IntrinsicCall -> if (stmt.destTempId != null) env["t:${stmt.destTempId}"] = emptySet()
+                    is IrStmt.IntrinsicCall -> if (stmt.destTempId != null) env.remove("t:${stmt.destTempId}")
                     else -> Unit
                 }
             }
             ptsBeforeStmt[blk.id to blk.statements.size] = HashMap(env)
 
-            val liveAfter = LinkedHashSet<String>(liveOutBlock[blk.id].orEmpty())
-            liveAfter.addAll(termUses(blk.terminator))
-            liveBeforeStmt[blk.id to blk.statements.size] = HashSet(liveAfter)
+            val liveAfter = (liveOutBlock[blk.id]?.clone() as? BitSet) ?: BitSet(numRefVars)
+            markTermUses(blk.terminator, liveAfter)
+            liveBeforeStmt[blk.id to blk.statements.size] = liveAfter.clone() as BitSet
             for (idx in blk.statements.indices.reversed()) {
                 val stmt = blk.statements[idx]
-                liveAfterStmt[blk.id to idx] = HashSet(liveAfter)
-                stmtDef(stmt)?.let { liveAfter.remove(it) }
-                liveAfter.addAll(stmtUses(stmt))
-                liveBeforeStmt[blk.id to idx] = HashSet(liveAfter)
+                liveAfterStmt[blk.id to idx] = liveAfter.clone() as BitSet
+                val defB = stmtDefBit(stmt)
+                if (defB >= 0) liveAfter.clear(defB)
+                markStmtUses(stmt, liveAfter)
+                liveBeforeStmt[blk.id to idx] = liveAfter.clone() as BitSet
+            }
+        }
+
+        fun findFirstLiveVar(bs: BitSet?, pred: (String) -> Boolean): String? {
+            if (bs == null || bs.isEmpty) return null
+            var b = bs.nextSetBit(0)
+            while (b >= 0) {
+                val vk = refVarKeys[b]
+                if (pred(vk)) return vk
+                b = bs.nextSetBit(b + 1)
+            }
+            return null
+        }
+
+        fun forEachLiveVar(bs: BitSet?, action: (String) -> Unit) {
+            if (bs == null || bs.isEmpty) return
+            var b = bs.nextSetBit(0)
+            while (b >= 0) {
+                action(refVarKeys[b])
+                b = bs.nextSetBit(b + 1)
             }
         }
 
@@ -2855,9 +3027,9 @@ object StorageAnalyzer {
             val pt = cfg.pointOf.getValue(bid to idx)
             mutableSiteLivePts.getOrPut(siteId) { LinkedHashSet() }.add(pt)
 
-            val beforeLive = liveBeforeStmt[bid to idx].orEmpty()
+            val beforeLive = liveBeforeStmt[bid to idx]
             val beforePts = ptsBeforeStmt[bid to idx].orEmpty()
-            val survivingVar = beforeLive.firstOrNull { varKey ->
+            val survivingVar = findFirstLiveVar(beforeLive) { varKey ->
                 expandBodyOrigins(beforePts[varKey].orEmpty()).any { it is IrOrigin.ArraySlot && it.fnId == fn.id && it.slotId == stmt.slotId }
             }
             if (survivingVar != null) {
@@ -2879,9 +3051,9 @@ object StorageAnalyzer {
             val siteId = "structalloc:${fn.id}:slot_${stmt.slotId}"
             val pt = cfg.pointOf.getValue(bid to idx)
             mutableSiteLivePts.getOrPut(siteId) { LinkedHashSet() }.add(pt)
-            val beforeLive = liveBeforeStmt[bid to idx].orEmpty()
+            val beforeLive = liveBeforeStmt[bid to idx]
             val beforePts = ptsBeforeStmt[bid to idx].orEmpty()
-            val survivingVar = beforeLive.firstOrNull { varKey ->
+            val survivingVar = findFirstLiveVar(beforeLive) { varKey ->
                 expandBodyOrigins(beforePts[varKey].orEmpty()).any { it is IrOrigin.StructSlot && it.fnId == fn.id && it.slotId == stmt.slotId }
             }
             if (survivingVar != null) {
@@ -2903,9 +3075,9 @@ object StorageAnalyzer {
             val siteId = "sbuf:${fn.id}:slot_${stmt.slotId}"
             val pt = cfg.pointOf.getValue(bid to idx)
             mutableSiteLivePts.getOrPut(siteId) { LinkedHashSet() }.add(pt)
-            val beforeLive = liveBeforeStmt[bid to idx].orEmpty()
+            val beforeLive = liveBeforeStmt[bid to idx]
             val beforePts = ptsBeforeStmt[bid to idx].orEmpty()
-            val survivingVar = beforeLive.firstOrNull { varKey ->
+            val survivingVar = findFirstLiveVar(beforeLive) { varKey ->
                 expandBodyOrigins(beforePts[varKey].orEmpty()).any { it is IrOrigin.ByteBufSlot && it.fnId == fn.id && it.slotId == stmt.slotId }
             }
             if (survivingVar != null) {
@@ -2926,9 +3098,9 @@ object StorageAnalyzer {
         for ((bid, idx, cr) in callSlotLocations) {
             val pt = cfg.pointOf.getValue(bid to idx)
             mutableSiteLivePts.getOrPut(cr.siteId) { LinkedHashSet() }.add(pt)
-            val beforeLive = liveBeforeStmt[bid to idx].orEmpty()
+            val beforeLive = liveBeforeStmt[bid to idx]
             val beforePts = ptsBeforeStmt[bid to idx].orEmpty()
-            val survivingVar = beforeLive.firstOrNull { varKey ->
+            val survivingVar = findFirstLiveVar(beforeLive) { varKey ->
                 expandBodyOrigins(beforePts[varKey].orEmpty()).any { it is IrOrigin.CallerResult && it.siteId == cr.siteId }
             }
             if (survivingVar != null) {
@@ -2980,12 +3152,15 @@ object StorageAnalyzer {
             return if (hasUnbounded) null else maxB
         }
 
+        val liveUnionBuf = BitSet(numRefVars)
         for (blk in cfg.reachableBlocks) {
             for (idx in blk.statements.indices) {
                 val pt = cfg.pointOf.getValue(blk.id to idx)
                 val ptsHere = ptsBeforeStmt[blk.id to idx].orEmpty()
-                val liveVarsHere = liveBeforeStmt[blk.id to idx].orEmpty() + liveAfterStmt[blk.id to idx].orEmpty()
-                for (vk in liveVarsHere) {
+                liveUnionBuf.clear()
+                liveBeforeStmt[blk.id to idx]?.let { liveUnionBuf.or(it) }
+                liveAfterStmt[blk.id to idx]?.let { liveUnionBuf.or(it) }
+                forEachLiveVar(liveUnionBuf) { vk ->
                     for (o in expandBodyOrigins(ptsHere[vk].orEmpty())) {
                         if (isPlannedFrameSite(o)) {
                             mutableSiteLivePts.getOrPut(o.originId) { LinkedHashSet() }.add(pt)
@@ -3174,8 +3349,8 @@ object StorageAnalyzer {
             // Record live points at terminator too & check Return escapes (including transitive embedded origins for C1!)
             val termPt = cfg.pointOf.getValue(blk.id to blk.statements.size)
             val termPts = ptsBeforeStmt[blk.id to blk.statements.size].orEmpty()
-            val termLiveVars = liveBeforeStmt[blk.id to blk.statements.size].orEmpty()
-            for (vk in termLiveVars) {
+            val termLiveVars = liveBeforeStmt[blk.id to blk.statements.size]
+            forEachLiveVar(termLiveVars) { vk ->
                 for (o in expandBodyOrigins(termPts[vk].orEmpty())) {
                     if (isPlannedFrameSite(o)) {
                         mutableSiteLivePts.getOrPut(o.originId) { LinkedHashSet() }.add(termPt)

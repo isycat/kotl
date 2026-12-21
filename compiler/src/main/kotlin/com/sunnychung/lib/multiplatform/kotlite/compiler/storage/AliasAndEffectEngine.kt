@@ -222,6 +222,7 @@ sealed interface EffectTerminator {
     data class Return(val valueVar: String?, override val span: SourceSpan) : EffectTerminator
     data class FaultExit(val reason: String, override val span: SourceSpan) : EffectTerminator
     data class CancelExit(val reason: String, override val span: SourceSpan) : EffectTerminator
+    data class Switch(val targetBlockIds: List<Int>, override val span: SourceSpan) : EffectTerminator
 }
 
 data class EffectBlock(
@@ -299,6 +300,16 @@ internal object CfgLoopDetector {
             }
         }
 
+        // Precompute predecessor adjacency list once in O(B + E)
+        val preds = LinkedHashMap<Int, MutableList<Int>>(reachable.size * 2)
+        for (u in reachable) {
+            for (v in succs[u].orEmpty()) {
+                if (v in reachable) {
+                    preds.getOrPut(v) { mutableListOf() }.add(u)
+                }
+            }
+        }
+
         // 2. Compute Tarjan SCCs on reachable CFG; any SCC with size > 1 or self-loop is a loop!
         val loopBlocks = LinkedHashSet<Int>()
         val loopBackEdges = LinkedHashSet<Pair<Int, Int>>()
@@ -322,7 +333,7 @@ internal object CfgLoopDetector {
                 }
                 // Identify nested inner loops by removing entry headers (nodes with incoming edges from outside sccSet, or entryId)
                 val headers = scc.filter { u ->
-                    u == entryId || reachable.any { p -> p !in sccSet && u in succs[p].orEmpty() }
+                    u == entryId || preds[u].orEmpty().any { p -> p !in sccSet }
                 }.toSet()
                 val innerNodes = sccSet - headers
                 if (innerNodes.isNotEmpty() && headers.isNotEmpty()) {
@@ -398,11 +409,48 @@ object AliasAndEffectEngine {
         val mustClearBeforeExit: Set<String> = emptySet(),
     )
 
+    private val SAFE_ACCESS_CODES = setOf(
+        StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
+        StorageDiagnosticCodes.ALIAS_OR_RETENTION_CONTRACT_VIOLATION,
+    )
+    private val RECLAMATION_CODES = setOf(
+        StorageDiagnosticCodes.OVERWRITTEN_CALLBACK_RETENTION,
+        StorageDiagnosticCodes.CROSS_LIFETIME_REFERENCE_CYCLE,
+        StorageDiagnosticCodes.FORGOTTEN_REPLACEABLE_SLOT,
+        StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
+    )
+    private val CAPACITY_CODES = setOf(
+        StorageDiagnosticCodes.UNBOUNDED_ALLOCATION,
+        StorageDiagnosticCodes.NESTED_UNBOUNDED_PAYLOAD,
+        StorageDiagnosticCodes.STORAGE_ARITHMETIC_OVERFLOW,
+        StorageDiagnosticCodes.STORAGE_CAPACITY_EXCEEDED,
+    )
+
+    internal fun reverseTopologicalOrder(
+        reachableFns: Collection<String>,
+        directCallees: Map<String, Set<String>>,
+    ): List<String> {
+        val visited = HashSet<String>(reachableFns.size * 2)
+        val order = ArrayList<String>(reachableFns.size)
+        fun dfs(fid: String) {
+            if (!visited.add(fid)) return
+            for (callee in directCallees[fid].orEmpty()) {
+                if (callee in reachableFns) dfs(callee)
+            }
+            order.add(fid)
+        }
+        for (fid in reachableFns) {
+            dfs(fid)
+        }
+        return order
+    }
+
     fun analyze(
         module: EffectModule,
         budgets: StorageBudgetConfig = StorageBudgetConfig(),
         contracts: Map<String, StorageBindingContract> = StandardStorageContracts.ALL,
         compilerFlags: List<String> = budgets.compilerFlags,
+        skipPlanAndFingerprints: Boolean = false,
     ): EffectVerificationResult {
         val diagnostics = mutableListOf<StorageDiagnostic>()
         val fnById = module.functions.associateBy { it.id }
@@ -649,6 +697,8 @@ object AliasAndEffectEngine {
         }
 
         // Monotone CFG fixed-point interprocedural summary computation (C2)
+        // Traverse in reverse topological order (callees before callers) so acyclic summaries converge in 1 pass.
+        val summaryOrder = reverseTopologicalOrder(reachableFns, directCallees)
         var summaryChanged = true
         var fixIter = 0
         while (summaryChanged && !limitExceeded) {
@@ -664,7 +714,7 @@ object AliasAndEffectEngine {
             }
             summaryChanged = false
 
-            for (fid in reachableFns) {
+            for (fid in summaryOrder) {
                 val fn = fnById.getValue(fid)
                 val (passSummary, converged) = summarizeFunctionMonotone(
                     fn = fn,
@@ -726,6 +776,20 @@ object AliasAndEffectEngine {
             siteOriginDesc = siteOriginDesc,
             diagnostics = diagnostics,
         )
+
+        if (skipPlanAndFingerprints) {
+            return EffectVerificationResult(
+                analysis = StorageAnalysisResult(
+                    passed = diagnostics.isEmpty(),
+                    plan = null,
+                    siteReports = emptyList(),
+                    diagnostics = diagnostics,
+                ),
+                aliasedMutableSites = aliasedMutableSites.mapValues { it.value.toSet() },
+                detectedIntraFrameCycles = intraFrameCycles,
+                functionContextCounts = contextsByFn.mapValues { it.value.size },
+            )
+        }
 
         // 4. Region layout, conflict-free scratch packing (H2), transitive scratch & stack peaks (H3), and exact budgets!
         val regions = mutableListOf<PlannedRegion>()
@@ -855,7 +919,7 @@ object AliasAndEffectEngine {
                                 false
                             } else {
                                 val intervalOverlap = !(lEnd < prev.liveStartPoint || prev.liveEndPoint < lStart)
-                                val ptsOverlap = (livePts intersect prevPts).isNotEmpty()
+                                val ptsOverlap = livePts.any { it in prevPts }
                                 intervalOverlap || ptsOverlap
                             }
                         }
@@ -1020,6 +1084,11 @@ object AliasAndEffectEngine {
 
         // M2: Match site diagnostics STRICTLY by explicit `diag.siteId == origin.siteId`!
         val plannedBySite = plannedAllocations.associateBy { it.siteId }
+        val diagsBySiteId = LinkedHashMap<String, MutableList<StorageDiagnostic>>()
+        for (d in diagnostics) {
+            val sid = d.siteId
+            if (sid != null) diagsBySiteId.getOrPut(sid) { mutableListOf() }.add(d)
+        }
         val hasError = diagnostics.isNotEmpty()
         for (origin in originsBySiteId.values) {
             val p = plannedBySite[origin.siteId]
@@ -1035,29 +1104,10 @@ object AliasAndEffectEngine {
                 StorageRegionKind.ITERATION_SCRATCH -> budgets.maxScratchBytes
                 else -> budgets.maxStackBytes
             }
-            val siteDiags = diagnostics.filter { it.siteId == origin.siteId }
-            val safeDiag = siteDiags.firstOrNull {
-                it.code in setOf(
-                    StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
-                    StorageDiagnosticCodes.ALIAS_OR_RETENTION_CONTRACT_VIOLATION,
-                )
-            }
-            val reclDiag = siteDiags.firstOrNull {
-                it.code in setOf(
-                    StorageDiagnosticCodes.OVERWRITTEN_CALLBACK_RETENTION,
-                    StorageDiagnosticCodes.CROSS_LIFETIME_REFERENCE_CYCLE,
-                    StorageDiagnosticCodes.FORGOTTEN_REPLACEABLE_SLOT,
-                    StorageDiagnosticCodes.ESCAPING_STORAGE_REFERENCE,
-                )
-            }
-            val capDiag = siteDiags.firstOrNull {
-                it.code in setOf(
-                    StorageDiagnosticCodes.UNBOUNDED_ALLOCATION,
-                    StorageDiagnosticCodes.NESTED_UNBOUNDED_PAYLOAD,
-                    StorageDiagnosticCodes.STORAGE_ARITHMETIC_OVERFLOW,
-                    StorageDiagnosticCodes.STORAGE_CAPACITY_EXCEEDED,
-                )
-            }
+            val siteDiags = diagsBySiteId[origin.siteId].orEmpty()
+            val safeDiag = siteDiags.firstOrNull { it.code in SAFE_ACCESS_CODES }
+            val reclDiag = siteDiags.firstOrNull { it.code in RECLAMATION_CODES }
+            val capDiag = siteDiags.firstOrNull { it.code in CAPACITY_CODES }
             val safeOk = safeDiag == null
             val reclOk = reclDiag == null
             val capOk = origin.totalBytes <= budgetLimit && capDiag == null
@@ -1266,6 +1316,11 @@ object AliasAndEffectEngine {
             is EffectTerminator.Return -> { h.writeByte(3); h.writeNullableString(t.valueVar) }
             is EffectTerminator.FaultExit -> { h.writeByte(4); h.writeString(t.reason) }
             is EffectTerminator.CancelExit -> { h.writeByte(5); h.writeString(t.reason) }
+            is EffectTerminator.Switch -> {
+                h.writeByte(6)
+                h.writeInt(t.targetBlockIds.size)
+                for (tid in t.targetBlockIds) h.writeInt(tid)
+            }
         }
     }
 
@@ -1279,6 +1334,7 @@ object AliasAndEffectEngine {
             succs[b.id] = when (val t = b.terminator) {
                 is EffectTerminator.Goto -> listOf(t.targetBlockId)
                 is EffectTerminator.Branch -> listOf(t.trueBlockId, t.falseBlockId)
+                is EffectTerminator.Switch -> t.targetBlockIds
                 else -> emptyList()
             }
         }
@@ -1329,25 +1385,35 @@ object AliasAndEffectEngine {
         val initPts = LinkedHashMap<String, Set<String>>()
         fn.paramNames.forEachIndexed { idx, p -> initPts[p] = setOf("param:$idx") }
 
-        val inPts = LinkedHashMap<Int, Map<String, Set<String>>>()
-        val outPts = LinkedHashMap<Int, Map<String, Set<String>>>()
+        val inPts = LinkedHashMap<Int, LinkedHashMap<String, LinkedHashSet<String>>>()
         val inCb = LinkedHashMap<Int, Map<String, Set<Pair<String, SourceSpan>>>>()
-        val outCb = LinkedHashMap<Int, Map<String, Set<Pair<String, SourceSpan>>>>()
         val inMustCleared = LinkedHashMap<Int, Set<String>>()
         val outMustCleared = LinkedHashMap<Int, Set<String>>()
         val inMayRegBeforeClear = LinkedHashMap<Int, Map<String, Set<Pair<String, SourceSpan>>>>()
         val outMayRegBeforeClear = LinkedHashMap<Int, Map<String, Set<Pair<String, SourceSpan>>>>()
-        inPts[entryId] = initPts
+        inPts[entryId] = LinkedHashMap<String, LinkedHashSet<String>>().also { m ->
+            for ((k, v) in initPts) m[k] = LinkedHashSet(v)
+        }
         inCb[entryId] = emptyMap()
         inMustCleared[entryId] = emptySet()
         inMayRegBeforeClear[entryId] = emptyMap()
 
-        fun joinStringMap(a: Map<String, Set<String>>?, b: Map<String, Set<String>>): Map<String, Set<String>> {
-            if (a == null) return b
-            val res = LinkedHashMap<String, MutableSet<String>>()
-            for ((k, v) in a) res.getOrPut(k) { LinkedHashSet() }.addAll(v)
-            for ((k, v) in b) res.getOrPut(k) { LinkedHashSet() }.addAll(v)
-            return res
+        fun joinStringMapInto(
+            target: LinkedHashMap<String, LinkedHashSet<String>>,
+            src: Map<String, Set<String>>,
+        ): Boolean {
+            var modified = false
+            for ((k, v) in src) {
+                if (v.isEmpty()) continue
+                val existing = target[k]
+                if (existing == null) {
+                    target[k] = LinkedHashSet(v)
+                    modified = true
+                } else if (existing.addAll(v)) {
+                    modified = true
+                }
+            }
+            return modified
         }
 
         fun joinCbMap(
@@ -1355,6 +1421,7 @@ object AliasAndEffectEngine {
             b: Map<String, Set<Pair<String, SourceSpan>>>,
         ): Map<String, Set<Pair<String, SourceSpan>>> {
             if (a == null) return b
+            if (b.isEmpty()) return a
             val res = LinkedHashMap<String, MutableSet<Pair<String, SourceSpan>>>()
             for ((k, v) in a) res.getOrPut(k) { LinkedHashSet() }.addAll(v)
             for ((k, v) in b) res.getOrPut(k) { LinkedHashSet() }.addAll(v)
@@ -1362,7 +1429,7 @@ object AliasAndEffectEngine {
         }
 
         fun meetMustSet(a: Set<String>?, b: Set<String>): Set<String> =
-            if (a == null) b else (a intersect b)
+            if (a == null) b else if (a.isEmpty() || b.isEmpty()) emptySet() else (a intersect b)
 
         var changed = true
         var iter = 0
@@ -1372,7 +1439,10 @@ object AliasAndEffectEngine {
             for (blk in reachableBlocks) {
                 val curPts = inPts[blk.id] ?: continue
                 val curCb = inCb[blk.id].orEmpty()
-                val pts = LinkedHashMap<String, Set<String>>(curPts)
+                val pts = LinkedHashMap<String, Set<String>>(curPts.size * 2)
+                for ((k, v) in curPts) {
+                    if (v.isNotEmpty()) pts[k] = v
+                }
                 val cb = LinkedHashMap<String, MutableSet<Pair<String, SourceSpan>>>()
                 for ((k, v) in curCb) cb[k] = v.toMutableSet()
                 val mustCleared = LinkedHashSet<String>(inMustCleared[blk.id].orEmpty())
@@ -1382,7 +1452,10 @@ object AliasAndEffectEngine {
                 for (op in blk.ops) {
                     when (op) {
                         is EffectOp.Alloc -> pts[op.destVar] = setOf(op.siteId)
-                        is EffectOp.Alias -> pts[op.destVar] = pts[op.sourceVar].orEmpty()
+                        is EffectOp.Alias -> {
+                            val srcPts = pts[op.sourceVar]
+                            if (srcPts.isNullOrEmpty()) pts.remove(op.destVar) else pts[op.destVar] = srcPts
+                        }
                         is EffectOp.LoadGlobal -> pts[op.destVar] = setOf("global:${op.globalId}")
                         is EffectOp.CreateCapturedCell -> pts[op.destVar] = setOf("cell:${op.cellId}")
                         is EffectOp.RegisterCallback -> {
@@ -1413,7 +1486,7 @@ object AliasAndEffectEngine {
                                             destSet += ra
                                         }
                                     }
-                                    pts[op.destVar] = destSet
+                                    if (destSet.isEmpty()) pts.remove(op.destVar) else pts[op.destVar] = destSet
                                 }
                                 for ((slot, entries) in cExt.mayRegisterBeforeMustClear) {
                                     if (slot !in mustCleared) {
@@ -1433,33 +1506,34 @@ object AliasAndEffectEngine {
                         else -> Unit
                     }
                 }
-                val nextCb: Map<String, Set<Pair<String, SourceSpan>>> = cb.mapValues { it.value.toSet() }
-                val nextMustCleared = mustCleared.toSet()
-                val nextMayRegBefore: Map<String, Set<Pair<String, SourceSpan>>> = mayRegBefore.mapValues { it.value.toSet() }
-                if (pts != outPts[blk.id] ||
-                    nextCb != outCb[blk.id] ||
-                    nextMustCleared != outMustCleared[blk.id] ||
-                    nextMayRegBefore != outMayRegBeforeClear[blk.id]
-                ) {
-                    outPts[blk.id] = pts
-                    outCb[blk.id] = nextCb
-                    outMustCleared[blk.id] = nextMustCleared
-                    outMayRegBeforeClear[blk.id] = nextMayRegBefore
-                    changed = true
-                }
+                val nextCb: Map<String, Set<Pair<String, SourceSpan>>> = if (cb.isEmpty()) emptyMap() else cb.mapValues { it.value.toSet() }
+                val nextMustCleared = if (mustCleared.isEmpty()) emptySet() else mustCleared.toSet()
+                val nextMayRegBefore: Map<String, Set<Pair<String, SourceSpan>>> = if (mayRegBefore.isEmpty()) emptyMap() else mayRegBefore.mapValues { it.value.toSet() }
+                outMustCleared[blk.id] = nextMustCleared
+                outMayRegBeforeClear[blk.id] = nextMayRegBefore
                 val succs = when (val t = blk.terminator) {
                     is EffectTerminator.Goto -> listOf(t.targetBlockId)
                     is EffectTerminator.Branch -> listOf(t.trueBlockId, t.falseBlockId)
+                    is EffectTerminator.Switch -> t.targetBlockIds
                     else -> emptyList()
                 }
                 for (s in succs) {
                     if (s !in loopInfo.reachableIds) continue
-                    val mPts = joinStringMap(inPts[s], pts)
+                    val targetPts = inPts[s]
+                    val ptsChanged = if (targetPts == null) {
+                        val m = LinkedHashMap<String, LinkedHashSet<String>>(pts.size * 2)
+                        for ((k, v) in pts) {
+                            if (v.isNotEmpty()) m[k] = LinkedHashSet(v)
+                        }
+                        inPts[s] = m
+                        true
+                    } else {
+                        joinStringMapInto(targetPts, pts)
+                    }
                     val mCb = joinCbMap(inCb[s], nextCb)
                     val mMust = meetMustSet(inMustCleared[s], nextMustCleared)
                     val mMayReg = joinCbMap(inMayRegBeforeClear[s], nextMayRegBefore)
-                    if (mPts != inPts[s] || mCb != inCb[s] || mMust != inMustCleared[s] || mMayReg != inMayRegBeforeClear[s]) {
-                        inPts[s] = mPts
+                    if (ptsChanged || mCb != inCb[s] || mMust != inMustCleared[s] || mMayReg != inMayRegBeforeClear[s]) {
                         inCb[s] = mCb
                         inMustCleared[s] = mMust
                         inMayRegBeforeClear[s] = mMayReg
@@ -1612,7 +1686,7 @@ object AliasAndEffectEngine {
                     exitMustCleared = if (exitMustCleared == null) blkMustCleared else (exitMustCleared intersect blkMustCleared)
                 }
                 is EffectTerminator.FaultExit, is EffectTerminator.CancelExit -> hasFailure = true
-                is EffectTerminator.Goto, is EffectTerminator.Branch -> Unit
+                is EffectTerminator.Goto, is EffectTerminator.Branch, is EffectTerminator.Switch -> Unit
             }
         }
 
@@ -2274,7 +2348,7 @@ object AliasAndEffectEngine {
                             }
                         }
                     }
-                    is EffectTerminator.Branch -> Unit
+                    is EffectTerminator.Branch, is EffectTerminator.Switch -> Unit
                 }
             }
 
@@ -2303,6 +2377,7 @@ object AliasAndEffectEngine {
                 val succs = when (val t = blk.terminator) {
                     is EffectTerminator.Goto -> listOf(t.targetBlockId)
                     is EffectTerminator.Branch -> listOf(t.trueBlockId, t.falseBlockId)
+                    is EffectTerminator.Switch -> t.targetBlockIds
                     else -> emptyList()
                 }
                 for (s in succs) {
@@ -2374,6 +2449,7 @@ object AliasAndEffectEngine {
                 val succs = when (val t = blk.terminator) {
                     is EffectTerminator.Goto -> listOf(t.targetBlockId)
                     is EffectTerminator.Branch -> listOf(t.trueBlockId, t.falseBlockId)
+                    is EffectTerminator.Switch -> t.targetBlockIds
                     else -> emptyList()
                 }
                 for (s in succs) out.addAll(liveInBlk[s].orEmpty())

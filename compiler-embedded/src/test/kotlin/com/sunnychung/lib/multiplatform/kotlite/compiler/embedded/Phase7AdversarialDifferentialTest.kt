@@ -141,7 +141,8 @@ class Phase7AdversarialDifferentialTest {
                 val b = 100000000000L
                 val s = "a=${'$'}a,b=${'$'}b"
                 writeLog(s)
-                val q = a / 7
+                val d = ticksMs() + 7
+                val q = a / d
                 return q
             }
             """.trimIndent(),
@@ -155,6 +156,7 @@ class Phase7AdversarialDifferentialTest {
         assertTrue("kotl_div_i32" in unit.emittedHelperSymbols, "Got ${unit.emittedHelperSymbols}")
         assertTrue("kotl_fmt_u32" in unit.helperCallEdges["kotl_fmt_i32"].orEmpty(), "Missing kotl_fmt_i32 -> kotl_fmt_u32")
         assertTrue("kotl_fmt_u64" in unit.helperCallEdges["kotl_fmt_i64"].orEmpty(), "Missing kotl_fmt_i64 -> kotl_fmt_u64")
+        assertTrue("kotl_fmt_u32" in unit.helperCallEdges["kotl_fmt_u64"].orEmpty(), "Missing kotl_fmt_u64 -> kotl_fmt_u32")
         assertTrue("kotl_fault" in unit.helperCallEdges["kotl_div_i32"].orEmpty(), "Missing kotl_div_i32 -> kotl_fault")
         assertFalse("kotl_fmt_fake" in unit.emittedHelperSymbols)
     }

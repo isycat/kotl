@@ -1054,6 +1054,12 @@ object PostLinkEvidenceVerifier {
                         if (t.trueBlockId in blockById && visitedBlocks.add(t.trueBlockId)) bq.addLast(t.trueBlockId)
                         if (t.falseBlockId in blockById && visitedBlocks.add(t.falseBlockId)) bq.addLast(t.falseBlockId)
                     }
+                    is IrTerminator.Switch -> {
+                        for ((_, targetId) in t.cases) {
+                            if (targetId in blockById && visitedBlocks.add(targetId)) bq.addLast(targetId)
+                        }
+                        if (t.defaultBlockId in blockById && visitedBlocks.add(t.defaultBlockId)) bq.addLast(t.defaultBlockId)
+                    }
                     else -> Unit
                 }
             }

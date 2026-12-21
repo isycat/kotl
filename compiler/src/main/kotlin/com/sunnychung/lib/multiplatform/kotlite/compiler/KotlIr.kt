@@ -302,6 +302,7 @@ sealed interface IrExpr {
         val array: IrAtom,
         val index: IrAtom,
         override val span: SourceSpan,
+        val boundsChecked: Boolean = true,
     ) : IrExpr {
         override val type: IrType = IrType.I32
     }
@@ -326,7 +327,7 @@ sealed interface IrExpr {
     /** Unwraps [operand] (`Nullable(T)`); if [checked] is true, traps `KOTL_FAULT_NULL_POINTER` on null. */
     data class UnwrapNullable(
         val operand: IrAtom,
-        val checked: Boolean,
+        val checked: Boolean = true,
         override val span: SourceSpan,
     ) : IrExpr {
         override val type: IrType get() = (operand.type as IrType.Nullable).inner
@@ -446,6 +447,7 @@ sealed interface IrStmt {
         val length: Int,
         val destTempId: Int,
         override val span: SourceSpan,
+        val skipZeroInit: Boolean = false,
     ) : IrStmt
 
     data class ArraySet(
@@ -453,6 +455,7 @@ sealed interface IrStmt {
         val index: IrAtom,
         val value: IrAtom,
         override val span: SourceSpan,
+        val boundsChecked: Boolean = true,
     ) : IrStmt
 
     /**
@@ -557,6 +560,13 @@ sealed interface IrTerminator {
     data class Fault(
         val kind: IrFaultKind,
         val detail: String,
+        override val span: SourceSpan,
+    ) : IrTerminator
+
+    data class Switch(
+        val subject: IrAtom,
+        val cases: List<Pair<Long, Int>>,
+        val defaultBlockId: Int,
         override val span: SourceSpan,
     ) : IrTerminator
 }

@@ -77,6 +77,8 @@ data class DesktopRunResult(
  */
 object DesktopCRunner {
 
+    private val UNIT_NAME_REGEX = Regex("^[A-Za-z0-9_-]+$")
+
     fun compileAndRun(
         unit: EmittedC11Unit,
         mode: DesktopCompilerMode,
@@ -85,7 +87,7 @@ object DesktopCRunner {
         workDir: Path? = null,
     ): DesktopRunResult {
         val ownTemp = workDir == null
-        require(Regex("^[A-Za-z0-9_-]+$").matches(unit.unitName)) {
+        require(UNIT_NAME_REGEX.matches(unit.unitName)) {
             "Invalid unitName '${unit.unitName}': must match ^[A-Za-z0-9_-]+$"
         }
         val dir = workDir ?: Files.createTempDirectory("kotl-desktop-c-")

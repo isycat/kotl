@@ -76,16 +76,21 @@ object ReachabilityPruner {
             markFn(entryId, "entry root")
         }
 
-        val activeModules = LinkedHashSet<String>()
-        for (entryId in entryFunctionIds) {
-            fnById[entryId]?.moduleId?.let { activeModules += it }
+        val impureGlobalsByModule = LinkedHashMap<String, MutableList<IrGlobal>>()
+        for (g in module.globals) {
+            if (g.initFunctionId != null) {
+                impureGlobalsByModule.getOrPut(g.moduleId) { mutableListOf() }.add(g)
+            }
         }
+        val activeModules = LinkedHashSet<String>()
+
+        lateinit var activateModule: (String) -> Unit
 
         fun markGlobal(globalId: String, reason: String) {
             val g = globalById[globalId] ?: return
             if (globalId !in reachedGlobals) {
                 reachedGlobals[globalId] = reason
-                activeModules += g.moduleId
+                activateModule(g.moduleId)
                 scanType(g.type, "global $globalId")
                 val constInit = g.constantInit
                 if (constInit is IrAtom.ConstStr) reachedLiteralIds += constInit.literalId
@@ -94,6 +99,23 @@ object ReachabilityPruner {
                     markFn(initFnId, "initializer of reachable global $globalId")
                 }
             }
+        }
+
+        activateModule = { modId: String ->
+            if (activeModules.add(modId)) {
+                val impure = impureGlobalsByModule[modId]
+                if (impure != null) {
+                    for (g in impure) {
+                        if (g.id !in reachedGlobals) {
+                            markGlobal(g.id, "impure/non-constant initializer root in active module '${g.moduleId}'")
+                        }
+                    }
+                }
+            }
+        }
+
+        for (entryId in entryFunctionIds) {
+            fnById[entryId]?.moduleId?.let { activateModule(it) }
         }
 
         fun scanAtom(atom: IrAtom?, referrer: String) {
@@ -147,20 +169,10 @@ object ReachabilityPruner {
             }
         }
 
-        fun enqueueImpureGlobalsInActiveModules() {
-            for (g in module.globals) {
-                if (g.id !in reachedGlobals && g.initFunctionId != null && g.moduleId in activeModules) {
-                    markGlobal(g.id, "impure/non-constant initializer root in active module '${g.moduleId}'")
-                }
-            }
-        }
-
-        enqueueImpureGlobalsInActiveModules()
-
         while (worklist.isNotEmpty()) {
             val fnId = worklist.removeFirst()
             val fn = fnById.getValue(fnId)
-            activeModules += fn.moduleId
+            activateModule(fn.moduleId)
             scanType(fn.returnType, "return of $fnId")
             fn.params.forEach { scanType(it.type, "param of $fnId") }
             fn.locals.forEach { scanType(it.type, "local of $fnId") }
@@ -230,9 +242,9 @@ object ReachabilityPruner {
                     is IrTerminator.Branch -> scanAtom(term.condition, fnId)
                     is IrTerminator.Return -> scanAtom(term.value, fnId)
                     is IrTerminator.Fault -> Unit
+                    is IrTerminator.Switch -> scanAtom(term.subject, fnId)
                 }
             }
-            enqueueImpureGlobalsInActiveModules()
         }
 
         val entryDesc = entryFunctionIds.sorted().joinToString(", ")

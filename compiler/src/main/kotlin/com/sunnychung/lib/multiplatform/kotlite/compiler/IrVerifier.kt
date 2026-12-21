@@ -1,6 +1,7 @@
 package com.sunnychung.lib.multiplatform.kotlite.compiler
 
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.SourceSpan
+import java.util.BitSet
 
 /**
  * Independent structural, type, definite-assignment, array-bounds, array-immutability,
@@ -498,10 +499,39 @@ object IrVerifier {
             }
         }
 
+        val numTemps = fn.temps.size
+        val numLocals = fn.locals.size
+        val tempsContiguous = fn.temps.indices.all { fn.temps[it].id == it }
+        val localsContiguous = fn.locals.indices.all { fn.locals[it].id == it }
+        val tempBitIndex: (Int) -> Int = if (tempsContiguous) {
+            { id: Int -> if (id in 0 until numTemps) id else -1 }
+        } else {
+            val m = HashMap<Int, Int>(numTemps * 2)
+            fn.temps.forEachIndexed { idx, t -> m[t.id] = idx };
+            { id: Int -> m[id] ?: -1 }
+        }
+        val localBitIndex: (Int) -> Int = if (localsContiguous) {
+            { id: Int -> if (id in 0 until numLocals) id else -1 }
+        } else {
+            val m = HashMap<Int, Int>(numLocals * 2)
+            fn.locals.forEachIndexed { idx, l -> m[l.id] = idx };
+            { id: Int -> m[id] ?: -1 }
+        }
+
+        fun markTempDef(bs: BitSet, tempId: Int) {
+            val bi = tempBitIndex(tempId)
+            if (bi >= 0) bs.set(bi)
+        }
+
+        fun markLocalDef(bs: BitSet, localId: Int) {
+            val bi = localBitIndex(localId)
+            if (bi >= 0) bs.set(bi)
+        }
+
         fun checkAtom(
             atom: IrAtom,
-            definedTemps: Set<Int>,
-            definedLocals: Set<Int>,
+            definedTemps: BitSet,
+            definedLocals: BitSet,
             checkDefiniteAssign: Boolean,
             blockId: Int,
             span: SourceSpan,
@@ -555,7 +585,8 @@ object IrVerifier {
                                 message = "Temp t_${atom.tempId} declared as ${declared.displayName} but referenced as ${atom.type.displayName}",
                             )
                         }
-                        if (checkDefiniteAssign && atom.tempId !in definedTemps) {
+                        val bi = tempBitIndex(atom.tempId)
+                        if (checkDefiniteAssign && (bi < 0 || !definedTemps.get(bi))) {
                             errors += IrVerificationError(
                                 code = "KOTL-IRV-UNDEF-TEMP",
                                 functionId = fn.id,
@@ -606,7 +637,8 @@ object IrVerifier {
                                 message = "Local '${local.name}' has type ${local.type.displayName} but referenced as ${atom.type.displayName}",
                             )
                         }
-                        if (checkDefiniteAssign && atom.localId !in definedLocals) {
+                        val bi = localBitIndex(atom.localId)
+                        if (checkDefiniteAssign && (bi < 0 || !definedLocals.get(bi))) {
                             errors += IrVerificationError(
                                 code = "KOTL-IRV-UNDEF-LOCAL",
                                 functionId = fn.id,
@@ -640,10 +672,11 @@ object IrVerifier {
             }
         }
 
-        // Compute reachable blocks and predecessors from entry block.
+        // Compute reachable blocks, predecessors, and successors from entry block.
         val entryId = fn.blocks.first().id
         val reachable = LinkedHashSet<Int>()
-        val predecessors = LinkedHashMap<Int, MutableList<Int>>()
+        val predecessors = LinkedHashMap<Int, MutableSet<Int>>()
+        val successors = LinkedHashMap<Int, MutableSet<Int>>()
         val queue = ArrayDeque<Int>()
         reachable += entryId
         queue.addLast(entryId)
@@ -659,7 +692,8 @@ object IrVerifier {
                 )
                 return
             }
-            predecessors.getOrPut(to) { mutableListOf() }.add(from)
+            predecessors.getOrPut(to) { LinkedHashSet() }.add(from)
+            successors.getOrPut(from) { LinkedHashSet() }.add(to)
             if (reachable.add(to)) {
                 queue.addLast(to)
             }
@@ -673,6 +707,12 @@ object IrVerifier {
                 is IrTerminator.Branch -> {
                     addEdge(bid, term.trueBlockId, term.span)
                     addEdge(bid, term.falseBlockId, term.span)
+                }
+                is IrTerminator.Switch -> {
+                    for ((_, target) in term.cases) {
+                        addEdge(bid, target, term.span)
+                    }
+                    addEdge(bid, term.defaultBlockId, term.span)
                 }
                 is IrTerminator.Return, is IrTerminator.Fault -> Unit
             }
@@ -690,69 +730,139 @@ object IrVerifier {
             }
         }
 
-        // Forward definite-assignment dataflow on reachable blocks for temps & locals.
-        val allTempIds = tempTypes.keys
-        val allLocalIds = localById.keys
-        val outTemps = LinkedHashMap<Int, Set<Int>>()
-        val outLocals = LinkedHashMap<Int, Set<Int>>()
-        val inTemps = LinkedHashMap<Int, Set<Int>>()
-        val inLocals = LinkedHashMap<Int, Set<Int>>()
-        for (bid in reachable) {
-            outTemps[bid] = allTempIds
-            outLocals[bid] = allLocalIds
+        // Compute RPO order on reachable blocks for fast BitSet definite-assignment dataflow.
+        val postOrder = ArrayList<Int>(reachable.size)
+        val dfsVisited = HashSet<Int>(reachable.size * 2)
+        val dfsStack = ArrayList<Pair<Int, Iterator<Int>>>()
+        dfsVisited.add(entryId)
+        dfsStack.add(entryId to successors[entryId].orEmpty().iterator())
+        while (dfsStack.isNotEmpty()) {
+            val top = dfsStack[dfsStack.lastIndex]
+            if (top.second.hasNext()) {
+                val nxt = top.second.next()
+                if (dfsVisited.add(nxt)) {
+                    dfsStack.add(nxt to successors[nxt].orEmpty().iterator())
+                }
+            } else {
+                dfsStack.removeAt(dfsStack.lastIndex)
+                postOrder.add(top.first)
+            }
+        }
+        val rpo = postOrder.asReversed()
+        val nReach = rpo.size
+        val rpoIndex = HashMap<Int, Int>(nReach * 2)
+        for (i in 0 until nReach) {
+            rpoIndex[rpo[i]] = i
+        }
+        val predIdx = Array(nReach) { i ->
+            val ps = predecessors[rpo[i]].orEmpty()
+            val arr = IntArray(ps.size)
+            var k = 0
+            for (p in ps) {
+                val pi = rpoIndex[p]
+                if (pi != null) arr[k++] = pi
+            }
+            if (k == arr.size) arr else arr.copyOf(k)
+        }
+        val succIdx = Array(nReach) { i ->
+            val ss = successors[rpo[i]].orEmpty()
+            val arr = IntArray(ss.size)
+            var k = 0
+            for (s in ss) {
+                val si = rpoIndex[s]
+                if (si != null) arr[k++] = si
+            }
+            if (k == arr.size) arr else arr.copyOf(k)
         }
 
-        val maxIters = reachable.size * 4 + 16
-        var changed = true
-        var iter = 0
-        while (changed && iter < maxIters) {
-            changed = false
-            iter++
-            for (bid in reachable) {
-                val preds = predecessors[bid].orEmpty().filter { it in reachable }
-                val curInT = if (bid == entryId) {
-                    emptySet()
-                } else {
-                    preds.map { outTemps.getValue(it) }.reduceOrNull { a, b -> a intersect b } ?: emptySet()
-                }
-                val curInL = if (bid == entryId) {
-                    emptySet()
-                } else {
-                    preds.map { outLocals.getValue(it) }.reduceOrNull { a, b -> a intersect b } ?: emptySet()
-                }
-                inTemps[bid] = curInT
-                inLocals[bid] = curInL
-
-                val tSet = curInT.toMutableSet()
-                val lSet = curInL.toMutableSet()
-                for (stmt in blockById.getValue(bid).statements) {
-                    when (stmt) {
-                        is IrStmt.EvalTemp -> tSet += stmt.tempId
-                        is IrStmt.AssignTemp -> tSet += stmt.tempId
-                        is IrStmt.StoreLocal -> lSet += stmt.localId
-                        is IrStmt.AllocIntArray -> tSet += stmt.destTempId
-                        is IrStmt.AllocStruct -> tSet += stmt.destTempId
-                        is IrStmt.FormatString -> tSet += stmt.destTempId
-                        is IrStmt.Call -> stmt.destTempId?.let { tSet += it }
-                        is IrStmt.IntrinsicCall -> stmt.destTempId?.let { tSet += it }
-                        is IrStmt.StoreGlobal,
-                        is IrStmt.ArraySet,
-                        is IrStmt.FieldSet,
-                        is IrStmt.StoreCell,
-                        is IrStmt.RegisterCallback,
-                        is IrStmt.DispatchCallback,
-                        is IrStmt.ClearCallback,
-                        -> Unit
-                    }
-                }
-                if (tSet != outTemps[bid] || lSet != outLocals[bid]) {
-                    outTemps[bid] = tSet
-                    outLocals[bid] = lSet
-                    changed = true
+        // Precompute per-block gen BitSets once.
+        val genT = Array(nReach) { BitSet(numTemps) }
+        val genL = Array(nReach) { BitSet(numLocals) }
+        for (i in 0 until nReach) {
+            val gT = genT[i]
+            val gL = genL[i]
+            for (stmt in blockById.getValue(rpo[i]).statements) {
+                when (stmt) {
+                    is IrStmt.EvalTemp -> markTempDef(gT, stmt.tempId)
+                    is IrStmt.AssignTemp -> markTempDef(gT, stmt.tempId)
+                    is IrStmt.StoreLocal -> markLocalDef(gL, stmt.localId)
+                    is IrStmt.AllocIntArray -> markTempDef(gT, stmt.destTempId)
+                    is IrStmt.AllocStruct -> markTempDef(gT, stmt.destTempId)
+                    is IrStmt.FormatString -> markTempDef(gT, stmt.destTempId)
+                    is IrStmt.Call -> stmt.destTempId?.let { markTempDef(gT, it) }
+                    is IrStmt.IntrinsicCall -> stmt.destTempId?.let { markTempDef(gT, it) }
+                    is IrStmt.StoreGlobal,
+                    is IrStmt.ArraySet,
+                    is IrStmt.FieldSet,
+                    is IrStmt.StoreCell,
+                    is IrStmt.RegisterCallback,
+                    is IrStmt.DispatchCallback,
+                    is IrStmt.ClearCallback,
+                    -> Unit
                 }
             }
         }
-        if (changed) {
+
+        // Forward definite-assignment BitSet dataflow in RPO with dirty worklist.
+        val allT = BitSet(numTemps).apply { set(0, numTemps) }
+        val allL = BitSet(numLocals).apply { set(0, numLocals) }
+        val inT = Array(nReach) { BitSet(numTemps) }
+        val inL = Array(nReach) { BitSet(numLocals) }
+        val outT = Array(nReach) { allT.clone() as BitSet }
+        val outL = Array(nReach) { allL.clone() as BitSet }
+        val tmpT = BitSet(numTemps)
+        val tmpL = BitSet(numLocals)
+        val dirty = BooleanArray(nReach) { true }
+
+        val maxIters = nReach * 4 + 16
+        var anyDirty = true
+        var iter = 0
+        while (anyDirty && iter < maxIters) {
+            anyDirty = false
+            iter++
+            for (i in 0 until nReach) {
+                if (!dirty[i]) continue
+                dirty[i] = false
+                val curInT = inT[i]
+                val curInL = inL[i]
+                if (rpo[i] == entryId) {
+                    curInT.clear()
+                    curInL.clear()
+                } else {
+                    val ps = predIdx[i]
+                    if (ps.isEmpty()) {
+                        curInT.clear()
+                        curInL.clear()
+                    } else {
+                        curInT.clear()
+                        curInT.or(outT[ps[0]])
+                        curInL.clear()
+                        curInL.or(outL[ps[0]])
+                        for (k in 1 until ps.size) {
+                            curInT.and(outT[ps[k]])
+                            curInL.and(outL[ps[k]])
+                        }
+                    }
+                }
+                tmpT.clear()
+                tmpT.or(curInT)
+                tmpT.or(genT[i])
+                tmpL.clear()
+                tmpL.or(curInL)
+                tmpL.or(genL[i])
+                if (tmpT != outT[i] || tmpL != outL[i]) {
+                    outT[i].clear()
+                    outT[i].or(tmpT)
+                    outL[i].clear()
+                    outL[i].or(tmpL)
+                    for (s in succIdx[i]) {
+                        dirty[s] = true
+                        if (s <= i) anyDirty = true
+                    }
+                }
+            }
+        }
+        if (anyDirty) {
             errors += IrVerificationError(
                 code = "KOTL-IRV-DATAFLOW-DIVERGED",
                 functionId = fn.id,
@@ -765,14 +875,15 @@ object IrVerifier {
         // Verify statements and terminators across ALL blocks.
         for (blk in fn.blocks) {
             val bid = blk.id
-            val isReachable = bid in reachable
-            val defT = if (isReachable) inTemps.getValue(bid).toMutableSet() else mutableSetOf()
-            val defL = if (isReachable) inLocals.getValue(bid).toMutableSet() else mutableSetOf()
+            val rIdx = rpoIndex[bid]
+            val isReachable = rIdx != null
+            val defT = if (rIdx != null) (inT[rIdx].clone() as BitSet) else BitSet(numTemps)
+            val defL = if (rIdx != null) (inL[rIdx].clone() as BitSet) else BitSet(numLocals)
 
             for (stmt in blk.statements) {
                 when (stmt) {
                     is IrStmt.EvalTemp -> {
-                        verifyExpr(stmt.expr, defT, defL, isReachable, bid, localById, structById, ::checkAtom, fn.id, errors)
+                        verifyExpr(stmt.expr, defT, defL, isReachable, bid, localById, localBitIndex, structById, ::checkAtom, fn.id, errors)
                         val declType = tempTypes[stmt.tempId]
                         if (declType == null) {
                             errors += IrVerificationError(
@@ -791,7 +902,7 @@ object IrVerifier {
                                 message = "EvalTemp t_${stmt.tempId} type mismatch: expr=${stmt.expr.type.displayName}, stmt=${stmt.type.displayName}, decl=${declType.displayName}",
                             )
                         }
-                        defT += stmt.tempId
+                        markTempDef(defT, stmt.tempId)
                     }
                     is IrStmt.AssignTemp -> {
                         checkAtom(stmt.value, defT, defL, isReachable, bid, stmt.span)
@@ -813,7 +924,7 @@ object IrVerifier {
                                 message = "Cannot assign ${stmt.value.type.displayName} to temp t_${stmt.tempId} (${declType.displayName})",
                             )
                         }
-                        defT += stmt.tempId
+                        markTempDef(defT, stmt.tempId)
                     }
                     is IrStmt.StoreLocal -> {
                         checkAtom(stmt.value, defT, defL, isReachable, bid, stmt.span)
@@ -835,7 +946,7 @@ object IrVerifier {
                                 message = "Cannot store ${stmt.value.type.displayName} into local '${local.name}' (${local.type.displayName})",
                             )
                         }
-                        defL += stmt.localId
+                        markLocalDef(defL, stmt.localId)
                     }
                     is IrStmt.StoreGlobal -> {
                         checkAtom(stmt.value, defT, defL, isReachable, bid, stmt.span)
@@ -887,7 +998,7 @@ object IrVerifier {
                                 message = "AllocIntArray dest t_${stmt.destTempId} must have IntArray type",
                             )
                         }
-                        defT += stmt.destTempId
+                        markTempDef(defT, stmt.destTempId)
                     }
                     is IrStmt.ArraySet -> {
                         checkAtom(stmt.array, defT, defL, isReachable, bid, stmt.span)
@@ -964,7 +1075,7 @@ object IrVerifier {
                                 message = "AllocStruct dest t_${stmt.destTempId} must be StructRef(${stmt.structId}), got ${declType?.displayName}",
                             )
                         }
-                        defT += stmt.destTempId
+                        markTempDef(defT, stmt.destTempId)
                     }
                     is IrStmt.FieldSet -> {
                         checkAtom(stmt.target, defT, defL, isReachable, bid, stmt.span)
@@ -1033,7 +1144,7 @@ object IrVerifier {
                                 message = "FormatString dest t_${stmt.destTempId} must be StrView, got ${declType?.displayName}",
                             )
                         }
-                        defT += stmt.destTempId
+                        markTempDef(defT, stmt.destTempId)
                     }
                     is IrStmt.RegisterCallback -> {
                         stmt.capturedAtoms.forEach { checkAtom(it, defT, defL, isReachable, bid, stmt.span) }
@@ -1205,7 +1316,7 @@ object IrVerifier {
                                     message = "Call dest temp t_${stmt.destTempId} type mismatch with ${stmt.returnType.displayName}",
                                 )
                             }
-                            defT += stmt.destTempId
+                            markTempDef(defT, stmt.destTempId)
                         }
                     }
                     is IrStmt.IntrinsicCall -> {
@@ -1262,7 +1373,7 @@ object IrVerifier {
                                     message = "Intrinsic dest temp t_${stmt.destTempId} type mismatch with ${stmt.returnType.displayName}",
                                 )
                             }
-                            defT += stmt.destTempId
+                            markTempDef(defT, stmt.destTempId)
                         }
                     }
                 }
@@ -1317,19 +1428,68 @@ object IrVerifier {
                     }
                 }
                 is IrTerminator.Fault -> Unit
+                is IrTerminator.Switch -> {
+                    checkAtom(term.subject, defT, defL, isReachable, bid, term.span)
+                    if (!term.subject.type.isInteger()) {
+                        errors += IrVerificationError(
+                            code = "KOTL-IRV-SWITCH-SUBJ",
+                            functionId = fn.id,
+                            blockId = bid,
+                            span = term.span,
+                            message = "Switch subject must be an integer type, got ${term.subject.type.displayName}",
+                        )
+                    }
+                    val seenKeys = HashSet<Long>(term.cases.size * 2)
+                    for ((k, _) in term.cases) {
+                        if (!seenKeys.add(k)) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-SWITCH-DUP-CASE",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = term.span,
+                                message = "Switch has duplicate case key $k",
+                            )
+                        }
+                        val outOfRange = when (term.subject.type) {
+                            IrType.I32 -> k < Int.MIN_VALUE.toLong() || k > Int.MAX_VALUE.toLong()
+                            IrType.U32 -> k < 0L || k > 0xFFFF_FFFFL
+                            else -> false
+                        }
+                        if (outOfRange) {
+                            errors += IrVerificationError(
+                                code = "KOTL-IRV-SWITCH-RANGE",
+                                functionId = fn.id,
+                                blockId = bid,
+                                span = term.span,
+                                message = "Switch case key $k out of range for ${term.subject.type.displayName}",
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 
+    private fun isDirectEqCompatible(lt: IrType, rt: IrType): Boolean = when {
+        lt.isScalarValue() && lt == rt -> true
+        lt is IrType.StructRef && lt == rt -> true
+        lt is IrType.StructVal && lt == rt -> true
+        lt is IrType.IntArray && rt is IrType.IntArray -> true
+        lt is IrType.StrView && rt is IrType.StrView -> true
+        lt is IrType.Nullable && rt is IrType.Nullable -> isDirectEqCompatible(lt.inner, rt.inner)
+        else -> false
+    }
+
     private fun verifyExpr(
         expr: IrExpr,
-        defT: Set<Int>,
-        defL: Set<Int>,
+        defT: BitSet,
+        defL: BitSet,
         checkDefiniteAssign: Boolean,
         blockId: Int,
         localById: Map<Int, IrLocal>,
+        localBitIndex: (Int) -> Int,
         structById: Map<String, IrStructDef>,
-        checkAtom: (IrAtom, Set<Int>, Set<Int>, Boolean, Int, SourceSpan) -> Unit,
+        checkAtom: (IrAtom, BitSet, BitSet, Boolean, Int, SourceSpan) -> Unit,
         fnId: String,
         errors: MutableList<IrVerificationError>,
     ) {
@@ -1361,9 +1521,7 @@ object IrVerifier {
                     IrBinaryOp.ADD, IrBinaryOp.SUB, IrBinaryOp.MUL, IrBinaryOp.DIV, IrBinaryOp.REM ->
                         lt.isInteger() && lt == rt && expr.type == lt
                     IrBinaryOp.EQ, IrBinaryOp.NE ->
-                        ((lt.isScalarValue() && lt == rt) ||
-                            (lt is IrType.StructRef && lt == rt) ||
-                            (lt is IrType.IntArray && rt is IrType.IntArray)) && expr.type === IrType.BOOL
+                        isDirectEqCompatible(lt, rt) && expr.type === IrType.BOOL
                     IrBinaryOp.LT, IrBinaryOp.LE, IrBinaryOp.GT, IrBinaryOp.GE ->
                         lt.isInteger() && lt == rt && expr.type === IrType.BOOL
                     IrBinaryOp.SHL, IrBinaryOp.SHR ->
@@ -1507,14 +1665,17 @@ object IrVerifier {
                         span = expr.span,
                         message = "AddrOfLocal lv_${expr.localId} undeclared or type mismatch with ${expr.innerType.displayName}",
                     )
-                } else if (checkDefiniteAssign && expr.localId !in defL) {
-                    errors += IrVerificationError(
-                        code = "KOTL-IRV-UNDEF-LOCAL",
-                        functionId = fnId,
-                        blockId = blockId,
-                        span = expr.span,
-                        message = "AddrOfLocal takes address of local '${local.name}' (lv_${local.id}) before definite assignment",
-                    )
+                } else {
+                    val bi = localBitIndex(expr.localId)
+                    if (checkDefiniteAssign && (bi < 0 || !defL.get(bi))) {
+                        errors += IrVerificationError(
+                            code = "KOTL-IRV-UNDEF-LOCAL",
+                            functionId = fnId,
+                            blockId = blockId,
+                            span = expr.span,
+                            message = "AddrOfLocal takes address of local '${local.name}' (lv_${local.id}) before definite assignment",
+                        )
+                    }
                 }
             }
             is IrExpr.LoadCell -> {

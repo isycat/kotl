@@ -595,18 +595,23 @@ object StorageAbi {
             }
         }
         is IrType.Nullable -> {
-            // `struct { bool has_value; T value; }`
-            val innerLay = layoutOfInternal(type.inner, pointerSizeBytes, pointerAlignmentBytes, structById, visitingStructs)
-            if (innerLay.sizeBytes == 0L) {
-                AbiTypeLayout(1L, 1L)
+            if (type.inner is IrType.StructRef) {
+                // Null-pointer niche: `kotl_struct_N_t *` with NULL representing Kotlin null.
+                AbiTypeLayout(pointerSizeBytes, pointerAlignmentBytes)
             } else {
-                val align = maxOf(1L, innerLay.alignmentBytes)
-                val valOffset = StorageMath.checkedAlignUp(1L, align, null, "Nullable value offset")
-                val rawSize = StorageMath.checkedAdd(valOffset, innerLay.sizeBytes, null, "Nullable size")
-                AbiTypeLayout(
-                    sizeBytes = StorageMath.checkedAlignUp(rawSize, align, null, "Nullable tail padding"),
-                    alignmentBytes = align,
-                )
+                // `struct { bool has_value; T value; }`
+                val innerLay = layoutOfInternal(type.inner, pointerSizeBytes, pointerAlignmentBytes, structById, visitingStructs)
+                if (innerLay.sizeBytes == 0L) {
+                    AbiTypeLayout(1L, 1L)
+                } else {
+                    val align = maxOf(1L, innerLay.alignmentBytes)
+                    val valOffset = StorageMath.checkedAlignUp(1L, align, null, "Nullable value offset")
+                    val rawSize = StorageMath.checkedAdd(valOffset, innerLay.sizeBytes, null, "Nullable size")
+                    AbiTypeLayout(
+                        sizeBytes = StorageMath.checkedAlignUp(rawSize, align, null, "Nullable tail padding"),
+                        alignmentBytes = align,
+                    )
+                }
             }
         }
     }
@@ -734,15 +739,29 @@ data class StorageAnalysisResult(
  */
 class CanonicalHashBuilder(domainTag: String) {
     private val md: MessageDigest = MessageDigest.getInstance("SHA-256")
-    private val buf4 = ByteArray(4)
-    private val buf8 = ByteArray(8)
+    private val buf = ByteArray(4096)
+    private var pos = 0
 
     init {
         writeString(domainTag)
     }
 
+    private fun flush() {
+        if (pos > 0) {
+            md.update(buf, 0, pos)
+            pos = 0
+        }
+    }
+
+    private fun ensure(n: Int) {
+        if (pos + n > buf.size) {
+            flush()
+        }
+    }
+
     fun writeByte(b: Int) {
-        md.update(b.toByte())
+        ensure(1)
+        buf[pos++] = b.toByte()
     }
 
     fun writeBool(v: Boolean) {
@@ -750,23 +769,35 @@ class CanonicalHashBuilder(domainTag: String) {
     }
 
     fun writeInt(v: Int) {
-        buf4[0] = (v ushr 24).toByte()
-        buf4[1] = (v ushr 16).toByte()
-        buf4[2] = (v ushr 8).toByte()
-        buf4[3] = v.toByte()
-        md.update(buf4, 0, 4)
+        ensure(4)
+        buf[pos++] = (v ushr 24).toByte()
+        buf[pos++] = (v ushr 16).toByte()
+        buf[pos++] = (v ushr 8).toByte()
+        buf[pos++] = v.toByte()
     }
 
     fun writeLong(v: Long) {
-        buf8[0] = (v ushr 56).toByte()
-        buf8[1] = (v ushr 48).toByte()
-        buf8[2] = (v ushr 40).toByte()
-        buf8[3] = (v ushr 32).toByte()
-        buf8[4] = (v ushr 24).toByte()
-        buf8[5] = (v ushr 16).toByte()
-        buf8[6] = (v ushr 8).toByte()
-        buf8[7] = v.toByte()
-        md.update(buf8, 0, 8)
+        ensure(8)
+        buf[pos++] = (v ushr 56).toByte()
+        buf[pos++] = (v ushr 48).toByte()
+        buf[pos++] = (v ushr 40).toByte()
+        buf[pos++] = (v ushr 32).toByte()
+        buf[pos++] = (v ushr 24).toByte()
+        buf[pos++] = (v ushr 16).toByte()
+        buf[pos++] = (v ushr 8).toByte()
+        buf[pos++] = v.toByte()
+    }
+
+    fun writeBytes(bytes: ByteArray, offset: Int = 0, len: Int = bytes.size) {
+        if (len <= 0) return
+        if (len >= buf.size) {
+            flush()
+            md.update(bytes, offset, len)
+            return
+        }
+        ensure(len)
+        System.arraycopy(bytes, offset, buf, pos, len)
+        pos += len
     }
 
     fun writeNullableLong(v: Long?) {
@@ -788,9 +819,34 @@ class CanonicalHashBuilder(domainTag: String) {
     }
 
     fun writeString(s: String) {
-        val bytes = s.toByteArray(StandardCharsets.UTF_8)
-        writeInt(bytes.size)
-        md.update(bytes)
+        val len = s.length
+        var isAscii = true
+        for (i in 0 until len) {
+            if (s[i].code >= 0x80) {
+                isAscii = false
+                break
+            }
+        }
+        if (isAscii) {
+            writeInt(len)
+            var i = 0
+            while (i < len) {
+                val space = buf.size - pos
+                if (space == 0) {
+                    flush()
+                    continue
+                }
+                val chunk = minOf(len - i, space)
+                for (k in 0 until chunk) {
+                    buf[pos++] = s[i + k].code.toByte()
+                }
+                i += chunk
+            }
+        } else {
+            val bytes = s.toByteArray(StandardCharsets.UTF_8)
+            writeInt(bytes.size)
+            writeBytes(bytes)
+        }
     }
 
     fun writeNullableString(s: String?) {
@@ -821,6 +877,7 @@ class CanonicalHashBuilder(domainTag: String) {
     }
 
     fun digestHex(): String {
+        flush()
         val digest = md.digest()
         val hex = CharArray(digest.size * 2)
         val chars = "0123456789abcdef"
@@ -1230,7 +1287,7 @@ object StorageFingerprints {
             is IrExpr.Binary -> { h.writeByte(3); h.writeString(e.op.name); encodeAtom(h, e.left); encodeAtom(h, e.right); encodeType(h, e.type) }
             is IrExpr.Cast -> { h.writeByte(4); encodeAtom(h, e.operand); encodeType(h, e.targetType) }
             is IrExpr.ArrayLen -> { h.writeByte(5); encodeAtom(h, e.array) }
-            is IrExpr.ArrayGet -> { h.writeByte(6); encodeAtom(h, e.array); encodeAtom(h, e.index) }
+            is IrExpr.ArrayGet -> { h.writeByte(6); encodeAtom(h, e.array); encodeAtom(h, e.index); h.writeBool(e.boundsChecked) }
             is IrExpr.WrapNullable -> { h.writeByte(7); encodeAtom(h, e.value); encodeType(h, e.innerType) }
             is IrExpr.IsNull -> { h.writeByte(8); encodeAtom(h, e.operand) }
             is IrExpr.UnwrapNullable -> { h.writeByte(9); encodeAtom(h, e.operand); h.writeBool(e.checked) }
@@ -1257,8 +1314,8 @@ object StorageFingerprints {
             is IrStmt.AssignTemp -> { h.writeByte(2); h.writeInt(s.tempId); encodeType(h, s.type); encodeAtom(h, s.value) }
             is IrStmt.StoreLocal -> { h.writeByte(3); h.writeInt(s.localId); encodeAtom(h, s.value) }
             is IrStmt.StoreGlobal -> { h.writeByte(4); h.writeString(s.globalId); encodeAtom(h, s.value) }
-            is IrStmt.AllocIntArray -> { h.writeByte(5); h.writeInt(s.slotId); h.writeInt(s.length); h.writeInt(s.destTempId) }
-            is IrStmt.ArraySet -> { h.writeByte(6); encodeAtom(h, s.array); encodeAtom(h, s.index); encodeAtom(h, s.value) }
+            is IrStmt.AllocIntArray -> { h.writeByte(5); h.writeInt(s.slotId); h.writeInt(s.length); h.writeInt(s.destTempId); h.writeBool(s.skipZeroInit) }
+            is IrStmt.ArraySet -> { h.writeByte(6); encodeAtom(h, s.array); encodeAtom(h, s.index); encodeAtom(h, s.value); h.writeBool(s.boundsChecked) }
             is IrStmt.Call -> {
                 h.writeByte(7)
                 h.writeString(s.targetFunctionId)
@@ -1331,6 +1388,16 @@ object StorageFingerprints {
             is IrTerminator.Branch -> { h.writeByte(2); encodeAtom(h, t.condition); h.writeInt(t.trueBlockId); h.writeInt(t.falseBlockId) }
             is IrTerminator.Return -> { h.writeByte(3); encodeAtom(h, t.value) }
             is IrTerminator.Fault -> { h.writeByte(4); h.writeString(t.kind.name); h.writeString(t.detail) }
+            is IrTerminator.Switch -> {
+                h.writeByte(5)
+                encodeAtom(h, t.subject)
+                h.writeInt(t.cases.size)
+                for ((k, target) in t.cases) {
+                    h.writeLong(k)
+                    h.writeInt(target)
+                }
+                h.writeInt(t.defaultBlockId)
+            }
         }
     }
 }
