@@ -1,0 +1,207 @@
+---
+format: 1
+kind: kotl-keyboard-mcus-qualification-report
+toolchains:
+  host_os: Windows 11
+  clang: "clang version 21.1.6 (https://github.com/Kotlin/llvm-project c2e420df942a21f93c15248b4fb9259737fa58c1)"
+  ld_lld: "LLD 21.1.6 (https://github.com/Kotlin/llvm-project c2e420df942a21f93c15248b4fb9259737fa58c1) (compatible with GNU linkers)"
+targets:
+  - board_id: drop-ctrl-v1-samd51j18a
+    chip: ATSAMD51J18A
+    reference_board: dittoKEYS/drop-ctrl-v1
+    target_triple: thumbv7em-none-eabi
+    cpu: cortex-m4
+    elf_machine: 40
+    bootloader: massdrop-samba
+    app_flash_origin: "0x4000"
+    app_flash_ceiling: "0x3c000"
+    sram_origin: "0x20000000"
+    sram_size_bytes: 131072
+    profile_sha256: "7ab6ffec62db83c20e67d596ff0fd715d6e86e60cad6a4c8d8ed88133ae70e3c"
+    whole_image_strict_passed: true
+    bootloader_image_check_passed: true
+    kotl_elf:
+      text_bytes: 516
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 20
+      total_loadable_bytes: 516
+    matched_c_elf:
+      text_bytes: 528
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 20
+      total_loadable_bytes: 528
+    comparison:
+      kotl_minus_c_text_bytes: -12
+      kotl_minus_c_loadable_bytes: -12
+      unused_library_delta_bytes: 0
+      unused_library_mem_delta_bytes: 0
+    stack_peak_bytes: 160
+    forbidden_symbols: []
+  - board_id: drop-ctrl-v2-stm32f303
+    chip: STM32F303
+    reference_board: qmk/drop/ctrl/v2
+    target_triple: thumbv7em-none-eabi
+    cpu: cortex-m4
+    elf_machine: 40
+    bootloader: tinyuf2-stm32f3
+    app_flash_origin: "0x8004000"
+    app_flash_ceiling: "0x8040000"
+    sram_origin: "0x20000000"
+    sram_size_bytes: 40960
+    profile_sha256: de81a0a98057091bf1bc57c69aad55c200d9c2362e7f0543759959d904620381
+    whole_image_strict_passed: true
+    bootloader_image_check_passed: true
+    kotl_elf:
+      text_bytes: 516
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 20
+      total_loadable_bytes: 516
+    matched_c_elf:
+      text_bytes: 528
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 20
+      total_loadable_bytes: 528
+    comparison:
+      kotl_minus_c_text_bytes: -12
+      kotl_minus_c_loadable_bytes: -12
+      unused_library_delta_bytes: 0
+      unused_library_mem_delta_bytes: 0
+    stack_peak_bytes: 160
+    forbidden_symbols: []
+  - board_id: gmmk-pro-rev1-stm32f303
+    chip: STM32F303xC
+    reference_board: dittoKEYS/gmmk-pro-rev1
+    target_triple: thumbv7em-none-eabi
+    cpu: cortex-m4
+    elf_machine: 40
+    bootloader: stm32-rom-dfu
+    app_flash_origin: "0x8000000"
+    app_flash_ceiling: "0x803f000"
+    sram_origin: "0x20000000"
+    sram_size_bytes: 40960
+    profile_sha256: e104d476d2bedfea637382ef7909a5189b5d9445090b3ac3c1f3612bb8762a83
+    whole_image_strict_passed: true
+    bootloader_image_check_passed: true
+    kotl_elf:
+      text_bytes: 516
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 20
+      total_loadable_bytes: 516
+    matched_c_elf:
+      text_bytes: 528
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 20
+      total_loadable_bytes: 528
+    comparison:
+      kotl_minus_c_text_bytes: -12
+      kotl_minus_c_loadable_bytes: -12
+      unused_library_delta_bytes: 0
+      unused_library_mem_delta_bytes: 0
+    stack_peak_bytes: 160
+    forbidden_symbols: []
+  - board_id: gmmk-pro-rev2-wb32f3g71
+    chip: WB32F3G71
+    reference_board: dittoKEYS/gmmk-pro-rev2
+    target_triple: thumbv7m-none-eabi
+    cpu: cortex-m3
+    elf_machine: 40
+    bootloader: wb32-dfu
+    app_flash_origin: "0x8000000"
+    app_flash_ceiling: "0x8040000"
+    sram_origin: "0x20000000"
+    sram_size_bytes: 36864
+    profile_sha256: f724e770a7694d28172d7556c67adff0220927d32b706b4e84260a44b7cf3f26
+    whole_image_strict_passed: true
+    bootloader_image_check_passed: true
+    kotl_elf:
+      text_bytes: 516
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 20
+      total_loadable_bytes: 516
+    matched_c_elf:
+      text_bytes: 528
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 20
+      total_loadable_bytes: 528
+    comparison:
+      kotl_minus_c_text_bytes: -12
+      kotl_minus_c_loadable_bytes: -12
+      unused_library_delta_bytes: 0
+      unused_library_mem_delta_bytes: 0
+    stack_peak_bytes: 160
+    forbidden_symbols: []
+  - board_id: ak820-pro-sn32f290
+    chip: SN32F290
+    reference_board: dittoKEYS/ak820-pro
+    target_triple: thumbv6m-none-eabi
+    cpu: cortex-m0
+    elf_machine: 40
+    bootloader: sonix-boot-rom
+    app_flash_origin: "0x0"
+    app_flash_ceiling: "0x40000"
+    sram_origin: "0x20000000"
+    sram_size_bytes: 32768
+    profile_sha256: "42ae40d83a17111a159f3426da5b1880e6841c8e33d0384c8f6c83d4a5fdf5a7"
+    whole_image_strict_passed: true
+    bootloader_image_check_passed: true
+    kotl_elf:
+      text_bytes: 464
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 20
+      total_loadable_bytes: 464
+    matched_c_elf:
+      text_bytes: 476
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 20
+      total_loadable_bytes: 476
+    comparison:
+      kotl_minus_c_text_bytes: -12
+      kotl_minus_c_loadable_bytes: -12
+      unused_library_delta_bytes: 0
+      unused_library_mem_delta_bytes: 0
+    stack_peak_bytes: 128
+    forbidden_symbols: []
+  - board_id: ak820-pro-ch582f
+    chip: CH582F
+    reference_board: dittoKEYS/ak820-pro (CH582F radio)
+    target_triple: riscv32-unknown-none-elf
+    cpu: rv32imac
+    elf_machine: 243
+    bootloader: wch-isp-rom
+    app_flash_origin: "0x0"
+    app_flash_ceiling: "0x70000"
+    sram_origin: "0x20000000"
+    sram_size_bytes: 32768
+    profile_sha256: "660062d513702c9dab0f1c946da9782594f080b715c1a2fef6540f81618c17d6"
+    whole_image_strict_passed: true
+    bootloader_image_check_passed: true
+    kotl_elf:
+      text_bytes: 508
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 20
+      total_loadable_bytes: 508
+    matched_c_elf:
+      text_bytes: 516
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 20
+      total_loadable_bytes: 516
+    comparison:
+      kotl_minus_c_text_bytes: -8
+      kotl_minus_c_loadable_bytes: -8
+      unused_library_delta_bytes: 0
+      unused_library_mem_delta_bytes: 0
+    stack_peak_bytes: 256
+    forbidden_symbols: []
+...

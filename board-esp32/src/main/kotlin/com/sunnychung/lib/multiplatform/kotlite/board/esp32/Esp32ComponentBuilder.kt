@@ -114,22 +114,32 @@ object Esp32ComponentBuilder {
         requireTier1PostLink: Boolean = true,
         differentialResult: Esp32DifferentialResult? = null,
         profile: BoardTargetDefinition = Esp32C3BoardProfile.DEFINITION,
-        memoryCapabilities: Esp32MemoryCapabilitiesBudget = Esp32MemoryCapabilitiesBudget(),
-        sdkHeapAccounting: Esp32ExternalSdkHeapAccounting = Esp32ExternalSdkHeapAccounting(),
+        memoryCapabilities: Esp32MemoryCapabilitiesBudget = if (profile.chip.equals("ESP32-C6", ignoreCase = true)) {
+            Esp32C6BoardProfile.DEFAULT_MEMORY_CAPABILITIES
+        } else {
+            Esp32MemoryCapabilitiesBudget()
+        },
+        sdkHeapAccounting: Esp32ExternalSdkHeapAccounting = if (profile.chip.equals("ESP32-C6", ignoreCase = true)) {
+            Esp32C6BoardProfile.DEFAULT_SDK_HEAP_ACCOUNTING
+        } else {
+            Esp32ExternalSdkHeapAccounting()
+        },
+        emitStandaloneIdfProject: Boolean = false,
     ): Esp32ComponentBuildResult {
         require(taskPriority in 1..20) { "taskPriority must be in 1..20, got $taskPriority" }
         require(boundedQueueCapacity in 1..128) { "boundedQueueCapacity must be in 1..128, got $boundedQueueCapacity" }
         if (requireTier1PostLink && !toolchains.hasThumbV6mTier1) {
-            error("ESP32-C3 qualification requires Tier 1 Clang + ld.lld RISC-V toolchain (set requireTier1PostLink=false only for non-qualifying C emission)")
+            error("${profile.chip} qualification requires Tier 1 Clang + ld.lld RISC-V toolchain (set requireTier1PostLink=false only for non-qualifying C emission)")
         }
 
         val effectiveClangFlags = clangFlagsOverride ?: profile.clangFlags
         Files.createDirectories(outputDir)
 
+        val chipSlug = profile.chip.lowercase().replace("-", "")
         val componentDir = outputDir.resolve("components").resolve("kotl_app")
         val includeDir = componentDir.resolve("include")
         val linkerScriptPath = outputDir.resolve("${profile.boardId}_tier1.ld")
-        val reportPath = outputDir.resolve("esp32c3-qualification-report.yaml")
+        val reportPath = outputDir.resolve("${chipSlug}-qualification-report.yaml")
 
         fun purgeUnverifiedArtifacts() {
             // C1: Never leave unverified component/ELF/report artifacts on disk if any check fails!
@@ -271,11 +281,20 @@ object Esp32ComponentBuilder {
             writeUtf8(
                 kconfigPath,
                 generateKconfig(
+                    profile = profile,
                     taskStackBudget = taskStackBudget,
                     taskPriority = taskPriority,
                     boundedQueueCapacity = boundedQueueCapacity,
                 ),
             )
+            if (emitStandaloneIdfProject) {
+                emitStandaloneEspIdfProjectFiles(
+                    outputDir = outputDir,
+                    profile = profile,
+                    emitted = emitted,
+                    taskStackBudget = taskStackBudget,
+                )
+            }
             // Compile-verify `kotl_esp32_task.c` (including its _Static_assert guards!) AND Kconfig override on `kotl_esp32_runtime.c`!
             toolchains.clang?.let { clang ->
                 val taskCheckDir = outputDir.resolve("build-tier1-rv32imc")
@@ -587,17 +606,18 @@ object Esp32ComponentBuilder {
     private fun generateComponentCMakeLists(): String =
         """idf_component_register(SRCS "kotl_app.c" "kotl_esp32_runtime.c" "kotl_esp32_task.c" INCLUDE_DIRS "include" REQUIRES freertos esp_system esp_wifi esp_netif esp_event driver esp_timer)
 
-target_compile_options(${'$'}{COMPONENT_LIB} PRIVATE -std=c11 -Os -ffunction-sections -fdata-sections -Wall -Wextra -Werror)
+target_compile_options(${'$'}{COMPONENT_LIB} PRIVATE -std=gnu11 -Os -ffunction-sections -fdata-sections -Wall -Wextra -Werror)
 """
 
     private fun generateKconfig(
+        profile: BoardTargetDefinition,
         taskStackBudget: EspIdfTaskStackBudget,
         taskPriority: Int,
         boundedQueueCapacity: Int,
     ): String {
         val kconfigMin = taskStackBudget.requiredMinimumBytes
         val kconfigMax = maxOf(65_536L, taskStackBudget.configuredTaskStackBytes)
-        return """menu "Kotl ESP32-C3 Application"
+        return """menu "Kotl ${profile.chip} Application"
 
     config KOTL_APP_TASK_STACK_BYTES
         int "Kotl application FreeRTOS task stack size (ESP-IDF BYTES)"
@@ -864,7 +884,9 @@ int32_t kotl_esp32_ticks_ms(void) {
 }
 
 void kotl_esp32_watchdog_feed(void) {
+#if defined(CONFIG_ESP_TASK_WDT_EN) && CONFIG_ESP_TASK_WDT_EN
     (void)esp_task_wdt_reset();
+#endif
 }
 
 void kotl_esp32_trace_event(int32_t tag, int32_t value) {
@@ -1126,9 +1148,10 @@ SECTIONS
             YamlVal.Map.of("status" to YamlVal.Str("unavailable"))
         }
 
+        val chipSlug = profile.chip.lowercase().replace("-", "")
         val root = YamlVal.Map.of(
             "format" to YamlVal.Num(1),
-            "kind" to YamlVal.Str("kotl-esp32c3-qualification-report"),
+            "kind" to YamlVal.Str("kotl-${chipSlug}-qualification-report"),
             "target" to YamlVal.Map.of(
                 "board_id" to YamlVal.Str(profile.boardId),
                 "chip" to YamlVal.Str(profile.chip),
@@ -1234,10 +1257,87 @@ SECTIONS
                     },
                 ),
                 "tier2_esp_idf_build" to YamlVal.Str(tier2.summaryString),
-                "physical_esp32c3_hardware_trace" to YamlVal.Str("pending_hardware"),
+                "physical_${chipSlug}_hardware_trace" to YamlVal.Str("pending_hardware"),
             ),
         )
         return Yaml12Writer.emit(root)
+    }
+
+    private fun emitStandaloneEspIdfProjectFiles(
+        outputDir: Path,
+        profile: BoardTargetDefinition,
+        emitted: EmittedC11Unit,
+        taskStackBudget: EspIdfTaskStackBudget,
+    ) {
+        val mainDir = outputDir.resolve("main")
+        Files.createDirectories(mainDir)
+        val projectName = "kotl_${profile.chip.lowercase().replace("-", "")}_qemu"
+        writeUtf8(
+            outputDir.resolve("CMakeLists.txt"),
+            """cmake_minimum_required(VERSION 3.16)
+include(${'$'}ENV{IDF_PATH}/tools/cmake/project.cmake)
+project($projectName)
+""",
+        )
+        writeUtf8(
+            outputDir.resolve("sdkconfig.defaults"),
+            """CONFIG_KOTL_APP_TASK_STACK_BYTES=${taskStackBudget.configuredTaskStackBytes}
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=4096
+CONFIG_ESP_TASK_WDT_EN=n
+""",
+        )
+        writeUtf8(
+            mainDir.resolve("CMakeLists.txt"),
+            """idf_component_register(SRCS "main.c" REQUIRES kotl_app freertos esp_system)
+""",
+        )
+        val callExpr = when (emitted.entryReturnType) {
+            IrType.UNIT, IrType.VOID -> """    ${emitted.entryCSymbol}();
+    int32_t rv = 0;"""
+            else -> "    int32_t rv = (int32_t)${emitted.entryCSymbol}();"
+        }
+        writeUtf8(
+            mainDir.resolve("main.c"),
+            """/* Standalone ESP-IDF v5.3.2 QEMU/board verification entry for ${profile.chip}. */
+#include <stdio.h>
+#include <stdint.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_system.h"
+#include "kotl_app.h"
+
+extern void kotl_esp32_post_event(int32_t ev);
+
+static void kotl_qemu_runner_task(void *arg) {
+    (void)arg;
+    printf("KOTL_ESP32_BOOT chip=${profile.chip} board=${profile.boardId}\n");
+    uint32_t heap_before = esp_get_free_heap_size();
+    kotl_init_globals();
+$callExpr
+    uint32_t heap_after = esp_get_free_heap_size();
+    UBaseType_t hwm_bytes = uxTaskGetStackHighWaterMark(NULL);
+    printf("KOTL_ESP32_RESULT=%ld STACK_HWM_BYTES=%lu HEAP_BEFORE=%lu HEAP_AFTER=%lu\n",
+           (long)rv,
+           (unsigned long)hwm_bytes,
+           (unsigned long)heap_before,
+           (unsigned long)heap_after);
+    printf("KOTL_ESP32_DONE\n");
+    fflush(stdout);
+    vTaskDelete(NULL);
+}
+
+void app_main(void) {
+    xTaskCreate(
+        kotl_qemu_runner_task,
+        "kotl_qemu",
+        (uint32_t)${taskStackBudget.configuredTaskStackBytes}u,
+        NULL,
+        5,
+        NULL
+    );
+}
+""",
+        )
     }
 
     private fun writeUtf8(path: Path, text: String) {

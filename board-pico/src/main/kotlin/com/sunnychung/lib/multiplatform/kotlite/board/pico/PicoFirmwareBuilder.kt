@@ -492,10 +492,10 @@ void kotl_main(void) {
         tier2: Tier2BuildStatus,
         profile: BoardTargetDefinition,
     ): String {
-        val tier1Key = if (profile.chip.equals("RP2350", ignoreCase = true)) {
-            "tier1_thumbv8m_clang_lld"
-        } else {
-            "tier1_thumbv6m_clang_lld"
+        val tier1Key = when {
+            profile.elfMachine == ThumbV6mElfAnalyzer.EM_RISCV -> "tier1_riscv32_clang_lld"
+            profile.chip.equals("RP2350", ignoreCase = true) -> "tier1_thumbv8m_clang_lld"
+            else -> "tier1_thumbv6m_clang_lld"
         }
         val hwKey = "hardware_${profile.chip.lowercase()}_trace"
         val root = YamlVal.Map.of(
@@ -573,10 +573,10 @@ void kotl_main(void) {
             YamlVal.Map.of("status" to YamlVal.Str("unavailable"))
         }
 
-        val tier1ReportKey = if (profile.chip.equals("RP2350", ignoreCase = true)) {
-            "tier1_thumbv8m_elf"
-        } else {
-            "tier1_thumbv6m_elf"
+        val tier1ReportKey = when {
+            profile.elfMachine == ThumbV6mElfAnalyzer.EM_RISCV -> "tier1_riscv32_elf"
+            profile.chip.equals("RP2350", ignoreCase = true) -> "tier1_thumbv8m_elf"
+            else -> "tier1_thumbv6m_elf"
         }
         val hwReportKey = "hardware_${profile.chip.lowercase()}_trace"
         val root = YamlVal.Map.of(
@@ -612,6 +612,8 @@ void kotl_main(void) {
             else -> "    (void)${emitted.entryCSymbol}();\n"
         }
         val isRp2350 = profile.chip.equals("RP2350", ignoreCase = true)
+        val isRiscv = profile.elfMachine == ThumbV6mElfAnalyzer.EM_RISCV
+        val idleAsm = if (isRiscv) "__asm volatile(\"nop\");" else "__asm volatile(\"wfi\");"
         // C3: RP2350 Datasheet §3.1.11 shifted SIO lower-bank GPIO registers for GPIO_HI_*!
         val sioGpioInAddr = "0xD0000004u"
         val sioGpioOutSetAddr = if (isRp2350) "0xD0000018u" else "0xD0000014u"
@@ -628,6 +630,16 @@ void kotl_main(void) {
         val uartDrAddr = if (isRp2350) "0x40070000u" else "0x40034000u"
         val uartFrAddr = if (isRp2350) "0x40070018u" else "0x40034018u"
         val vectorSymName = if (isRp2350) "kotl_rp2350_vectors" else "kotl_rp2040_vectors"
+        val vectorBlock = if (isRiscv) {
+            "/* RISC-V Hazard3 entry starts at _start directly (no ARM Cortex-M .isr_vector table). */\n"
+        } else {
+            """__attribute__((section(".isr_vector"), used))
+const uint32_t ${vectorSymName}[2] = {
+    (uint32_t)(uintptr_t)&__stack_top,
+    (uint32_t)(uintptr_t)&_start
+};
+"""
+        }
         return """/* ${profile.chip} (${profile.boardName}) board runtime bridge for Kotl (Pico SDK & Tier 1 freestanding). */
 #include <stdint.h>
 #include <stdbool.h>
@@ -647,7 +659,7 @@ _Noreturn void kotl_fault(uint32_t file_id, uint32_t line, uint32_t code) {
     (void)line;
     (void)code;
     for (;;) {
-        __asm volatile("wfi");
+        $idleAsm
     }
 }
 
@@ -767,18 +779,13 @@ int32_t kotl_board_ticks_ms(void);
 void kotl_board_watchdog_enable(int32_t timeout_ms);
 void kotl_board_watchdog_feed(void);
 
-__attribute__((section(".isr_vector"), used))
-const uint32_t ${vectorSymName}[2] = {
-    (uint32_t)(uintptr_t)&__stack_top,
-    (uint32_t)(uintptr_t)&_start
-};
-
+$vectorBlock
 _Noreturn void kotl_fault(uint32_t file_id, uint32_t line, uint32_t code) {
     (void)file_id;
     (void)line;
     (void)code;
     for (;;) {
-        __asm volatile("wfi");
+        $idleAsm
     }
 }
 
@@ -889,7 +896,7 @@ void _start(void) {
     }
     kotl_init_globals();
 $callMain    for (;;) {
-        __asm volatile("wfi");
+        $idleAsm
     }
 }
 
@@ -919,10 +926,13 @@ pico_add_extra_outputs(baseline_c_blink)
 """
         } else ""
 
-        val platformBlock = if (profile.chip.equals("RP2350", ignoreCase = true)) {
-            "set(PICO_PLATFORM rp2350-arm-s)\nset(PICO_BOARD pico2)\n\n"
-        } else {
-            "set(PICO_PLATFORM rp2040)\nset(PICO_BOARD pico)\n\n"
+        val platformBlock = when {
+            profile.chip.equals("RP2350", ignoreCase = true) && profile.elfMachine == ThumbV6mElfAnalyzer.EM_RISCV ->
+                "set(PICO_PLATFORM rp2350-riscv)\nset(PICO_BOARD pico2)\n\n"
+            profile.chip.equals("RP2350", ignoreCase = true) ->
+                "set(PICO_PLATFORM rp2350-arm-s)\nset(PICO_BOARD pico2)\n\n"
+            else ->
+                "set(PICO_PLATFORM rp2040)\nset(PICO_BOARD pico)\n\n"
         }
 
         return """cmake_minimum_required(VERSION 3.13)
@@ -1002,6 +1012,7 @@ SECTIONS
     {
         __data_start = .;
         *(.data*)
+        *(.sdata*)
         . = ALIGN(4);
         __data_end = .;
     } > RAM AT > FLASH
@@ -1010,6 +1021,7 @@ SECTIONS
     {
         __bss_start = .;
         *(.bss*)
+        *(.sbss*)
         *(COMMON)
         . = ALIGN(4);
         __bss_end = .;

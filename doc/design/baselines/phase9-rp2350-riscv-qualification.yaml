@@ -1,0 +1,240 @@
+---
+format: 1
+kind: kotl-target-qualification-report
+target:
+  board_id: rp2350-pico2-riscv
+  chip: RP2350
+  board_name: Raspberry Pi Pico 2 (RISC-V Hazard3)
+  supported_core: core0-hazard3-riscv32-single-core
+  sdk: pico-sdk 2.1.0
+  target_triple: riscv32-unknown-none-elf
+  cpu: rv32imac
+  abi: ilp32-little-endian-rv32imac
+  no_float: true
+  profile_sha256: e49e2957d9f9e219cf53c63dd72f07a1edae8e40bdb5d557aed280132417314d
+  entry_points:
+    reset: _start
+    global_init: kotl_init_globals
+    application: kotl_main
+  memory_map:
+    flash_origin: "0x10000000"
+    flash_size_bytes: 4194304
+    sram_origin: "0x20000000"
+    sram_size_bytes: 532480
+    main_stack_reservation_bytes: 16384
+    isr_stack_reservation_bytes: 0
+    isr_entry_overhead_bytes: 144
+    max_nested_isr_depth: 2
+    board_reserved_ram_bytes: 8192
+    dma_banks:
+      - name: RP2350_SRAM_STRIPED_0_7
+        start_addr: "0x20000000"
+        size_bytes: 524288
+      - name: RP2350_SRAM_SCRATCH_XY
+        start_addr: "0x20080000"
+        size_bytes: 8192
+toolchains:
+  host_os: Windows 11
+  clang: "clang version 21.1.6 (https://github.com/Kotlin/llvm-project c2e420df942a21f93c15248b4fb9259737fa58c1)"
+  ld_lld: "LLD 21.1.6 (https://github.com/Kotlin/llvm-project c2e420df942a21f93c15248b4fb9259737fa58c1) (compatible with GNU linkers)"
+  gcc: "gcc.exe (Rev2, Built by MSYS2 project) 9.2.0"
+  arm_none_eabi_gcc: unavailable
+  cmake: cmake version 3.26.3
+  clang_flags:
+    - "--target=riscv32-unknown-none-elf"
+    - "-march=rv32imac"
+    - "-mabi=ilp32"
+    - "-ffreestanding"
+    - "-std=c11"
+    - "-Os"
+    - "-ffunction-sections"
+    - "-fdata-sections"
+    - "-fstack-size-section"
+    - "-Wall"
+    - "-Wextra"
+    - "-Werror"
+verification_status:
+  simulator_and_desktop_ubsan: verified
+  tier1_freestanding_elf_strict: verified
+  tier2_sdk_full_link: "unavailable (missing required tool(s): arm-none-eabi-gcc)"
+  physical_hardware_trace: pending_hardware
+matched_c_baselines:
+  - id: blink
+    description: Minimal non-constant GPIO blink loop
+    differential_parity_verified: true
+    whole_image_strict_passed: true
+    kotl_elf:
+      text_bytes: 256
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 0
+      total_loadable_bytes: 256
+    matched_c_elf:
+      text_bytes: 256
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 0
+      total_loadable_bytes: 256
+    comparison:
+      kotl_minus_c_text_bytes: 0
+      kotl_minus_c_loadable_bytes: 0
+      unused_library_delta_bytes: 0
+      unused_library_mem_delta_bytes: 0
+    stack_evidence:
+      main_stack_peak_bytes: 320
+      worst_path:
+        - _start
+        - kotl_main
+        - kotl_board_gpio_init
+      function_frames:
+        - function: _start
+          stack_bytes: 16
+        - function: kotl_board_gpio_init
+          stack_bytes: 0
+        - function: kotl_board_gpio_set
+          stack_bytes: 0
+        - function: kotl_board_sleep_ms
+          stack_bytes: 0
+        - function: kotl_init_globals
+          stack_bytes: 0
+        - function: kotl_main
+          stack_bytes: 16
+    artifacts:
+      storage_plan_sha256: "89ea51fbe44e51c6e7da81754c26ba158c4d215658652df94792387111f31e8c"
+      ir_sha256: ef87def35e54070b7c10ebcf9c5b873608004ebe0b5ded441418c437b348aab7
+      forbidden_symbols: []
+      source_map_entries: 11
+      linker_map_sections: 19
+  - id: scalar-arithmetic
+    description: "64-iteration bitwise/integer mixing kernel over polled ADC"
+    differential_parity_verified: true
+    whole_image_strict_passed: true
+    kotl_elf:
+      text_bytes: 212
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 0
+      total_loadable_bytes: 212
+    matched_c_elf:
+      text_bytes: 212
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 0
+      total_loadable_bytes: 212
+    comparison:
+      kotl_minus_c_text_bytes: 0
+      kotl_minus_c_loadable_bytes: 0
+      unused_library_delta_bytes: 0
+      unused_library_mem_delta_bytes: 0
+    stack_evidence:
+      main_stack_peak_bytes: 320
+      worst_path:
+        - _start
+        - kotl_main
+        - kotl_board_read_adc
+      function_frames:
+        - function: _start
+          stack_bytes: 16
+        - function: kotl_board_read_adc
+          stack_bytes: 0
+        - function: kotl_board_write_led
+          stack_bytes: 0
+        - function: kotl_init_globals
+          stack_bytes: 0
+        - function: kotl_main
+          stack_bytes: 16
+    artifacts:
+      storage_plan_sha256: "5c52b1f6bc0c768b3e483c3b6f50032287db2e487bf59fcd6db671f1a36da8fb"
+      ir_sha256: df46d0ae902d65f65f58173721db8dfbdd4c1356dc88417ae474671f33321d45
+      forbidden_symbols: []
+      source_map_entries: 13
+      linker_map_sections: 18
+  - id: bounded-callbacks
+    description: Bounded registered callbacks with static owner state and by-value captured step parameters
+    differential_parity_verified: true
+    whole_image_strict_passed: true
+    kotl_elf:
+      text_bytes: 264
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 12
+      total_loadable_bytes: 264
+    matched_c_elf:
+      text_bytes: 272
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 12
+      total_loadable_bytes: 272
+    comparison:
+      kotl_minus_c_text_bytes: -8
+      kotl_minus_c_loadable_bytes: -8
+      unused_library_delta_bytes: 0
+      unused_library_mem_delta_bytes: 0
+    stack_evidence:
+      main_stack_peak_bytes: 336
+      worst_path:
+        - _start
+        - kotl_main
+        - kotl_board_read_adc
+      function_frames:
+        - function: _start
+          stack_bytes: 16
+        - function: kotl_board_read_adc
+          stack_bytes: 0
+        - function: kotl_board_write_led
+          stack_bytes: 0
+        - function: kotl_init_globals
+          stack_bytes: 0
+        - function: kotl_main
+          stack_bytes: 32
+    artifacts:
+      storage_plan_sha256: "73a19b072448b09e264152e97cd06d42d58d642846f4e16568ddacdd946c5af1"
+      ir_sha256: "81f7b9e9e1bc0cb8f9fb0f2329b240cbb79cb98cb6b61136a1bc6eb92b8c1bf9"
+      forbidden_symbols: []
+      source_map_entries: 33
+      linker_map_sections: 20
+  - id: sequence-pipeline
+    description: "Canonical 64-sample fused Sequence<Int>.filter.take(8).count sensor loop"
+    differential_parity_verified: true
+    whole_image_strict_passed: true
+    kotl_elf:
+      text_bytes: 260
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 0
+      total_loadable_bytes: 260
+    matched_c_elf:
+      text_bytes: 260
+      rodata_bytes: 0
+      data_bytes: 0
+      bss_bytes: 0
+      total_loadable_bytes: 260
+    comparison:
+      kotl_minus_c_text_bytes: 0
+      kotl_minus_c_loadable_bytes: 0
+      unused_library_delta_bytes: 0
+      unused_library_mem_delta_bytes: 0
+    stack_evidence:
+      main_stack_peak_bytes: 592
+      worst_path:
+        - _start
+        - kotl_main
+        - kotl_board_read_adc
+      function_frames:
+        - function: _start
+          stack_bytes: 16
+        - function: kotl_board_read_adc
+          stack_bytes: 0
+        - function: kotl_board_write_led
+          stack_bytes: 0
+        - function: kotl_init_globals
+          stack_bytes: 0
+        - function: kotl_main
+          stack_bytes: 288
+    artifacts:
+      storage_plan_sha256: e9df84c07bcbd1e0d2a253e3576d332367a29e8575c81e3cc1d935958874e228
+      ir_sha256: "9186989874b22e30afa31f12e8e9087d2bdb3c9963d4c5f537ce8e379ff710d7"
+      forbidden_symbols: []
+      source_map_entries: 23
+      linker_map_sections: 18
+...

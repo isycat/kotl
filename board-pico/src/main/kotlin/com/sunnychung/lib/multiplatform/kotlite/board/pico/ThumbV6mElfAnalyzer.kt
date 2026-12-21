@@ -469,8 +469,11 @@ object ThumbV6mElfAnalyzer {
                         )
                     }
                 } else {
-                    // H2: Filter out linker GC tombstones (0x0 / 0xFFFFFFFF / 0xFFFFFFFE) in linked ELFs.
-                    if (rawAddr == 0L || rawAddr == 0xFFFF_FFFFL || rawAddr == 0xFFFF_FFFEL) {
+                    // H2: Filter out linker GC tombstones (0xFFFFFFFF / 0xFFFFFFFE, or 0x0 when no real STT_FUNC lives at 0x0 —
+                    // note Flash-at-0x0 RISC-V MCUs like WCH CH582F legitimately place a function at address 0x0!).
+                    if (rawAddr == 0xFFFF_FFFFL || rawAddr == 0xFFFF_FFFEL ||
+                        (rawAddr == 0L && funcNamesByAddr[0L].isNullOrEmpty())
+                    ) {
                         continue
                     }
                     val clearedAddr = clearAddr(rawAddr)

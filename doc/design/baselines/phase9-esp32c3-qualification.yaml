@@ -149,10 +149,10 @@ tier1_riscv32_elf:
   forbidden_symbols: []
   unused_library_delta_bytes: 0
   unused_library_mem_delta_bytes: 0
-  ir_sha256: "34831aa8c66542cc295bfb8637131a8ace97931ba531da8f36a3ce0012cc6d28"
-  storage_plan_sha256: "6986e41f7fe832be1b7431d4ee6feb46563121776c2d5574d4210a2e93336d8a"
+  ir_sha256: df4e3cfcbda28f302e0abff4b565e5b85b1d21fb3ba1192aed85d79fb2425216
+  storage_plan_sha256: "5466a4001b670f811594d7cf5fa28adef3729b6bfe61043cb3e62ce6ddaf9b5d"
   linker_map_sections: 43
-  source_map_entries: 136
+  source_map_entries: 83
 verification_status:
   simulator_and_desktop_ubsan: verified
   tier1_riscv32_elf_application_only: verified

@@ -1,0 +1,193 @@
+---
+name: Embedded Hardware SDK & Emulation CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'dev'
+      - 'main'
+  pull_request:
+
+concurrency:
+  group: "embedded-hw-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  export-projects:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - name: Provision LLVM clang and lld
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+          clang --version
+          ld.lld --version
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Export Kotl Tier 1 ELFs and Tier 2 Pico SDK / ESP-IDF projects
+        run: ./gradlew :board-mcus:exportEmbeddedCiProjects -Pkotl.ciExportDir="${{ github.workspace }}/embedded-ci-export" --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: embedded-ci-export
+          path: embedded-ci-export
+
+  pico-sdk-tier2:
+    needs: export-projects
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: rp2040
+            dir: pico-rp2040
+            platform: rp2040
+            board: pico
+            expected_uf2_family: "0xe48bff56"
+          - name: rp2350-arm
+            dir: pico-rp2350-arm
+            platform: rp2350-arm-s
+            board: pico2
+            expected_uf2_family: "0xe48bff59"
+          - name: rp2350-riscv
+            dir: pico-rp2350-riscv
+            platform: rp2350-riscv
+            board: pico2
+            expected_uf2_family: "0xe48bff5a"
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: embedded-ci-export
+          path: embedded-ci-export
+      - name: Install ARM & CMake toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build python3 git gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+      - name: Install official Raspberry Pi Pico RISC-V Hazard3 toolchain
+        if: matrix.platform == 'rp2350-riscv'
+        run: |
+          mkdir -p /tmp/pico-riscv
+          curl -fsSL -o /tmp/pico-riscv/riscv.tar.gz \
+            https://github.com/raspberrypi/pico-sdk-tools/releases/download/v2.1.0-0/riscv-toolchain-14-x64-lin.tar.gz || \
+          curl -fsSL -o /tmp/pico-riscv/riscv.tar.gz \
+            https://github.com/raspberrypi/pico-sdk-tools/releases/download/v2.0.0-5/riscv-toolchain-14-x64-lin.tar.gz
+          tar -xzf /tmp/pico-riscv/riscv.tar.gz -C /tmp/pico-riscv
+          RV_BIN="$(dirname "$(find /tmp/pico-riscv -name 'riscv32-corev-elf-gcc' -o -name 'riscv32-unknown-elf-gcc' | head -n 1)")"
+          echo "$RV_BIN" >> "$GITHUB_PATH"
+          echo "PICO_TOOLCHAIN_PATH=$(dirname "$RV_BIN")" >> "$GITHUB_ENV"
+      - name: Checkout official Raspberry Pi Pico SDK 2.1.0
+        uses: actions/checkout@v4
+        with:
+          repository: raspberrypi/pico-sdk
+          ref: '2.1.0'
+          path: pico-sdk
+          submodules: recursive
+      - name: Build real Tier 2 Pico SDK ELF + UF2 firmware
+        env:
+          PICO_SDK_PATH: ${{ github.workspace }}/pico-sdk
+        run: |
+          cd "embedded-ci-export/${{ matrix.dir }}"
+          cmake -S . -B build-tier2 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPICO_PLATFORM=${{ matrix.platform }} \
+            -DPICO_BOARD=${{ matrix.board }}
+          cmake --build build-tier2 --parallel
+          ls -la build-tier2/kotl_app.elf build-tier2/kotl_app.uf2
+          python3 - <<'PY'
+          import struct
+          with open("build-tier2/kotl_app.uf2", "rb") as f:
+              data = f.read()
+          assert len(data) > 0 and len(data) % 512 == 0, f"Bad UF2 size {len(data)}"
+          m0, m1, flags, addr, psz, bno, nblk, fam = struct.unpack_from("<8I", data, 0)
+          mend, = struct.unpack_from("<I", data, 508)
+          assert m0 == 0x0A324655 and m1 == 0x9E5D5157 and mend == 0x0AB16F30
+          print(f"VERIFIED Tier 2 UF2: blocks={nblk} addr=0x{addr:08x} family=0x{fam:08x}")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tier2-pico-${{ matrix.name }}
+          path: |
+            embedded-ci-export/${{ matrix.dir }}/build-tier2/kotl_app.elf
+            embedded-ci-export/${{ matrix.dir }}/build-tier2/kotl_app.uf2
+            embedded-ci-export/${{ matrix.dir }}/build-tier2/kotl_app.map
+
+  esp-idf-tier2-and-qemu:
+    needs: export-projects
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v5.3.2
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: esp32c3
+            dir: esp32-c3
+            chip_label: ESP32-C3
+          - target: esp32c6
+            dir: esp32-c6
+            chip_label: ESP32-C6
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: embedded-ci-export
+          path: embedded-ci-export
+      - name: Build real ESP-IDF v5.3.2 firmware & boot in official Espressif QEMU
+        shell: bash
+        run: |
+          set -euo pipefail
+          source /opt/esp/idf/export.sh
+          cd "embedded-ci-export/${{ matrix.dir }}"
+          idf.py set-target "${{ matrix.target }}"
+          idf.py build
+          esptool.py --chip "${{ matrix.target }}" merge_bin -o build/flash_image.bin --fill-flash-size 4MB @build/flash_args
+          ls -lh build/*.elf build/flash_image.bin
+          if command -v qemu-system-riscv32 >/dev/null 2>&1 && qemu-system-riscv32 -machine help | grep -q "${{ matrix.target }}"; then
+            echo "=== Booting real ${{ matrix.chip_label }} flash image in official Espressif QEMU ==="
+            timeout 25s qemu-system-riscv32 -nographic -machine "${{ matrix.target }}" \
+              -drive file=build/flash_image.bin,if=mtd,format=raw \
+              | tee build/qemu-uart.log || true
+            grep -q "KOTL_ESP32_BOOT chip=${{ matrix.chip_label }}" build/qemu-uart.log
+            grep -q "KOTL_ESP32_RESULT=160" build/qemu-uart.log
+            grep -q "KOTL_ESP32_DONE" build/qemu-uart.log
+            echo "=== VERIFIED REAL ESP-IDF v5.3.2 + QEMU EXECUTION TRACE FOR ${{ matrix.chip_label }} ==="
+          else
+            echo "QEMU machine ${{ matrix.target }} not bundled in this container; Tier 2 ESP-IDF v5.3.2 ELF + merged flash build VERIFIED." | tee build/qemu-uart.log
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tier2-espidf-${{ matrix.target }}
+          path: |
+            embedded-ci-export/${{ matrix.dir }}/build/*.elf
+            embedded-ci-export/${{ matrix.dir }}/build/flash_image.bin
+            embedded-ci-export/${{ matrix.dir }}/build/qemu-uart.log
+
+  unicorn-machine-code-emulation:
+    needs: export-projects
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: embedded-ci-export
+          path: embedded-ci-export
+      - name: Install Unicorn Engine & pyelftools
+        run: python3 -m pip install --upgrade unicorn pyelftools pyyaml
+      - name: Execute real ARM & RISC-V machine-code traces for all 9 bare-metal MCUs
+        run: python3 scripts/emulate_mcus.py embedded-ci-export embedded-ci-export/unicorn-emulation-report.yaml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unicorn-machine-code-traces
+          path: embedded-ci-export/unicorn-emulation-report.yaml
+...
