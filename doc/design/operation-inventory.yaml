@@ -2,10 +2,10 @@
 format: 1
 inventoryVersion: "phase1-sandbox-1"
 summary:
-  totalOperations: 1706
+  totalOperations: 1710
   byModule:
     "Array": 635
-    "Base": 79
+    "Base": 83
     "Byte": 65
     "Collections": 479
     "Core": 34
@@ -18,14 +18,14 @@ summary:
     "StringBuilder": 12
     "Text": 98
   byOrigin:
-    "base-library": 79
+    "base-library": 83
     "generated": 644
     "handwritten": 983
   byKind:
     "class": 64
     "constructor": 8
     "extension-property": 125
-    "function": 1482
+    "function": 1486
     "global-property": 2
     "intrinsic": 4
     "member-function": 21
@@ -34,7 +34,7 @@ summary:
     "metered-and-reviewed": 986
     "output-capped-and-reviewed": 3
     "precharged-and-reviewed": 92
-    "safe-bounded": 605
+    "safe-bounded": 609
     "sanitized-and-reviewed": 1
   unknowns:
     - "host-custom-bindings: must declare explicit BindingContract when registered in sandboxed environments"
@@ -9603,6 +9603,48 @@ operations:
     currentMetering: "ast-steps"
     sandboxStatus: "safe-bounded"
     knownIssues: []
+  - id: "Base#fn:<R> reclaim(() -> R): R"
+    module: "Base"
+    origin: "base-library"
+    kind: "function"
+    signature: "<R> reclaim(() -> R): R"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Base#fn:<T, R> borrow(T, (T) -> R): R"
+    module: "Base"
+    origin: "base-library"
+    kind: "function"
+    signature: "<T, R> borrow(T, (T) -> R): R"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Base#fn:<T, R> surrender(T, (T) -> R): R"
+    module: "Base"
+    origin: "base-library"
+    kind: "function"
+    signature: "<T, R> surrender(T, (T) -> R): R"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
   - id: "Base#fn:<T> IndexedValue<T>.component1(): Int"
     module: "Base"
     origin: "base-library"
@@ -9720,6 +9762,20 @@ operations:
     origin: "base-library"
     kind: "function"
     signature: "<T> PrimitiveIterator<T>.next(): T"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Base#fn:<T> surrender(T): T"
+    module: "Base"
+    origin: "base-library"
+    kind: "function"
+    signature: "<T> surrender(T): T"
     externalEffects: ["none"]
     allocation: "o1"
     output: "none"

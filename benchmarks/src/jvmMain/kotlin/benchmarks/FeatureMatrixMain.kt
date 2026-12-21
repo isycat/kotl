@@ -496,6 +496,26 @@ object FeatureMatrixGenerator {
             modules = singleModule("class Box(val v: Int)\nfun main(): Int { val a = Box(42); val b = a; return if (a === b) a.v else 0 }"),
             expectedInt = 42,
         ),
+
+        // --- Extreme Memory Management / XMM (3) ---
+        FeatureConformanceFixture(
+            featureId = "memory.reclaim",
+            title = "Explicit scoped allocation lifetime boundary (reclaim { })",
+            modules = singleModule("fun main(): Int = reclaim { val a = IntArray(2); a[0] = 20; a[1] = 22; a[0] + a[1] }"),
+            expectedInt = 42,
+        ),
+        FeatureConformanceFixture(
+            featureId = "memory.borrow",
+            title = "Temporary non-escaping borrow access (borrow(v) { })",
+            modules = singleModule("fun main(): Int { val a = IntArray(2); a[0] = 20; a[1] = 22; return borrow(a) { it[0] + it[1] } }"),
+            expectedInt = 42,
+        ),
+        FeatureConformanceFixture(
+            featureId = "memory.surrender",
+            title = "Explicit ownership transfer (surrender(v) and surrender(v) { })",
+            modules = singleModule("fun sumPair(a: IntArray): Int = a[0] + a[1]\nfun main(): Int { val a = IntArray(2); a[0] = 20; a[1] = 22; val moved = surrender(a); return surrender(moved) { sumPair(it) } }"),
+            expectedInt = 42,
+        ),
     )
 
     fun evaluateAll(): List<FeatureMatrixRow> {

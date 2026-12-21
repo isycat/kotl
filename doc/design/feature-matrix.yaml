@@ -4,10 +4,10 @@ registry: core-1
 generator: benchmarks.FeatureMatrixGenerator
 firmwareProfile: rp2040-tier1-strict-no-float
 summary:
-  totalFeatures: 68
-  interpreterSupported: 68
-  firmwareSupported: 39
-  firmwareUnsupportedWithDiagnostic: 29
+  totalFeatures: 71
+  interpreterSupported: 71
+  firmwareSupported: 45
+  firmwareUnsupportedWithDiagnostic: 26
 features:
   - id: baseline.boolean
     fixtureId: core-1/baseline.boolean
@@ -233,8 +233,8 @@ features:
       verifiedResult: 42
       emittedInRequirements: true
     firmware:
-      status: unsupported
-      diagnostic: "KOTL-IR-RECURSION: Direct or mutual recursion is rejected: fixture#sum(Int,Int) -> fixture#sum(Int,Int)"
+      status: supported
+      diagnostic: none
   - id: checks.identity-equality
     fixtureId: core-1/checks.identity-equality
     baseline: false
@@ -288,6 +288,47 @@ features:
     firmware:
       status: unsupported
       diagnostic: "KOTL-IR-DISALLOWED-TYPE: Type 'Any' is outside the allowlist"
+  - id: memory.borrow
+    fixtureId: core-1/memory.borrow
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - calls.lambda
+    title: "Temporary non-escaping borrow access (borrow(v) { })"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: memory.reclaim
+    fixtureId: core-1/memory.reclaim
+    baseline: false
+    semanticRevision: 1
+    implies:
+      - calls.lambda
+    title: "Explicit scoped allocation lifetime boundary (reclaim { })"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
+  - id: memory.surrender
+    fixtureId: core-1/memory.surrender
+    baseline: false
+    semanticRevision: 1
+    implies: []
+    title: "Explicit ownership transfer (surrender(v) and surrender(v) { })"
+    interpreter:
+      status: supported
+      verifiedResult: 42
+      emittedInRequirements: true
+    firmware:
+      status: supported
+      diagnostic: none
   - id: syntax.binary-literal
     fixtureId: core-1/syntax.binary-literal
     baseline: false
@@ -485,8 +526,8 @@ features:
       verifiedResult: 42
       emittedInRequirements: true
     firmware:
-      status: unsupported
-      diagnostic: "KOTL-IR-LOOP-LABEL: Unknown loop label '@outer' for 'break'"
+      status: supported
+      diagnostic: none
   - id: syntax.named-arguments
     fixtureId: core-1/syntax.named-arguments
     baseline: false
@@ -606,8 +647,8 @@ features:
       verifiedResult: 42
       emittedInRequirements: true
     firmware:
-      status: unsupported
-      diagnostic: "KOTL-IR-DISALLOWED-TYPE: Type 'Score' is outside the allowlist"
+      status: supported
+      diagnostic: none
   - id: syntax.value-class
     fixtureId: core-1/syntax.value-class
     baseline: false

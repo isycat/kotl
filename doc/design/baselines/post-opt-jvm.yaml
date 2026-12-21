@@ -1,0 +1,291 @@
+---
+format: 1
+runtime: "jvm"
+environment:
+  os: "Windows 11 10.0 amd64"
+  javaVersion: "21.0.7"
+  javaVendor: "Oracle Corporation"
+  processes: 5
+  warmupIterations: 50
+  initWarmupIterations: 5
+  measuredIterationsPerProcess: 35
+  totalMeasuredSamplesPerWorkload: 175
+  workloadSuiteSha256: "65c7cb64607e1dda828225fc45bd4434115ab24149a956f2ba7cdb69814a7a4a"
+workloads:
+  - name: "init-env-base"
+    kind: "init"
+    fixtureChecksum: "a1c2c0bc918c8e72"
+    warmupUsed: 5
+    coldFirstNs:
+      p50: 90031200
+      min: 84235800
+      max: 102160000
+    warmNs:
+      p50: 999300
+      p95: 1669200
+      min: 606800
+      max: 2534200
+      iqr: 311600
+      perProcessP50: [917900, 935000, 992600, 1046800, 1069200]
+      processMedianSpreadPct: 15.14
+    allocBytes:
+      p50: 641304
+      p95: 644144
+      min: 641304
+      max: 650056
+      perProcessP50: [641304, 641304, 641304, 641304, 641304]
+      processMedianSpreadPct: 0.00
+  - name: "init-env-allstdlib"
+    kind: "init"
+    fixtureChecksum: "30c7bbfe9774efe6"
+    warmupUsed: 5
+    coldFirstNs:
+      p50: 282597900
+      min: 265700300
+      max: 398870600
+    warmNs:
+      p50: 25344500
+      p95: 38966300
+      min: 16949500
+      max: 58378800
+      iqr: 9425300
+      perProcessP50: [20339200, 21240800, 25132900, 30348600, 32562200]
+      processMedianSpreadPct: 48.23
+    allocBytes:
+      p50: 57538392
+      p95: 57539336
+      min: 57460632
+      max: 58445568
+      perProcessP50: [57463448, 57463448, 57538392, 57538392, 57538392]
+      processMedianSpreadPct: 0.13
+  - name: "prepare-builtins-allstdlib"
+    kind: "init"
+    fixtureChecksum: "c7e96441c57afd86"
+    warmupUsed: 5
+    coldFirstNs:
+      p50: 366992000
+      min: 304854400
+      max: 413158000
+    warmNs:
+      p50: 36880200
+      p95: 51121500
+      min: 26155600
+      max: 82012400
+      iqr: 8258900
+      perProcessP50: [31319000, 36667800, 38485900, 38832900, 39648000]
+      processMedianSpreadPct: 22.58
+    allocBytes:
+      p50: 109799240
+      p95: 110394544
+      min: 109059680
+      max: 111865152
+      perProcessP50: [109062568, 109069464, 109799240, 110201296, 110288912]
+      processMedianSpreadPct: 1.12
+  - name: "parse-cad"
+    kind: "parse"
+    fixtureChecksum: "e28110722702079c"
+    warmupUsed: 50
+    coldFirstNs:
+      p50: 8100100
+      min: 7421500
+      max: 13637800
+    warmNs:
+      p50: 1074800
+      p95: 1414100
+      min: 692400
+      max: 2029000
+      iqr: 157200
+      perProcessP50: [1028900, 1055700, 1065800, 1114700, 1129800]
+      processMedianSpreadPct: 9.39
+    allocBytes:
+      p50: 1944632
+      p95: 1944632
+      min: 1944632
+      max: 1944632
+      perProcessP50: [1944632, 1944632, 1944632, 1944632, 1944632]
+      processMedianSpreadPct: 0.00
+  - name: "analyze-cad-prepared"
+    kind: "analyze"
+    fixtureChecksum: "e28110722702079c"
+    warmupUsed: 50
+    coldFirstNs:
+      p50: 59715900
+      min: 49806200
+      max: 62339200
+    warmNs:
+      p50: 4577500
+      p95: 6721500
+      min: 2560000
+      max: 9363700
+      iqr: 1278200
+      perProcessP50: [4165500, 4454900, 4580700, 4886900, 4962500]
+      processMedianSpreadPct: 17.41
+    allocBytes:
+      p50: 5306528
+      p95: 5330808
+      min: 5274616
+      max: 5392632
+      perProcessP50: [5293968, 5295048, 5314864, 5316032, 5324616]
+      processMedianSpreadPct: 0.58
+  - name: "reset-cad-only"
+    kind: "reset"
+    fixtureChecksum: "e28110722702079c"
+    warmupUsed: 50
+    coldFirstNs:
+      p50: 148600
+      min: 86100
+      max: 206600
+    warmNs:
+      p50: 3400
+      p95: 12000
+      min: 2200
+      max: 20200
+      iqr: 600
+      perProcessP50: [3000, 3100, 3200, 3400, 3600]
+      processMedianSpreadPct: 17.65
+    allocBytes:
+      p50: 968
+      p95: 968
+      min: 968
+      max: 968
+      perProcessP50: [968, 968, 968, 968, 968]
+      processMedianSpreadPct: 0.00
+  - name: "reset-eval-cad"
+    kind: "eval-warm"
+    fixtureChecksum: "e28110722702079c"
+    warmupUsed: 50
+    coldFirstNs:
+      p50: 2582900
+      min: 2312600
+      max: 3779700
+    warmNs:
+      p50: 500200
+      p95: 1010600
+      min: 253700
+      max: 2215200
+      iqr: 205000
+      perProcessP50: [422100, 444500, 513100, 536500, 543200]
+      processMedianSpreadPct: 24.21
+    allocBytes:
+      p50: 93984
+      p95: 94248
+      min: 93600
+      max: 94936
+      perProcessP50: [93600, 93600, 93984, 94248, 94248]
+      processMedianSpreadPct: 0.69
+  - name: "eval-numeric-loop"
+    kind: "eval-warm"
+    fixtureChecksum: "4be98fa7f0d092e5"
+    warmupUsed: 50
+    coldFirstNs:
+      p50: 6043000
+      min: 5031800
+      max: 6459600
+    warmNs:
+      p50: 725200
+      p95: 1386500
+      min: 438600
+      max: 3423000
+      iqr: 198700
+      perProcessP50: [683900, 690300, 710700, 767200, 815000]
+      processMedianSpreadPct: 18.08
+    allocBytes:
+      p50: 335632
+      p95: 335632
+      min: 335488
+      max: 335632
+      perProcessP50: [335488, 335488, 335632, 335632, 335632]
+      processMedianSpreadPct: 0.04
+  - name: "prepared-library-reuse"
+    kind: "eval-warm"
+    fixtureChecksum: "175cffb4ada237ef"
+    warmupUsed: 50
+    coldFirstNs:
+      p50: 34886700
+      min: 32945500
+      max: 39301400
+    warmNs:
+      p50: 225000
+      p95: 345300
+      min: 136000
+      max: 509100
+      iqr: 72600
+      perProcessP50: [209200, 214200, 219600, 224400, 260300]
+      processMedianSpreadPct: 22.71
+    allocBytes:
+      p50: 81256
+      p95: 81464
+      min: 81112
+      max: 81464
+      perProcessP50: [81112, 81256, 81256, 81256, 81464]
+      processMedianSpreadPct: 0.43
+  - name: "collections-pipeline"
+    kind: "eval-warm"
+    fixtureChecksum: "d91b79daddaf1570"
+    warmupUsed: 50
+    coldFirstNs:
+      p50: 13779100
+      min: 11824600
+      max: 17841400
+    warmNs:
+      p50: 800700
+      p95: 1441400
+      min: 287600
+      max: 2023300
+      iqr: 597500
+      perProcessP50: [435300, 467900, 840600, 842700, 1207800]
+      processMedianSpreadPct: 96.48
+    allocBytes:
+      p50: 310728
+      p95: 310824
+      min: 310536
+      max: 313816
+      perProcessP50: [310536, 310536, 310728, 310824, 310824]
+      processMedianSpreadPct: 0.09
+  - name: "host-calls"
+    kind: "eval-warm"
+    fixtureChecksum: "3759f030b2702d36"
+    warmupUsed: 50
+    coldFirstNs:
+      p50: 1370900
+      min: 938400
+      max: 1498600
+    warmNs:
+      p50: 325300
+      p95: 584200
+      min: 206200
+      max: 1068800
+      iqr: 112700
+      perProcessP50: [266000, 302700, 314800, 376200, 433200]
+      processMedianSpreadPct: 51.40
+    allocBytes:
+      p50: 89992
+      p95: 89992
+      min: 89992
+      max: 89992
+      perProcessP50: [89992, 89992, 89992, 89992, 89992]
+      processMedianSpreadPct: 0.00
+  - name: "storage-aliasing-closures"
+    kind: "eval-warm"
+    fixtureChecksum: "97fe2b43ed9b5784"
+    warmupUsed: 50
+    coldFirstNs:
+      p50: 12762100
+      min: 10267400
+      max: 17035500
+    warmNs:
+      p50: 1458300
+      p95: 2247800
+      min: 779100
+      max: 4337600
+      iqr: 401200
+      perProcessP50: [1306300, 1428700, 1512200, 1555000, 1787800]
+      processMedianSpreadPct: 33.02
+    allocBytes:
+      p50: 1157232
+      p95: 1175752
+      min: 1151904
+      max: 1175872
+      perProcessP50: [1157232, 1157232, 1157664, 1157832, 1175752]
+      processMedianSpreadPct: 1.60
+...

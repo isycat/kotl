@@ -1,9 +1,9 @@
 # Kotl Generated Language Feature Matrix (`core-1`)
 
-Generated automatically from **68** executable conformance fixtures (`./gradlew :benchmarks:generateFeatureMatrix`) and verified against drift by `:benchmarks:jvmTest` (`FeatureMatrixTest`).
+Generated automatically from **71** executable conformance fixtures (`./gradlew :benchmarks:generateFeatureMatrix`) and verified against drift by `:benchmarks:jvmTest` (`FeatureMatrixTest`).
 
-- **Interpreter (`:interpreter` + `:stdlib`)**: **68 / 68** supported (every fixture parsed, type-checked, requirement-verified, and executed).
-- **Firmware (`:compiler` + Phase 6 `KOTL-XMM` verifier + `:compiler-embedded` C11, strict no-float profile shared across RP2040, RP2350 Arm, and ESP32-C3; per-board intrinsics and evidence scopes defined in `:board-pico` / `:board-esp32`)**: **39 / 68** supported; **29 / 68** rejected with explicit target diagnostics.
+- **Interpreter (`:interpreter` + `:stdlib`)**: **71 / 71** supported (every fixture parsed, type-checked, requirement-verified, and executed).
+- **Firmware (`:compiler` + Phase 6 `KOTL-XMM` verifier + `:compiler-embedded` C11, strict no-float profile shared across RP2040, RP2350 Arm, and ESP32-C3; per-board intrinsics and evidence scopes defined in `:board-pico` / `:board-esp32`)**: **45 / 71** supported; **26 / 71** rejected with explicit target diagnostics.
 - **Invariant**: Every firmware-supported feature is also supported by the interpreter (zero compiler-exclusive features).
 
 | Feature ID | Baseline | Fixture | Interpreter | Firmware (No-Float C11) | Firmware Diagnostic / Note |
@@ -24,11 +24,14 @@ Generated automatically from **68** executable conformance fixtures (`./gradlew 
 | `calls.operator-overloading` | no | `core-1/calls.operator-overloading` | supported | supported | Verified IR + storage plan + freestanding C11 |
 | `calls.recursion` | no | `core-1/calls.recursion` | supported | unsupported | KOTL-IR-RECURSION: Direct or mutual recursion is rejected: fixture#sum(Int) -> fixture#sum(Int) |
 | `calls.shifts` | no | `core-1/calls.shifts` | supported | supported | Verified IR + storage plan + freestanding C11 |
-| `calls.tailrec` | no | `core-1/calls.tailrec` | supported | unsupported | KOTL-IR-RECURSION: Direct or mutual recursion is rejected: fixture#sum(Int,Int) -> fixture#sum(Int,Int) |
+| `calls.tailrec` | no | `core-1/calls.tailrec` | supported | supported | Verified IR + storage plan + freestanding C11 |
 | `checks.identity-equality` | no | `core-1/checks.identity-equality` | supported | supported | Verified IR + storage plan + freestanding C11 |
 | `checks.null-assertion` | no | `core-1/checks.null-assertion` | supported | supported | Verified IR + storage plan + freestanding C11 |
 | `checks.smart-cast` | no | `core-1/checks.smart-cast` | supported | supported | Verified IR + storage plan + freestanding C11 |
 | `checks.type-cast` | no | `core-1/checks.type-cast` | supported | unsupported | KOTL-IR-DISALLOWED-TYPE: Type 'Any' is outside the allowlist |
+| `memory.borrow` | no | `core-1/memory.borrow` | supported | supported | Verified IR + storage plan + freestanding C11 |
+| `memory.reclaim` | no | `core-1/memory.reclaim` | supported | supported | Verified IR + storage plan + freestanding C11 |
+| `memory.surrender` | no | `core-1/memory.surrender` | supported | supported | Verified IR + storage plan + freestanding C11 |
 | `syntax.binary-literal` | no | `core-1/syntax.binary-literal` | supported | supported | Verified IR + storage plan + freestanding C11 |
 | `syntax.class` | no | `core-1/syntax.class` | supported | supported | Verified IR + storage plan + freestanding C11 |
 | `syntax.companion-object` | no | `core-1/syntax.companion-object` | supported | unsupported | KOTL-IR-UNRESOLVED-VAR: Unresolved variable reference 'Holder' (ref='Holder') |
@@ -43,7 +46,7 @@ Generated automatically from **68** executable conformance fixtures (`./gradlew 
 | `syntax.fun-interface` | no | `core-1/syntax.fun-interface` | supported | unsupported | KOTL-IR-CLASS-UNSUPPORTED: Only simple final/data classes without inheritance or class type parameters are supported in Phase 7 ('Op') |
 | `syntax.hex-literal` | no | `core-1/syntax.hex-literal` | supported | supported | Verified IR + storage plan + freestanding C11 |
 | `syntax.interface` | no | `core-1/syntax.interface` | supported | unsupported | KOTL-IR-CLASS-UNSUPPORTED: Only simple final/data classes without inheritance or class type parameters are supported in Phase 7 ('Source') |
-| `syntax.labels` | no | `core-1/syntax.labels` | supported | unsupported | KOTL-IR-LOOP-LABEL: Unknown loop label '@outer' for 'break' |
+| `syntax.labels` | no | `core-1/syntax.labels` | supported | supported | Verified IR + storage plan + freestanding C11 |
 | `syntax.named-arguments` | no | `core-1/syntax.named-arguments` | supported | supported | Verified IR + storage plan + freestanding C11 |
 | `syntax.object` | no | `core-1/syntax.object` | supported | unsupported | KOTL-IR-CLASS-UNSUPPORTED: Only simple final/data classes without inheritance or class type parameters are supported in Phase 7 ('Cfg') |
 | `syntax.packages-imports` | no | `core-1/syntax.packages-imports` | supported | supported | Verified IR + storage plan + freestanding C11 |
@@ -52,7 +55,7 @@ Generated automatically from **68** executable conformance fixtures (`./gradlew 
 | `syntax.spread` | no | `core-1/syntax.spread` | supported | unsupported | KOTL-IR-VARARG: Vararg parameter 'xs' is rejected |
 | `syntax.string-template` | no | `core-1/syntax.string-template` | supported | supported | Verified IR + storage plan + freestanding C11 |
 | `syntax.try-catch` | no | `core-1/syntax.try-catch` | supported | unsupported | KOTL-IR-TRY-UNSUPPORTED: 'try'/'catch'/'finally' is rejected |
-| `syntax.typealias` | no | `core-1/syntax.typealias` | supported | unsupported | KOTL-IR-DISALLOWED-TYPE: Type 'Score' is outside the allowlist |
+| `syntax.typealias` | no | `core-1/syntax.typealias` | supported | supported | Verified IR + storage plan + freestanding C11 |
 | `syntax.value-class` | no | `core-1/syntax.value-class` | supported | supported | Verified IR + storage plan + freestanding C11 |
 | `syntax.vararg` | no | `core-1/syntax.vararg` | supported | unsupported | KOTL-IR-VARARG: Vararg parameter 'xs' is rejected |
 | `syntax.visibility` | no | `core-1/syntax.visibility` | supported | supported | Verified IR + storage plan + freestanding C11 |
