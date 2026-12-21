@@ -203,7 +203,7 @@ jobs:
           if [[ "${{ matrix.target }}" == "esp32c3" ]]; then
             command -v qemu-system-riscv32 >/dev/null 2>&1 || { echo "ERROR: qemu-system-riscv32 unavailable after idf_tools.py install qemu-riscv32" >&2; exit 1; }
             qemu-system-riscv32 -M help | grep -qw "esp32c3" || { echo "ERROR: qemu-system-riscv32 does not list machine esp32c3" >&2; exit 1; }
-            echo "=== Preparing virtual ESP32-C3 eFuse (BLK_VERSION_MAJOR=1 for QEMU SAR ADC init) ==="
+            echo "=== Preparing virtual ESP32-C3 eFuse (WAFER_VERSION_MINOR_LO=3 -> v0.3, BLK_VERSION_MAJOR=1 -> SAR ADC init) ==="
             dd if=/dev/zero of=build/qemu_efuse.bin bs=1 count=1024 status=none
             qemu-system-riscv32 -nographic -M esp32c3 \
               -drive file=build/flash_image.bin,if=mtd,format=raw \
@@ -214,7 +214,7 @@ jobs:
             QEMU_EFUSE_PID=$!
             trap 'kill "$QEMU_EFUSE_PID" 2>/dev/null || true; wait "$QEMU_EFUSE_PID" 2>/dev/null || true' EXIT
             sleep 2
-            if ! espefuse.py --chip esp32c3 --do-not-confirm --before no_reset -p socket://127.0.0.1:5555 burn_efuse BLK_VERSION_MAJOR 1; then
+            if ! espefuse.py --chip esp32c3 --do-not-confirm --before no_reset -p socket://127.0.0.1:5555 burn_efuse WAFER_VERSION_MINOR_LO 3 BLK_VERSION_MAJOR 1; then
               echo "=== QEMU eFuse download-mode log ===" >&2
               cat build/qemu-efuse.log >&2 || true
               exit 1
