@@ -372,6 +372,10 @@ class ExecutionEnvironment private constructor(
 
         registerClass(CollectionInterface.collectionClazz)
         registerClass(ListClass.clazz)
+
+        XmmIntrinsics.functions.forEach {
+            registerFunction(it)
+        }
     }
 
     private fun denyIfDirect(name: String, detail: String, position: SourcePosition) {
@@ -691,6 +695,18 @@ class ExecutionEnvironment private constructor(
             }
         }
         return out
+    }
+
+    internal fun findXmmIntrinsicId(transformedRefName: String?): String? {
+        if (transformedRefName == null) return null
+        for (i in builtinFunctions.indices) {
+            val fn = builtinFunctions[i]
+            if (fn.transformedRefName == transformedRefName) {
+                val cid = fn.definition.contract?.id
+                return if (XmmIntrinsics.isXmmIntrinsicId(cid)) cid else null
+            }
+        }
+        return null
     }
 
     internal fun findBuiltinApiId(transformedRefName: String): String? {

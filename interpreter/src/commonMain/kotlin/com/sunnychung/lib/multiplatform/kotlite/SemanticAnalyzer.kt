@@ -20,6 +20,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.KotlinFileNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ModuleProgramNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PackageHeaderNode
 import com.sunnychung.lib.multiplatform.kotlite.model.VisibilityModifier
+import com.sunnychung.lib.multiplatform.kotlite.model.XmmIntrinsics
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.LiteralDependencyKind
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.LiteralDependencyRecord
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.LookupKind
@@ -157,6 +158,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
     private var frontendBudget: FrontendBudgetTracker? =
         executionEnvironment.policy.frontendLimits.takeIf { !it.isUnlimited }?.let { FrontendBudgetTracker(it) }
     internal var enforceFrontendBudget: Boolean = false
+    internal var hasXmmIntrinsicCalls: Boolean = false
 
     internal fun attachSharedFrontendBudget(tracker: FrontendBudgetTracker?) {
         if (tracker != null) {
@@ -3939,6 +3941,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     }
                 } else {
                     val fnDef = resolution.definition as? FunctionDeclarationNode
+                    if (fnDef is CustomFunctionDeclarationNode && XmmIntrinsics.isXmmIntrinsicId(fnDef.definition.contract?.id)) {
+                        hasXmmIntrinsicCalls = true
+                    }
                     if (fnDef != null && FunctionModifier.inline in fnDef.modifiers) {
                         matchedInlineFunction = fnDef
                     }
@@ -4064,6 +4069,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                         }
                     } else {
                         val fnDef = resolution.definition as? FunctionDeclarationNode
+                        if (fnDef is CustomFunctionDeclarationNode && XmmIntrinsics.isXmmIntrinsicId(fnDef.definition.contract?.id)) {
+                            hasXmmIntrinsicCalls = true
+                        }
                         if (fnDef != null && FunctionModifier.inline in fnDef.modifiers) {
                             matchedInlineFunction = fnDef
                         }

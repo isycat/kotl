@@ -1601,6 +1601,17 @@ internal object ModuleCompiler {
                 )
             }
 
+            if (analyzer.hasXmmIntrinsicCalls || programEnv.policy.memoryExplicitness.anyRequired) {
+                val appFiles = orderedModules.lastOrNull()?.let { appMod ->
+                    filesByModule[appMod.moduleId].orEmpty().map { it.path }.toSet()
+                }
+                XmmSemanticVerifier.verify(
+                    rootNode = programNode,
+                    env = programEnv,
+                    applicationFilePaths = appFiles,
+                )
+            }
+
             return CheckedProgram(
                 mode = CheckMode.MODULE_GRAPH,
                 rootNode = programNode,

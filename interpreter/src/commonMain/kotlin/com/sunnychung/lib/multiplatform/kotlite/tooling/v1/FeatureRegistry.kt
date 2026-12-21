@@ -497,6 +497,11 @@ class FeatureRegistry(
                 coreFeature("checks.type-cast"),
                 coreFeature("checks.null-assertion", implies = setOf("types.nullable")),
                 coreFeature("checks.identity-equality"),
+
+                // Non-baseline memory.* (XMM Addendum — optional explicit lifetime & ownership intrinsics)
+                coreFeature("memory.reclaim", implies = setOf("calls.lambda")),
+                coreFeature("memory.borrow", implies = setOf("calls.lambda")),
+                coreFeature("memory.surrender"),
             ),
         ).apply { validate() }
     }

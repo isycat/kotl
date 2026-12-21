@@ -16,7 +16,10 @@ class FeatureRegistryTest {
         registry.validate()
 
         assertEquals(CORE_REGISTRY_ID, registry.id)
-        assertEquals(68, registry.descriptors.size)
+        assertEquals(71, registry.descriptors.size)
+        assertNotNull(registry.descriptor("memory.reclaim"))
+        assertNotNull(registry.descriptor("memory.borrow"))
+        assertNotNull(registry.descriptor("memory.surrender"))
 
         val ids = registry.descriptors.map { it.id }
         assertEquals(ids.sorted(), ids, "descriptors must be deterministically sorted by id")

@@ -159,6 +159,144 @@ class HostAdmissionLimits private constructor(
 }
 
 /**
+ * Independent, monotonically narrowable XMM explicitness policy governing when `reclaim`,
+ * `borrow`, and `surrender` must be written explicitly in source code.
+ *
+ * All flags default to `false` so ordinary Kotl scripts require no explicit memory syntax
+ * while remaining fully subject to mandatory safety verification.
+ */
+class MemoryExplicitnessPolicy private constructor(
+    val requireExplicitReclaim: Boolean,
+    val requireExplicitBorrow: Boolean,
+    val requireExplicitSurrender: Boolean,
+    val applyToDependencies: Boolean,
+) {
+    val anyRequired: Boolean
+        get() = requireExplicitReclaim || requireExplicitBorrow || requireExplicitSurrender
+
+    class Builder internal constructor(base: MemoryExplicitnessPolicy) {
+        var requireExplicitReclaim: Boolean = base.requireExplicitReclaim
+        var requireExplicitBorrow: Boolean = base.requireExplicitBorrow
+        var requireExplicitSurrender: Boolean = base.requireExplicitSurrender
+        var applyToDependencies: Boolean = base.applyToDependencies
+    }
+
+    /** Monotonically narrows policy: once enabled, an explicitness requirement can never be weakened. */
+    fun narrow(block: Builder.() -> Unit): MemoryExplicitnessPolicy {
+        val b = Builder(this).apply(block)
+        return MemoryExplicitnessPolicy(
+            requireExplicitReclaim = requireExplicitReclaim || b.requireExplicitReclaim,
+            requireExplicitBorrow = requireExplicitBorrow || b.requireExplicitBorrow,
+            requireExplicitSurrender = requireExplicitSurrender || b.requireExplicitSurrender,
+            applyToDependencies = applyToDependencies || b.applyToDependencies,
+        )
+    }
+
+    fun narrowFrom(other: MemoryExplicitnessPolicy): MemoryExplicitnessPolicy =
+        if (this === other) this else MemoryExplicitnessPolicy(
+            requireExplicitReclaim = requireExplicitReclaim || other.requireExplicitReclaim,
+            requireExplicitBorrow = requireExplicitBorrow || other.requireExplicitBorrow,
+            requireExplicitSurrender = requireExplicitSurrender || other.requireExplicitSurrender,
+            applyToDependencies = applyToDependencies || other.applyToDependencies,
+        )
+
+    internal fun isNoWiderThan(base: MemoryExplicitnessPolicy): Boolean =
+        (requireExplicitReclaim || !base.requireExplicitReclaim) &&
+            (requireExplicitBorrow || !base.requireExplicitBorrow) &&
+            (requireExplicitSurrender || !base.requireExplicitSurrender) &&
+            (applyToDependencies || !base.applyToDependencies)
+
+    internal fun canonicalString(): String =
+        "$requireExplicitReclaim/$requireExplicitBorrow/$requireExplicitSurrender/$applyToDependencies"
+
+    fun toCompilerFlags(): List<String> = buildList {
+        if (requireExplicitReclaim) add(FLAG_REQUIRE_EXPLICIT_RECLAIM)
+        if (requireExplicitBorrow) add(FLAG_REQUIRE_EXPLICIT_BORROW)
+        if (requireExplicitSurrender) add(FLAG_REQUIRE_EXPLICIT_SURRENDER)
+    }
+
+    override fun equals(other: Any?): Boolean = other is MemoryExplicitnessPolicy &&
+        requireExplicitReclaim == other.requireExplicitReclaim &&
+        requireExplicitBorrow == other.requireExplicitBorrow &&
+        requireExplicitSurrender == other.requireExplicitSurrender &&
+        applyToDependencies == other.applyToDependencies
+
+    override fun hashCode(): Int {
+        var r = requireExplicitReclaim.hashCode()
+        r = 31 * r + requireExplicitBorrow.hashCode()
+        r = 31 * r + requireExplicitSurrender.hashCode()
+        r = 31 * r + applyToDependencies.hashCode()
+        return r
+    }
+
+    override fun toString(): String =
+        "MemoryExplicitnessPolicy(reclaim=$requireExplicitReclaim, borrow=$requireExplicitBorrow, " +
+            "surrender=$requireExplicitSurrender, deps=$applyToDependencies)"
+
+    companion object {
+        const val FLAG_REQUIRE_EXPLICIT_RECLAIM: String = "-Xkotl-require-explicit-reclaim"
+        const val FLAG_REQUIRE_EXPLICIT_BORROW: String = "-Xkotl-require-explicit-borrow"
+        const val FLAG_REQUIRE_EXPLICIT_SURRENDER: String = "-Xkotl-require-explicit-surrender"
+        const val FLAG_REQUIRE_EXPLICIT_MEMORY: String = "-Xkotl-require-explicit-memory"
+
+        val DEFAULT: MemoryExplicitnessPolicy = MemoryExplicitnessPolicy(
+            requireExplicitReclaim = false,
+            requireExplicitBorrow = false,
+            requireExplicitSurrender = false,
+            applyToDependencies = false,
+        )
+
+        val STRICT_ALL: MemoryExplicitnessPolicy = MemoryExplicitnessPolicy(
+            requireExplicitReclaim = true,
+            requireExplicitBorrow = true,
+            requireExplicitSurrender = true,
+            applyToDependencies = false,
+        )
+
+        fun of(
+            requireExplicitReclaim: Boolean = false,
+            requireExplicitBorrow: Boolean = false,
+            requireExplicitSurrender: Boolean = false,
+            applyToDependencies: Boolean = false,
+        ): MemoryExplicitnessPolicy =
+            if (!requireExplicitReclaim && !requireExplicitBorrow && !requireExplicitSurrender && !applyToDependencies) {
+                DEFAULT
+            } else {
+                MemoryExplicitnessPolicy(
+                    requireExplicitReclaim = requireExplicitReclaim,
+                    requireExplicitBorrow = requireExplicitBorrow,
+                    requireExplicitSurrender = requireExplicitSurrender,
+                    applyToDependencies = applyToDependencies,
+                )
+            }
+
+        /** Parses `-Xkotl-require-explicit-*` compiler flags deterministically. */
+        fun fromCompilerFlags(flags: Iterable<String>): MemoryExplicitnessPolicy {
+            var reclaim = false
+            var borrow = false
+            var surrender = false
+            for (flag in flags) {
+                when (flag.trim()) {
+                    FLAG_REQUIRE_EXPLICIT_RECLAIM -> reclaim = true
+                    FLAG_REQUIRE_EXPLICIT_BORROW -> borrow = true
+                    FLAG_REQUIRE_EXPLICIT_SURRENDER -> surrender = true
+                    FLAG_REQUIRE_EXPLICIT_MEMORY -> {
+                        reclaim = true
+                        borrow = true
+                        surrender = true
+                    }
+                }
+            }
+            return of(
+                requireExplicitReclaim = reclaim,
+                requireExplicitBorrow = borrow,
+                requireExplicitSurrender = surrender,
+            )
+        }
+    }
+}
+
+/**
  * Versioned, immutable sandbox and resource policy for Kotl environments.
  *
  * Callers start from [defaults] (finite sandboxed preset) or [trusted] (explicitly unlimited host preset)
@@ -181,6 +319,7 @@ class SandboxPolicy private constructor(
     val allowAmbientRandom: Boolean,
     val allowUninterruptibleBindings: Boolean,
     val sanitizeHostExceptions: Boolean,
+    val memoryExplicitness: MemoryExplicitnessPolicy = MemoryExplicitnessPolicy.DEFAULT,
 ) {
     /** Fast check used on hot paths when every runtime meter is unlimited and no deadline is set. */
     val isRuntimeUnlimited: Boolean =
@@ -198,7 +337,7 @@ class SandboxPolicy private constructor(
     /** Canonical fingerprint uniquely identifying this policy's authority and resource bounds. */
     val fingerprint: String
         get() = cachedFingerprint ?: computeFingerprint(
-            "$version|$trustMode|$steps|$hostWorkUnits|$callDepth|$evaluatorDepth|$allocationBytes|$maxCollectionLength|$outputBytes|$timeoutMillis|${frontendLimits.canonicalString()}|${admissionLimits.canonicalString()}|$allowUnsafeRegex|$allowAmbientRandom|$allowUninterruptibleBindings|$sanitizeHostExceptions"
+            "$version|$trustMode|$steps|$hostWorkUnits|$callDepth|$evaluatorDepth|$allocationBytes|$maxCollectionLength|$outputBytes|$timeoutMillis|${frontendLimits.canonicalString()}|${admissionLimits.canonicalString()}|$allowUnsafeRegex|$allowAmbientRandom|$allowUninterruptibleBindings|$sanitizeHostExceptions|${memoryExplicitness.canonicalString()}"
         ).also { cachedFingerprint = it }
 
     class Builder internal constructor(base: SandboxPolicy) {
@@ -217,6 +356,7 @@ class SandboxPolicy private constructor(
         var allowAmbientRandom: Boolean = base.allowAmbientRandom
         var allowUninterruptibleBindings: Boolean = base.allowUninterruptibleBindings
         var sanitizeHostExceptions: Boolean = base.sanitizeHostExceptions
+        var memoryExplicitness: MemoryExplicitnessPolicy = base.memoryExplicitness
 
         fun frontend(block: FrontendLimits.Builder.() -> Unit) {
             frontendLimits = frontendLimits.narrow(block)
@@ -224,6 +364,10 @@ class SandboxPolicy private constructor(
 
         fun admission(block: HostAdmissionLimits.Builder.() -> Unit) {
             admissionLimits = admissionLimits.narrow(block)
+        }
+
+        fun memory(block: MemoryExplicitnessPolicy.Builder.() -> Unit) {
+            memoryExplicitness = memoryExplicitness.narrow(block)
         }
     }
 
@@ -266,6 +410,7 @@ class SandboxPolicy private constructor(
             allowAmbientRandom = allowAmbientRandom && base.allowAmbientRandom && b.allowAmbientRandom,
             allowUninterruptibleBindings = allowUninterruptibleBindings && base.allowUninterruptibleBindings && b.allowUninterruptibleBindings,
             sanitizeHostExceptions = sanitizeHostExceptions || base.sanitizeHostExceptions || b.sanitizeHostExceptions,
+            memoryExplicitness = memoryExplicitness.narrowFrom(base.memoryExplicitness).narrowFrom(b.memoryExplicitness),
         )
     }
 
@@ -294,6 +439,7 @@ class SandboxPolicy private constructor(
             allowAmbientRandom = allowAmbientRandom && other.allowAmbientRandom,
             allowUninterruptibleBindings = allowUninterruptibleBindings && other.allowUninterruptibleBindings,
             sanitizeHostExceptions = sanitizeHostExceptions || other.sanitizeHostExceptions,
+            memoryExplicitness = memoryExplicitness.narrowFrom(other.memoryExplicitness),
         )
     }
 
@@ -321,7 +467,8 @@ class SandboxPolicy private constructor(
             (!allowUnsafeRegex || base.allowUnsafeRegex) &&
             (!allowAmbientRandom || base.allowAmbientRandom) &&
             (!allowUninterruptibleBindings || base.allowUninterruptibleBindings) &&
-            (sanitizeHostExceptions || !base.sanitizeHostExceptions)
+            (sanitizeHostExceptions || !base.sanitizeHostExceptions) &&
+            memoryExplicitness.isNoWiderThan(base.memoryExplicitness)
     }
 
     /** Legacy [ExecutionLimits] view matching this policy's step and call-depth ceilings. */
@@ -361,7 +508,8 @@ class SandboxPolicy private constructor(
         allowUnsafeRegex == other.allowUnsafeRegex &&
         allowAmbientRandom == other.allowAmbientRandom &&
         allowUninterruptibleBindings == other.allowUninterruptibleBindings &&
-        sanitizeHostExceptions == other.sanitizeHostExceptions
+        sanitizeHostExceptions == other.sanitizeHostExceptions &&
+        memoryExplicitness == other.memoryExplicitness
 
     override fun hashCode(): Int {
         var r = version
@@ -380,6 +528,7 @@ class SandboxPolicy private constructor(
         r = 31 * r + allowAmbientRandom.hashCode()
         r = 31 * r + allowUninterruptibleBindings.hashCode()
         r = 31 * r + sanitizeHostExceptions.hashCode()
+        r = 31 * r + memoryExplicitness.hashCode()
         return r
     }
 
@@ -449,6 +598,7 @@ class SandboxPolicy private constructor(
                 allowAmbientRandom = base.allowAmbientRandom,
                 allowUninterruptibleBindings = base.allowUninterruptibleBindings,
                 sanitizeHostExceptions = base.sanitizeHostExceptions,
+                memoryExplicitness = base.memoryExplicitness,
             )
         }
 

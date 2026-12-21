@@ -557,6 +557,15 @@ internal object SideTableCollector {
                             acc?.directReferences?.add(resolvedUserTargetId)
                             directCallEdges.getOrPut(callerId) { mutableSetOf() }.add(resolvedUserTargetId)
                         } else {
+                            when (builtinApiId) {
+                                com.sunnychung.lib.multiplatform.kotlite.model.XmmIntrinsics.RECLAIM_ID ->
+                                    addFeature(acc, moduleId, "memory.reclaim")
+                                com.sunnychung.lib.multiplatform.kotlite.model.XmmIntrinsics.BORROW_ID ->
+                                    addFeature(acc, moduleId, "memory.borrow")
+                                com.sunnychung.lib.multiplatform.kotlite.model.XmmIntrinsics.SURRENDER_ID,
+                                com.sunnychung.lib.multiplatform.kotlite.model.XmmIntrinsics.SURRENDER_SCOPED_ID ->
+                                    addFeature(acc, moduleId, "memory.surrender")
+                            }
                             addApiAndCapabilities(acc, moduleId, targetRef, ownerType, memberName)
                         }
                     }
@@ -1316,6 +1325,13 @@ internal object SideTableCollector {
             unknown = freezeList(globalUnknowns.sorted()),
         )
 
+        val inferredMemoryEffects = XmmSemanticVerifier.inferMemoryEffects(
+            rootNode = program.rootNode,
+            env = env,
+            idByTransformedRef = idByTransformedRef,
+            memberIdByOwnerAndRef = memberIdByOwnerAndRef,
+        )
+
         return CheckedProgramView(
             apiVersion = TOOLING_API_VERSION,
             mode = program.mode,
@@ -1335,6 +1351,7 @@ internal object SideTableCollector {
             negativeLookups = freezeList(program.negativeLookups),
             requirements = programRequirements,
             diagnostics = emptyList(),
+            memoryEffects = freezeMap(inferredMemoryEffects),
         )
     }
 

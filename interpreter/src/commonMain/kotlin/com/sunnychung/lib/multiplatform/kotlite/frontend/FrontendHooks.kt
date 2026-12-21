@@ -118,6 +118,9 @@ internal object FrontendCompiler {
             analyzer.negativeLookupRecorder = { negLookups!!.add(it) }
         }
         analyzer.analyze()
+        if (analyzer.hasXmmIntrinsicCalls || programEnv.policy.memoryExplicitness.anyRequired) {
+            XmmSemanticVerifier.verify(ast, programEnv)
+        }
         return CheckedProgram(
             mode = CheckMode.SCRIPT,
             rootNode = ast,
@@ -155,6 +158,9 @@ internal object FrontendCompiler {
             analyzer.negativeLookupRecorder = { negLookups!!.add(it) }
         }
         analyzer.analyze()
+        if (analyzer.hasXmmIntrinsicCalls || programEnv.policy.memoryExplicitness.anyRequired) {
+            XmmSemanticVerifier.verify(ast, programEnv)
+        }
         return CheckedProgram(
             mode = CheckMode.SCRIPT,
             rootNode = ast,

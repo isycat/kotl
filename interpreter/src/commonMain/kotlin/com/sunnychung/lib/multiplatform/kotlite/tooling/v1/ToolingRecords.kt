@@ -75,6 +75,33 @@ enum class DiagnosticSeverity {
     WARNING,
 }
 
+/** Inferred or contracted memory-access kind for a function parameter. */
+enum class MemoryAccessKind(val wireValue: String) {
+    NONE("none"),
+    READ("read"),
+    WRITE("write"),
+}
+
+/**
+ * Inferred memory-effect summary for a single function parameter (XMM Addendum §10).
+ *
+ * Retained references and ownership consumption are tracked separately: a retained reference
+ * does not automatically imply ownership transfer.
+ */
+data class ParameterMemoryEffectV1(
+    val name: String,
+    val access: MemoryAccessKind = MemoryAccessKind.READ,
+    val retained: Boolean = false,
+    val consumed: Boolean = false,
+)
+
+/** Inferred memory-effect summary for a checked function exported across dependency boundaries. */
+data class FunctionMemoryEffectV1(
+    val functionId: String,
+    val parameters: Map<String, ParameterMemoryEffectV1> = emptyMap(),
+    val returnAliases: List<String> = emptyList(),
+)
+
 /** Zero-based half-open source span with human-readable line and column coordinates. */
 data class SourceSpan(
     val file: String,
@@ -224,4 +251,5 @@ data class CheckedProgramView(
     val negativeLookups: List<NegativeLookupRecord>,
     val requirements: RequirementsRecord,
     val diagnostics: List<DiagnosticRecord>,
+    val memoryEffects: Map<String, FunctionMemoryEffectV1> = emptyMap(),
 )
