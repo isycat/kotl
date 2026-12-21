@@ -521,7 +521,7 @@ object DifferentialTester {
             if ("is null" in msg || "null pointer" in msg || "nullpointer" in msg) {
                 return FaultCategory.NULL_POINTER
             }
-            if ("must be non-negative" in msg || "must be positive" in msg || "watchdog timeout must be in" in msg || "requested element count" in msg || "less than zero" in msg) {
+            if ("must be non-negative" in msg || "must be positive" in msg || "watchdog timeout must be in" in msg || "requested element count" in msg || "less than zero" in msg || "random range is empty" in msg) {
                 return FaultCategory.ILLEGAL_ARGUMENT
             }
             if ("sequence is empty" in msg || "list is empty" in msg || "no element" in msg || "collection contains no element" in msg) {

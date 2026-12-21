@@ -28,6 +28,7 @@ import com.sunnychung.lib.multiplatform.kotlite.stdlib.CoreLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.IOLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.MathLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.NumbersLibModule
+import com.sunnychung.lib.multiplatform.kotlite.stdlib.RandomLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.RangeLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.RegexLibModule
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.ResultLibModule
@@ -369,6 +370,7 @@ object OperationInventoryGenerator {
             ArrayLibModule() to null,
             StringBuilderLibModule() to null,
             ResultLibModule() to null,
+            RandomLibModule() to null,
         )
 
         modulePairs.forEach { (module, generatedBase) ->
@@ -489,6 +491,7 @@ object OperationInventoryGenerator {
             "ByteArray", "ShortArray", "IntArray", "LongArray", "FloatArray", "DoubleArray", "BooleanArray", "CharArray",
             "UByteArray", "UShortArray", "UIntArray", "ULongArray", "Array" -> "mutable-array"
             "StringBuilder" -> "mutable-buffer"
+            "Random" -> "mutable-prng-state"
             "Sequence", "Lazy", "Comparator" -> "pinned-interpreter-closure"
             "Regex" -> "compiled-regex"
             else -> "none"
@@ -523,6 +526,7 @@ object OperationInventoryGenerator {
         val name = prop.declaredName
         val isLazyValue = recv.startsWith("Lazy<") && name == "value"
         val isMapView = recv.startsWith("Map<") && (name == "keys" || name == "values")
+        val isAmbientRandomProp = recv == "Random.Companion" && name == "Default"
         val callbacks = if (isLazyValue) listOf("deferred-lambda") else listOf("none")
         val alloc = if (isMapView) "linear-input" else "o1"
         val issues = mutableListOf<String>()
@@ -532,18 +536,20 @@ object OperationInventoryGenerator {
             origin = origin,
             kind = "extension-property",
             signature = sig,
-            externalEffects = listOf("none"),
+            externalEffects = if (isAmbientRandomProp) listOf("host-random") else listOf("none"),
             allocation = alloc,
             output = "none",
             callbacks = callbacks,
             retainedState = "none",
             uninterruptibleWork = "none",
             currentMetering = when {
+                isAmbientRandomProp -> "denied-by-policy"
                 isLazyValue -> "cycle-guarded-and-invocation-metered"
                 isMapView -> "allocation-precharged-and-metered"
                 else -> "o1-zero-copy"
             },
             sandboxStatus = when {
+                isAmbientRandomProp -> "denied-by-default-sandbox"
                 isMapView -> "precharged-and-reviewed"
                 isLazyValue -> "metered-and-reviewed"
                 else -> "safe-bounded"
@@ -595,11 +601,21 @@ object OperationInventoryGenerator {
 
         val isSbAppend = module == "StringBuilder" && name in setOf("append", "appendLine")
         val isSbCtor = module == "StringBuilder" && name == "StringBuilder"
+        val isAmbientRandomFn = (name in randomNames && fn.parameterTypes.none { it.type == "Random" }) ||
+            (module == "Random" && recv == "Random.Companion")
+        val isRandomBytesAlloc = module == "Random" && name in setOf("nextBytes", "nextUBytes") && fn.parameterTypes.firstOrNull()?.type == "Int"
+        val isRandomBytesFill = module == "Random" && name in setOf("nextBytes", "nextUBytes") && fn.parameterTypes.firstOrNull()?.type != "Int"
+        val isDeterministicShuffle = module == "Random" && name == "shuffle"
+        val isDeterministicShuffled = module == "Random" && name == "shuffled"
+        val isRandomNextOp = module == "Random" && (recv == "Random" || recv == "Random.Companion")
+        val isCollectionRandomOp = module == "Random" && recv == "Collection<T>" && name in setOf("random", "randomOrNull")
         val effects = mutableListOf<String>()
         if (module == "IO") effects += "console-output"
-        if (name in randomNames) effects += "host-random"
+        if (isAmbientRandomFn) effects += "host-random"
         if (module == "Regex") effects += "host-regex-engine"
-        if (name in mutatingCollectionOps || isSbAppend || (module in setOf("Byte", "Array") && name in setOf("set", "fill", "reverse", "sort", "sortDescending"))) {
+        if (name in mutatingCollectionOps || isSbAppend || isRandomBytesFill || isRandomNextOp ||
+            (module in setOf("Byte", "Array") && name in setOf("set", "fill", "reverse", "sort", "sortDescending"))
+        ) {
             effects += "host-mutation"
         }
         if (effects.isEmpty()) effects += "none"
@@ -643,6 +659,8 @@ object OperationInventoryGenerator {
             isAggregate -> "o1-streaming"
             isSbCtor -> if (fn.parameterTypes.any { it.type == "Int" }) "precharged-param" else if (fn.parameterTypes.any { it.type == "String" }) "linear-input" else "precharged-or-metered"
             isSbAppend -> "precharged-or-metered"
+            isRandomBytesAlloc -> "precharged-param"
+            isDeterministicShuffled -> "precharged-or-metered"
             name in setOf("List", "MutableList", "ByteArray", "ShortArray", "IntArray", "LongArray", "FloatArray", "DoubleArray", "BooleanArray", "CharArray", "UByteArray", "UShortArray", "UIntArray", "ULongArray", "Array", "arrayOfNulls", "repeat", "padStart", "padEnd", "copyOf") && fn.parameterTypes.any { it.type == "Int" } -> "precharged-param"
             name in setOf("windowed", "replace", "replaceFirst", "prependIndent", "joinToString", "flatMap", "flatMapIndexed") -> "precharged-or-metered"
             isSequenceBuffering || isBuilder || isMutableAddAll || isByteArraySliceOrCopy || isStringLinearAlloc -> "linear-input"
@@ -683,6 +701,7 @@ object OperationInventoryGenerator {
             fn.returnType.startsWith("Sequence") || name == "lazy" || name == "withDefault" || fn.returnType.startsWith("Comparator") -> "run-scoped-closure"
             fn.returnType == "Regex" -> "compiled-regex"
             fn.returnType == "StringBuilder" -> "mutable-buffer"
+            fn.returnType == "Random" -> "mutable-prng-state"
             fn.returnType.startsWith("Mutable") -> "mutable-collection"
             fn.returnType == "ByteArray" || fn.returnType.endsWith("Array") || fn.returnType.startsWith("Array<") -> "mutable-array"
             fn.returnType.startsWith("Iterator") -> "mutable-iterator"
@@ -695,7 +714,7 @@ object OperationInventoryGenerator {
             name in sortingNames -> "n-log-n"
             name in setOf("distinct", "distinctBy", "toSet", "toMutableSet", "groupBy", "union", "intersect", "subtract") && module == "Collections" -> "metered-iteration"
             module == "Text" && name in setOf("replace", "replaceFirst", "indexOf", "lastIndexOf", "contains") -> "linear-string-op"
-            isStringLinearScanOrParse || isStringLinearAlloc || isByteArraySliceOrCopy || isMutableAddAll || isBuilder -> "linear"
+            isStringLinearScanOrParse || isStringLinearAlloc || isByteArraySliceOrCopy || isMutableAddAll || isBuilder || isRandomBytesFill || isDeterministicShuffle || isCollectionRandomOp -> "linear"
             isComparatorConsumer && name != "compare" -> "linear"
             allocation in setOf("precharged-param", "precharged-or-metered", "linear-input") ||
                 name in setOf(
@@ -712,17 +731,17 @@ object OperationInventoryGenerator {
         }
 
         val metering = when {
-            module == "Regex" || name in randomNames -> "denied-by-policy"
+            module == "Regex" || isAmbientRandomFn -> "denied-by-policy"
             module == "IO" -> "output-bytes-precharged"
             allocation in setOf("precharged-param", "precharged-or-metered") || isSequenceBuffering || isMutableAddAll -> "allocation-precharged-and-metered"
-            isSequence || isPrimitiveIterable || isListGeneratedRecv || hasListGeneratedParam || isAggregate || isComparatorConsumer || name == "repeat" || name in sortingNames -> "host-work-and-allocation-metered"
+            isSequence || isPrimitiveIterable || isListGeneratedRecv || hasListGeneratedParam || isAggregate || isComparatorConsumer || name == "repeat" || name in sortingNames || isRandomBytesFill || isDeterministicShuffle || isCollectionRandomOp -> "host-work-and-allocation-metered"
             isLazyGetValue -> "cycle-guarded-and-invocation-metered"
             hasLambdaParam -> "callback-and-invocation-metered"
             else -> "ast-steps"
         }
 
         val sandboxStatus = when {
-            module == "Regex" || name in randomNames -> "denied-by-default-sandbox"
+            module == "Regex" || isAmbientRandomFn -> "denied-by-default-sandbox"
             module == "IO" -> "output-capped-and-reviewed"
             allocation in setOf("precharged-param", "precharged-or-metered") || isSequenceBuffering || isMutableAddAll -> "precharged-and-reviewed"
             uninterruptible != "none" || finalCallbacks != listOf("none") -> "metered-and-reviewed"

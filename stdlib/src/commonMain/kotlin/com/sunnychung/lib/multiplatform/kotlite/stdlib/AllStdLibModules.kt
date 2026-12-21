@@ -21,5 +21,6 @@ class AllStdLibModules(outputToConsoleFunction: (String) -> Unit = { print(it) }
         ArrayLibModule(),
         StringBuilderLibModule(),
         ResultLibModule(),
+        RandomLibModule(),
     )
 )

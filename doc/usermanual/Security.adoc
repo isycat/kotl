@@ -57,7 +57,7 @@ val env = ExecutionEnvironment.sandboxed(
 Host and standard-library bindings may declare a `BindingContract` specifying side effects (`BindingEffect`), interruptibility (`interruptible`), and default `SandboxDisposition`.
 
 * `RegexLibModule` (`Regex`, `toRegex`, `matches`, `replace`, `replaceFirst`) is tagged `UNINTERRUPTIBLE` / `DENIED` by default in `SandboxPolicy.defaults()` because platform regex engines cannot be interrupted during catastrophic backtracking.
-* Ambient randomness (`random`, `randomOrNull`, `shuffle`, `shuffled`) is tagged `NON_DETERMINISTIC` and excluded by default in `SandboxPolicy.defaults()`.
+* Ambient randomness (`Random.Default`, `Random.next*()`, and zero-arg `random`, `randomOrNull`, `shuffle`, `shuffled`) is tagged `NON_DETERMINISTIC` and excluded by default in `SandboxPolicy.defaults()`. Deterministic seeded PRNGs (`Random(seed: Int)`, `Random(seed: Long)`) and explicit-`Random` overloads (`list.random(rng)`, `list.shuffle(rng)`, `list.shuffled(rng)`) use zero ambient entropy and are permitted by default under normal allocation and work budgets.
 * Custom host bindings marked `interruptible = false` or `SandboxDisposition.DENIED` are refused by `ExecutionEnvironment.sandboxed(...)`.
 
 == Resource Budgets and Sticky Aborts

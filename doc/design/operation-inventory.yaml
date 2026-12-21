@@ -2,7 +2,7 @@
 format: 1
 inventoryVersion: "phase1-sandbox-1"
 summary:
-  totalOperations: 1710
+  totalOperations: 1814
   byModule:
     "Array": 635
     "Base": 83
@@ -12,6 +12,7 @@ summary:
     "IO": 3
     "Math": 54
     "Numbers": 173
+    "Random": 104
     "Range": 51
     "Regex": 6
     "Result": 17
@@ -20,21 +21,21 @@ summary:
   byOrigin:
     "base-library": 83
     "generated": 644
-    "handwritten": 983
+    "handwritten": 1087
   byKind:
-    "class": 64
+    "class": 65
     "constructor": 8
-    "extension-property": 125
-    "function": 1486
+    "extension-property": 126
+    "function": 1586
     "global-property": 2
     "intrinsic": 4
-    "member-function": 21
+    "member-function": 23
   bySandboxStatus:
-    "denied-by-default-sandbox": 19
-    "metered-and-reviewed": 986
+    "denied-by-default-sandbox": 44
+    "metered-and-reviewed": 1006
     "output-capped-and-reviewed": 3
-    "precharged-and-reviewed": 92
-    "safe-bounded": 609
+    "precharged-and-reviewed": 96
+    "safe-bounded": 664
     "sanitized-and-reviewed": 1
   unknowns:
     - "host-custom-bindings: must declare explicit BindingContract when registered in sandboxed environments"
@@ -21404,6 +21405,1462 @@ operations:
     uninterruptibleWork: "none"
     currentMetering: "ast-steps"
     sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#class:Random"
+    module: "Random"
+    origin: "handwritten"
+    kind: "class"
+    signature: "class Random"
+    externalEffects: ["none"]
+    allocation: "none"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "mutable-prng-state"
+    uninterruptibleWork: "none"
+    currentMetering: "run-handle-revoked-on-reset"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#ext-prop:val Random.Companion.Default: Random"
+    module: "Random"
+    origin: "handwritten"
+    kind: "extension-property"
+    signature: "val Random.Companion.Default: Random"
+    externalEffects: ["host-random"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:<T> Array<T>.random(Random): T"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T> Array<T>.random(Random): T"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:<T> Array<T>.randomOrNull(Random): T?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T> Array<T>.randomOrNull(Random): T?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:<T> Array<T>.shuffle(Random): Unit"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T> Array<T>.shuffle(Random): Unit"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:<T> Collection<T>.random(Random): T"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T> Collection<T>.random(Random): T"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:<T> Collection<T>.randomOrNull(Random): T?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T> Collection<T>.randomOrNull(Random): T?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:<T> Iterable<T>.shuffled(Random): List<T>"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T> Iterable<T>.shuffled(Random): List<T>"
+    externalEffects: ["none"]
+    allocation: "precharged-or-metered"
+    output: "collection-bounded"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "allocation-precharged-and-metered"
+    sandboxStatus: "precharged-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:<T> MutableList<T>.shuffle(Random): Unit"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T> MutableList<T>.shuffle(Random): Unit"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:<T> PrimitiveIterable<T>.shuffled(Random): List<T>"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "<T> PrimitiveIterable<T>.shuffled(Random): List<T>"
+    externalEffects: ["none"]
+    allocation: "precharged-or-metered"
+    output: "collection-bounded"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "allocation-precharged-and-metered"
+    sandboxStatus: "precharged-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:BooleanArray.random(Random): Boolean"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "BooleanArray.random(Random): Boolean"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:BooleanArray.randomOrNull(Random): Boolean?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "BooleanArray.randomOrNull(Random): Boolean?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:BooleanArray.shuffle(Random): Unit"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "BooleanArray.shuffle(Random): Unit"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:ByteArray.random(Random): Byte"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "ByteArray.random(Random): Byte"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:ByteArray.randomOrNull(Random): Byte?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "ByteArray.randomOrNull(Random): Byte?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:ByteArray.shuffle(Random): Unit"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "ByteArray.shuffle(Random): Unit"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:CharArray.random(Random): Char"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "CharArray.random(Random): Char"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:CharArray.randomOrNull(Random): Char?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "CharArray.randomOrNull(Random): Char?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:CharArray.shuffle(Random): Unit"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "CharArray.shuffle(Random): Unit"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:DoubleArray.random(Random): Double"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "DoubleArray.random(Random): Double"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:DoubleArray.randomOrNull(Random): Double?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "DoubleArray.randomOrNull(Random): Double?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:DoubleArray.shuffle(Random): Unit"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "DoubleArray.shuffle(Random): Unit"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:FloatArray.random(Random): Float"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "FloatArray.random(Random): Float"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:FloatArray.randomOrNull(Random): Float?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "FloatArray.randomOrNull(Random): Float?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:FloatArray.shuffle(Random): Unit"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "FloatArray.shuffle(Random): Unit"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:IntArray.random(Random): Int"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "IntArray.random(Random): Int"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:IntArray.randomOrNull(Random): Int?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "IntArray.randomOrNull(Random): Int?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:IntArray.shuffle(Random): Unit"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "IntArray.shuffle(Random): Unit"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:IntRange.random(Random): Int"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "IntRange.random(Random): Int"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:IntRange.randomOrNull(Random): Int?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "IntRange.randomOrNull(Random): Int?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:LongArray.random(Random): Long"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "LongArray.random(Random): Long"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:LongArray.randomOrNull(Random): Long?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "LongArray.randomOrNull(Random): Long?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:LongArray.shuffle(Random): Unit"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "LongArray.shuffle(Random): Unit"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:LongRange.random(Random): Long"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "LongRange.random(Random): Long"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:LongRange.randomOrNull(Random): Long?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "LongRange.randomOrNull(Random): Long?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random(Int): Random"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random(Int): Random"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "mutable-prng-state"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random(Long): Random"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random(Long): Random"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "mutable-prng-state"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextBits(Int): Int"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextBits(Int): Int"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextBoolean(): Boolean"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextBoolean(): Boolean"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextBytes(ByteArray, Int, Int): ByteArray"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextBytes(ByteArray, Int, Int): ByteArray"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "mutable-array"
+    uninterruptibleWork: "linear"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextBytes(Int): ByteArray"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextBytes(Int): ByteArray"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "precharged-param"
+    output: "collection-bounded"
+    callbacks: ["none"]
+    retainedState: "mutable-array"
+    uninterruptibleWork: "linear"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextDouble(): Double"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextDouble(): Double"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextDouble(Double): Double"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextDouble(Double): Double"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextDouble(Double, Double): Double"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextDouble(Double, Double): Double"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextFloat(): Float"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextFloat(): Float"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextInt(): Int"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextInt(): Int"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextInt(Int): Int"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextInt(Int): Int"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextInt(Int, Int): Int"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextInt(Int, Int): Int"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextInt(IntRange): Int"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextInt(IntRange): Int"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextLong(): Long"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextLong(): Long"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextLong(Long): Long"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextLong(Long): Long"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextLong(Long, Long): Long"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextLong(Long, Long): Long"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextLong(LongRange): Long"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextLong(LongRange): Long"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextUBytes(Int): UByteArray"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextUBytes(Int): UByteArray"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "precharged-param"
+    output: "collection-bounded"
+    callbacks: ["none"]
+    retainedState: "mutable-array"
+    uninterruptibleWork: "linear"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextUBytes(UByteArray, Int, Int): UByteArray"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextUBytes(UByteArray, Int, Int): UByteArray"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "mutable-array"
+    uninterruptibleWork: "linear"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextUInt(): UInt"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextUInt(): UInt"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextUInt(UInt): UInt"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextUInt(UInt): UInt"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextUInt(UInt, UInt): UInt"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextUInt(UInt, UInt): UInt"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextULong(): ULong"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextULong(): ULong"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextULong(ULong): ULong"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextULong(ULong): ULong"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.Companion.nextULong(ULong, ULong): ULong"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.Companion.nextULong(ULong, ULong): ULong"
+    externalEffects: ["host-random", "host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "denied-by-policy"
+    sandboxStatus: "denied-by-default-sandbox"
+    knownIssues: []
+  - id: "Random#fn:Random.nextBits(Int): Int"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextBits(Int): Int"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextBoolean(): Boolean"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextBoolean(): Boolean"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextBytes(ByteArray, Int, Int): ByteArray"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextBytes(ByteArray, Int, Int): ByteArray"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "mutable-array"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:Random.nextBytes(Int): ByteArray"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextBytes(Int): ByteArray"
+    externalEffects: ["host-mutation"]
+    allocation: "precharged-param"
+    output: "collection-bounded"
+    callbacks: ["none"]
+    retainedState: "mutable-array"
+    uninterruptibleWork: "linear"
+    currentMetering: "allocation-precharged-and-metered"
+    sandboxStatus: "precharged-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:Random.nextDouble(): Double"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextDouble(): Double"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextDouble(Double): Double"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextDouble(Double): Double"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextDouble(Double, Double): Double"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextDouble(Double, Double): Double"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextFloat(): Float"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextFloat(): Float"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextInt(): Int"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextInt(): Int"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextInt(Int): Int"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextInt(Int): Int"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextInt(Int, Int): Int"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextInt(Int, Int): Int"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextInt(IntRange): Int"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextInt(IntRange): Int"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextLong(): Long"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextLong(): Long"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextLong(Long): Long"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextLong(Long): Long"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextLong(Long, Long): Long"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextLong(Long, Long): Long"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextLong(LongRange): Long"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextLong(LongRange): Long"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextUBytes(Int): UByteArray"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextUBytes(Int): UByteArray"
+    externalEffects: ["host-mutation"]
+    allocation: "precharged-param"
+    output: "collection-bounded"
+    callbacks: ["none"]
+    retainedState: "mutable-array"
+    uninterruptibleWork: "linear"
+    currentMetering: "allocation-precharged-and-metered"
+    sandboxStatus: "precharged-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:Random.nextUBytes(UByteArray, Int, Int): UByteArray"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextUBytes(UByteArray, Int, Int): UByteArray"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "mutable-array"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:Random.nextUInt(): UInt"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextUInt(): UInt"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextUInt(UInt): UInt"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextUInt(UInt): UInt"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextUInt(UInt, UInt): UInt"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextUInt(UInt, UInt): UInt"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextULong(): ULong"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextULong(): ULong"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextULong(ULong): ULong"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextULong(ULong): ULong"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:Random.nextULong(ULong, ULong): ULong"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "Random.nextULong(ULong, ULong): ULong"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:ShortArray.random(Random): Short"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "ShortArray.random(Random): Short"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:ShortArray.randomOrNull(Random): Short?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "ShortArray.randomOrNull(Random): Short?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:ShortArray.shuffle(Random): Unit"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "ShortArray.shuffle(Random): Unit"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:String.random(Random): Char"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "String.random(Random): Char"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:String.randomOrNull(Random): Char?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "String.randomOrNull(Random): Char?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:UByteArray.random(Random): UByte"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "UByteArray.random(Random): UByte"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:UByteArray.randomOrNull(Random): UByte?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "UByteArray.randomOrNull(Random): UByte?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:UByteArray.shuffle(Random): Unit"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "UByteArray.shuffle(Random): Unit"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:UIntArray.random(Random): UInt"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "UIntArray.random(Random): UInt"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:UIntArray.randomOrNull(Random): UInt?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "UIntArray.randomOrNull(Random): UInt?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:UIntArray.shuffle(Random): Unit"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "UIntArray.shuffle(Random): Unit"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:ULongArray.random(Random): ULong"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "ULongArray.random(Random): ULong"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:ULongArray.randomOrNull(Random): ULong?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "ULongArray.randomOrNull(Random): ULong?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:ULongArray.shuffle(Random): Unit"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "ULongArray.shuffle(Random): Unit"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#fn:UShortArray.random(Random): UShort"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "UShortArray.random(Random): UShort"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:UShortArray.randomOrNull(Random): UShort?"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "UShortArray.randomOrNull(Random): UShort?"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "ast-steps"
+    sandboxStatus: "safe-bounded"
+    knownIssues: []
+  - id: "Random#fn:UShortArray.shuffle(Random): Unit"
+    module: "Random"
+    origin: "handwritten"
+    kind: "function"
+    signature: "UShortArray.shuffle(Random): Unit"
+    externalEffects: ["host-mutation"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "linear"
+    currentMetering: "host-work-and-allocation-metered"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#member:Random.equals(Any?): Boolean"
+    module: "Random"
+    origin: "handwritten"
+    kind: "member-function"
+    signature: "Random.equals(Any?): Boolean"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "filter-checked"
+    sandboxStatus: "metered-and-reviewed"
+    knownIssues: []
+  - id: "Random#member:Random.hashCode(): Int"
+    module: "Random"
+    origin: "handwritten"
+    kind: "member-function"
+    signature: "Random.hashCode(): Int"
+    externalEffects: ["none"]
+    allocation: "o1"
+    output: "none"
+    callbacks: ["none"]
+    retainedState: "none"
+    uninterruptibleWork: "none"
+    currentMetering: "filter-checked"
+    sandboxStatus: "metered-and-reviewed"
     knownIssues: []
   - id: "Range#class:ClosedRange"
     module: "Range"

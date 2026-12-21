@@ -384,21 +384,28 @@ object StorageAnalyzer {
             }
             val (fid, parentTag) = ctxQueue.removeFirst()
             val cfg = cfgByFn[fid] ?: continue
-            var callOrdinal = 0
             for (blk in cfg.reachableBlocks) {
                 for (stmt in blk.statements) {
                     if (stmt is IrStmt.Call && stmt.targetFunctionId in fnById) {
-                        val argShape = stmt.args.joinToString(",") { a ->
-                            when (a) {
-                                is IrAtom.ParamRef -> "P${a.paramIndex}"
-                                is IrAtom.LocalRef -> "L${a.localId}"
-                                is IrAtom.TempRef -> "T${a.tempId}"
-                                is IrAtom.GlobalRef -> "G:${a.globalId}"
-                                else -> "C"
+                        val targetFn = fnById[stmt.targetFunctionId]!!
+                        val ctxKey = if (targetFn.moduleId == "kotlin.random" && targetFn.id.startsWith("kotl_xorwow_")) {
+                            "${targetFn.id}(random-state)"
+                        } else {
+                            val argShape = stmt.args.joinToString(",") { a ->
+                                if (a.type.isScalarValue()) {
+                                    "S"
+                                } else {
+                                    when (a) {
+                                        is IrAtom.ParamRef -> "P${a.paramIndex}"
+                                        is IrAtom.LocalRef -> "L${a.localId}"
+                                        is IrAtom.TempRef -> "T${a.tempId}"
+                                        is IrAtom.GlobalRef -> "G:${a.globalId}"
+                                        else -> "C"
+                                    }
+                                }
                             }
+                            "$fid($argShape)[$parentTag]"
                         }
-                        val ctxKey = "$fid#$callOrdinal($argShape)[$parentTag]"
-                        callOrdinal++
                         val set = contextsByFn.getOrPut(stmt.targetFunctionId) { LinkedHashSet() }
                         if (ctxKey !in set) {
                             if (set.size >= budgets.maxContextsPerFunction) {

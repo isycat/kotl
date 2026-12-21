@@ -5,6 +5,7 @@ import com.sunnychung.lib.multiplatform.kotlite.error.EvaluateRuntimeException
 import com.sunnychung.lib.multiplatform.kotlite.error.ExecutionLimitException
 import com.sunnychung.lib.multiplatform.kotlite.error.LimitKind
 import com.sunnychung.lib.multiplatform.kotlite.error.SemanticException
+import com.sunnychung.lib.multiplatform.kotlite.model.BooleanValue
 import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
 import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
 import com.sunnychung.lib.multiplatform.kotlite.model.SandboxPolicy
@@ -209,6 +210,110 @@ class SandboxSecurityTest {
         assertFailsWith<SemanticException> {
             KotliteInterpreter("rnd.kts", "listOf(1, 2, 3).random()", env)
         }
+        assertFailsWith<SemanticException> {
+            KotliteInterpreter("rnd-def.kts", "Random.Default.nextInt()", env)
+        }
+        assertFailsWith<SemanticException> {
+            KotliteInterpreter("rnd-comp.kts", "Random.nextInt()", env)
+        }
+        assertFailsWith<SemanticException> {
+            KotliteInterpreter("rnd-comp-bytes.kts", "Random.nextBytes(8)", env)
+        }
+
+        // Seeded deterministic Random(seed) uses zero ambient entropy and is ALLOWED by default in sandboxed mode.
+        val seededResult = KotliteInterpreter(
+            "rnd-seeded.kts",
+            """
+                val rng = Random(42)
+                val a = rng.nextInt(100)
+                val b = listOf(10, 20, 30, 40).random(rng)
+                val xs = mutableListOf(1, 2, 3, 4)
+                xs.shuffle(rng)
+                val ys = (1..5).shuffled(rng)
+                val bytes = rng.nextBytes(16)
+                a + b + xs.size + ys.size + bytes.size
+            """.trimIndent(),
+            env,
+        ).eval() as IntValue
+        val refRng = kotlin.random.Random(42)
+        val expectedA = refRng.nextInt(100)
+        val expectedB = listOf(10, 20, 30, 40).random(refRng)
+        assertEquals(expectedA + expectedB + 4 + 5 + 16, seededResult.value)
+
+        // Ambient Random works when explicitly enabled by policy.
+        val ambientEnv = ExecutionEnvironment.trusted(
+            policy = SandboxPolicy.trusted().narrow {
+                steps = 1_000_000L
+                hostWorkUnits = 1_000_000L
+            },
+        ) {
+            install(AllStdLibModules())
+        }
+        val ambientVal = KotliteInterpreter(
+            "rnd-ambient-ok.kts",
+            """
+                val x = Random.nextInt(1000)
+                val y = Random.Default.nextInt(1000)
+                x in 0 until 1000 && y in 0 until 1000
+            """.trimIndent(),
+            ambientEnv,
+        ).eval() as BooleanValue
+        assertEquals(true, ambientVal.value)
+
+        // Precharged bulk Random operations fail BEFORE host allocation.
+        assertFailsWith<ExecutionLimitException> {
+            KotliteInterpreter("rnd-oom-bytes.kts", "Random(1).nextBytes(10_000_000)", env).eval()
+        }
+        assertFailsWith<ExecutionLimitException> {
+            KotliteInterpreter("rnd-oom-ubytes.kts", "Random(1).nextUBytes(10_000_000)", env).eval()
+        }
+        assertFailsWith<ExecutionLimitException> {
+            KotliteInterpreter("rnd-oom-shuffled.kts", "(1..10_000_000).shuffled(Random(1))", env).eval()
+        }
+
+        // Defense-in-depth: even if host code injects RandomValue(Random.Default) without setting isAmbient=true,
+        // drawing from it inside a sandbox with allowAmbientRandom=false is still denied at runtime.
+        val injectedAmbientEnv = ExecutionEnvironment.sandboxed {
+            install(AllStdLibModules())
+            registerGlobalProperty(
+                com.sunnychung.lib.multiplatform.kotlite.model.GlobalProperty(
+                    position = com.sunnychung.lib.multiplatform.kotlite.model.SourcePosition("Host", 1, 1),
+                    declaredName = "hostAmbientRng",
+                    type = "Random",
+                    isMutable = false,
+                    getter = { interp ->
+                        com.sunnychung.lib.multiplatform.kotlite.stdlib.RandomValue(
+                            kotlin.random.Random.Default,
+                            interp.symbolTable(),
+                        )
+                    },
+                ),
+            )
+        }
+        assertEquals(
+            LimitKind.POLICY_DENIED,
+            assertFailsWith<ExecutionLimitException> {
+                KotliteInterpreter("rnd-injected-ambient.kts", "hostAmbientRng.nextInt()", injectedAmbientEnv).eval()
+            }.kind,
+        )
+
+        // Filtering out `Random` via classFilter also strips `Random.Companion.*` signatures cleanly.
+        val noRandomEnv = ExecutionEnvironment.trusted(
+            policy = SandboxPolicy.trusted().narrow {
+                steps = 500_000L
+                hostWorkUnits = 500_000L
+            },
+            classFilter = { it != "Random" },
+        ) {
+            install(AllStdLibModules())
+        }
+        assertFailsWith<SemanticException> {
+            KotliteInterpreter("no-rnd-comp.kts", "Random.nextInt()", noRandomEnv)
+        }
+        assertEquals(
+            3,
+            (KotliteInterpreter("no-rnd-ok.kts", "1 + 2", noRandomEnv).eval() as IntValue).value,
+        )
 
         // Excluding MutableList via classFilter automatically strips all stdlib signatures returning/taking MutableList.
         val noMutList = sandboxedStdlib(classFilter = { it != "MutableList" })

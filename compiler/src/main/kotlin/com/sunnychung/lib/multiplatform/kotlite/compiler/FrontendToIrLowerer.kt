@@ -204,6 +204,14 @@ object FrontendToIrLowerer {
         private val instantiatedTemplateRefs = LinkedHashSet<String>()
 
         private val fnSignaturesByRef = LinkedHashMap<String, FunctionSig>()
+        private val randomHelpersUsed = LinkedHashSet<String>()
+
+        private fun ensureRandomStructRegistered() {
+            if (XorWowRandomIr.RANDOM_STRUCT_ID !in structsById) {
+                structsById[XorWowRandomIr.RANDOM_STRUCT_ID] = XorWowRandomIr.RANDOM_STRUCT_DEF
+                isValueStructById[XorWowRandomIr.RANDOM_STRUCT_ID] = false
+            }
+        }
 
         private val fallbackSpan: SourceSpan = graph.functions.firstOrNull()?.span
             ?: graph.properties.firstOrNull()?.span
@@ -631,6 +639,11 @@ object FrontendToIrLowerer {
                         reason = "uninstantiated generic/higher-order template pruned",
                     )
                 }
+            }
+
+            if (randomHelpersUsed.isNotEmpty()) {
+                ensureRandomStructRegistered()
+                loweredFunctions += XorWowRandomIr.buildReachableHelpers(randomHelpersUsed)
             }
 
             // Detect direct or mutual recursion right in the allowlist lowerer (fail closed).
@@ -1693,6 +1706,17 @@ object FrontendToIrLowerer {
                     )
                     null
                 }
+                "Random" -> if (isPhase7) {
+                    ensureRandomStructRegistered()
+                    XorWowRandomIr.RANDOM_REF_TYPE
+                } else {
+                    errors += IrAllowlistError(
+                        code = "KOTL-IR-DISALLOWED-TYPE",
+                        span = span,
+                        reason = "Type 'Random' is outside the Phase 5 allowlist",
+                    )
+                    null
+                }
                 "Float", "Double" -> {
                     errors += IrAllowlistError(
                         code = "KOTL-IR-NO-FLOAT",
@@ -2322,6 +2346,10 @@ object FrontendToIrLowerer {
                                 errors += IrAllowlistError("KOTL-IR-ASSIGN-TARGET", target.span, "Cannot mutate property '.${target.memberName}' on ${subj.type.displayName}")
                                 return
                             }
+                            if (sType.structId == XorWowRandomIr.RANDOM_STRUCT_ID) {
+                                errors += IrAllowlistError("KOTL-IR-ASSIGN-TARGET", target.span, "Direct field mutation on internal 'Random' state is not allowed")
+                                return
+                            }
                             val sdef = structsById[sType.structId] ?: return
                             val field = sdef.fields.firstOrNull { it.name == target.memberName } ?: return
                             if (!field.isMutable) {
@@ -2542,6 +2570,10 @@ object FrontendToIrLowerer {
                     is CheckedNavigationV1 -> {
                         val subj = lowerExpr(target.subject) ?: return
                         val sType = subj.type as? IrType.StructRef ?: return
+                        if (sType.structId == XorWowRandomIr.RANDOM_STRUCT_ID) {
+                            errors += IrAllowlistError("KOTL-IR-ASSIGN-TARGET", span, "Direct field mutation on internal 'Random' state is not allowed")
+                            return
+                        }
                         val sdef = structsById[sType.structId] ?: return
                         val field = sdef.fields.firstOrNull { it.name == target.memberName } ?: return
                         emitStmt(IrStmt.FieldSet(subj, sType.structId, field.index, ensureExactOrAssignable(valueAtom, field.type, span), span))
@@ -2558,6 +2590,10 @@ object FrontendToIrLowerer {
                 rhsExpr: CheckedExprV1,
                 span: SourceSpan,
             ) {
+                if (structId == XorWowRandomIr.RANDOM_STRUCT_ID) {
+                    errors += IrAllowlistError("KOTL-IR-ASSIGN-TARGET", span, "Direct field mutation on internal 'Random' state is not allowed")
+                    return
+                }
                 val sdef = structsById[structId]
                 val field = sdef?.fields?.firstOrNull { it.name == fieldName }
                 if (sdef == null || field == null) {
@@ -3785,6 +3821,10 @@ object FrontendToIrLowerer {
                         }
                         val subj = lowerExpr(operand.subject) ?: return null
                         val sType = subj.type as? IrType.StructRef ?: return null
+                        if (sType.structId == XorWowRandomIr.RANDOM_STRUCT_ID) {
+                            errors += IrAllowlistError("KOTL-IR-INCDEC-TARGET", span, "Direct field mutation on internal 'Random' state is not allowed")
+                            return null
+                        }
                         val sdef = structsById[sType.structId] ?: return null
                         val field = sdef.fields.firstOrNull { it.name == operand.memberName } ?: return null
                         val one = oneOf(field.type) ?: return null
@@ -4408,10 +4448,12 @@ object FrontendToIrLowerer {
                         }
                     }
                     is IrType.StructRef -> {
-                        val sdef = structsById[t.structId]
-                        val field = sdef?.fields?.firstOrNull { it.name == memberName }
-                        if (field != null) {
-                            return evalTemp(IrExpr.FieldGet(subjAtom, t.structId, field.index, field.type, span))
+                        if (t.structId != XorWowRandomIr.RANDOM_STRUCT_ID) {
+                            val sdef = structsById[t.structId]
+                            val field = sdef?.fields?.firstOrNull { it.name == memberName }
+                            if (field != null) {
+                                return evalTemp(IrExpr.FieldGet(subjAtom, t.structId, field.index, field.type, span))
+                            }
                         }
                     }
                     else -> Unit
@@ -6647,6 +6689,64 @@ object FrontendToIrLowerer {
                         startBlock(mergeBlk, "minmax_merge")
                         IrAtom.TempRef(resTid, IrType.I32)
                     }
+                    "Random" -> {
+                        ensureRandomStructRegistered()
+                        val isLongSeed = entry.paramTypes.firstOrNull() == "Long"
+                        val seedType = if (isLongSeed) IrType.I64 else IrType.I32
+                        val evalArgs = lowerNamedOrPositionalArgs(
+                            args = call.arguments,
+                            paramNames = listOf("seed"),
+                            paramTypes = listOf(seedType),
+                            callName = "Random",
+                            span = call.span,
+                        ) ?: return null
+                        val seedVal = evalArgs[0]!!
+                        val seed1: IrAtom
+                        val seed2: IrAtom
+                        if (isLongSeed) {
+                            seed1 = evalTemp(IrExpr.Cast(seedVal, IrType.I32, call.span))
+                            val hi64 = evalTemp(IrExpr.Binary(IrBinaryOp.SHR, seedVal, IrAtom.ConstI32(32), IrType.I64, call.span))
+                            seed2 = evalTemp(IrExpr.Cast(hi64, IrType.I32, call.span))
+                        } else {
+                            seed1 = seedVal
+                            seed2 = evalTemp(IrExpr.Binary(IrBinaryOp.SHR, seed1, IrAtom.ConstI32(31), IrType.I32, call.span))
+                        }
+                        val vInit = evalTemp(IrExpr.Unary(IrUnaryOp.BIT_INV, seed1, IrType.I32, call.span))
+                        val s1Shl10 = evalTemp(IrExpr.Binary(IrBinaryOp.SHL, seed1, IrAtom.ConstI32(10), IrType.I32, call.span))
+                        val s2Ushr4 = evalTemp(IrExpr.Binary(IrBinaryOp.USHR, seed2, IrAtom.ConstI32(4), IrType.I32, call.span))
+                        val addendInit = evalTemp(IrExpr.Binary(IrBinaryOp.BIT_XOR, s1Shl10, s2Ushr4, IrType.I32, call.span))
+                        val slotId = structSlots.size
+                        structSlots += IrStructSlot(slotId, XorWowRandomIr.RANDOM_STRUCT_ID, call.span)
+                        val destTid = newTemp(XorWowRandomIr.RANDOM_REF_TYPE)
+                        emitStmt(
+                            IrStmt.AllocStruct(
+                                slotId = slotId,
+                                structId = XorWowRandomIr.RANDOM_STRUCT_ID,
+                                fieldValues = listOf(
+                                    seed1,
+                                    seed2,
+                                    IrAtom.ConstI32(0),
+                                    IrAtom.ConstI32(0),
+                                    vInit,
+                                    addendInit,
+                                ),
+                                destTempId = destTid,
+                                span = call.span,
+                            ),
+                        )
+                        val rngAtom = IrAtom.TempRef(destTid, XorWowRandomIr.RANDOM_REF_TYPE)
+                        randomHelpersUsed += XorWowRandomIr.FN_WARMUP
+                        emitStmt(
+                            IrStmt.Call(
+                                targetFunctionId = XorWowRandomIr.FN_WARMUP,
+                                args = listOf(rngAtom),
+                                destTempId = null,
+                                returnType = IrType.UNIT,
+                                span = call.span,
+                            ),
+                        )
+                        rngAtom
+                    }
                     "require" -> {
                         val cond = lowerExprWithCoercion(call.arguments[0].value, IrType.BOOL) ?: return null
                         val okBlk = allocBlockId()
@@ -6931,6 +7031,12 @@ object FrontendToIrLowerer {
                         return lowerEagerIntArrayOp(call, recvAtom, ownerName, regEntry)
                     }
 
+                    if (recvAtom.type == XorWowRandomIr.RANDOM_REF_TYPE &&
+                        regEntry?.loweringKind == OperationLoweringKind.DIRECT_INTRINSIC
+                    ) {
+                        return lowerRandomMemberCall(call, recvAtom, regEntry)
+                    }
+
                     reportUnregisteredOrRejectedOp(call.functionName, ownerName, regEntry, call.span)
                     return null
                 }
@@ -6941,6 +7047,77 @@ object FrontendToIrLowerer {
                     reason = "Member/extension call '${call.functionName}' on '${recvCheckedType.descriptiveName()}' is rejected in Phase 5",
                 )
                 return null
+            }
+
+            private fun lowerRandomMemberCall(
+                call: CheckedCallV1,
+                rngAtom: IrAtom,
+                regEntry: OperationRegistryEntry,
+            ): IrAtom? {
+                fun callHelper(fnId: String, args: List<IrAtom>, retType: IrType): IrAtom {
+                    randomHelpersUsed += fnId
+                    val tid = newTemp(retType)
+                    emitStmt(IrStmt.Call(fnId, args, tid, retType, call.span))
+                    return IrAtom.TempRef(tid, retType)
+                }
+                fun argsFor(names: List<String>, types: List<IrType>): Array<IrAtom?>? =
+                    lowerNamedOrPositionalArgs(call.arguments, names, types, call.functionName, call.span)
+                return when (regEntry.apiId) {
+                    "Random.nextBits(Int)" -> {
+                        val a = argsFor(listOf("bitCount"), listOf(IrType.I32)) ?: return null
+                        callHelper(XorWowRandomIr.FN_NEXT_BITS, listOf(rngAtom, a[0]!!), IrType.I32)
+                    }
+                    "Random.nextInt()" -> callHelper(XorWowRandomIr.FN_NEXT_INT, listOf(rngAtom), IrType.I32)
+                    "Random.nextInt(Int)" -> {
+                        val a = argsFor(listOf("until"), listOf(IrType.I32)) ?: return null
+                        callHelper(XorWowRandomIr.FN_NEXT_INT_RANGE, listOf(rngAtom, IrAtom.ConstI32(0), a[0]!!), IrType.I32)
+                    }
+                    "Random.nextInt(Int,Int)" -> {
+                        val a = argsFor(listOf("from", "until"), listOf(IrType.I32, IrType.I32)) ?: return null
+                        callHelper(XorWowRandomIr.FN_NEXT_INT_RANGE, listOf(rngAtom, a[0]!!, a[1]!!), IrType.I32)
+                    }
+                    "Random.nextLong()" -> callHelper(XorWowRandomIr.FN_NEXT_LONG, listOf(rngAtom), IrType.I64)
+                    "Random.nextLong(Long)" -> {
+                        val a = argsFor(listOf("until"), listOf(IrType.I64)) ?: return null
+                        callHelper(XorWowRandomIr.FN_NEXT_LONG_RANGE, listOf(rngAtom, IrAtom.ConstI64(0L), a[0]!!), IrType.I64)
+                    }
+                    "Random.nextLong(Long,Long)" -> {
+                        val a = argsFor(listOf("from", "until"), listOf(IrType.I64, IrType.I64)) ?: return null
+                        callHelper(XorWowRandomIr.FN_NEXT_LONG_RANGE, listOf(rngAtom, a[0]!!, a[1]!!), IrType.I64)
+                    }
+                    "Random.nextBoolean()" -> {
+                        val bit = callHelper(XorWowRandomIr.FN_NEXT_BITS, listOf(rngAtom, IrAtom.ConstI32(1)), IrType.I32)
+                        evalTemp(IrExpr.Binary(IrBinaryOp.NE, bit, IrAtom.ConstI32(0), IrType.BOOL, call.span))
+                    }
+                    "Random.nextUInt()" -> {
+                        val raw = callHelper(XorWowRandomIr.FN_NEXT_INT, listOf(rngAtom), IrType.I32)
+                        evalTemp(IrExpr.Cast(raw, IrType.U32, call.span))
+                    }
+                    "Random.nextUInt(UInt)" -> {
+                        val a = argsFor(listOf("until"), listOf(IrType.U32)) ?: return null
+                        callHelper(XorWowRandomIr.FN_NEXT_UINT_RANGE, listOf(rngAtom, IrAtom.ConstU32(0u), a[0]!!), IrType.U32)
+                    }
+                    "Random.nextUInt(UInt,UInt)" -> {
+                        val a = argsFor(listOf("from", "until"), listOf(IrType.U32, IrType.U32)) ?: return null
+                        callHelper(XorWowRandomIr.FN_NEXT_UINT_RANGE, listOf(rngAtom, a[0]!!, a[1]!!), IrType.U32)
+                    }
+                    "Random.nextULong()" -> {
+                        val raw = callHelper(XorWowRandomIr.FN_NEXT_LONG, listOf(rngAtom), IrType.I64)
+                        evalTemp(IrExpr.Cast(raw, IrType.U64, call.span))
+                    }
+                    "Random.nextULong(ULong)" -> {
+                        val a = argsFor(listOf("until"), listOf(IrType.U64)) ?: return null
+                        callHelper(XorWowRandomIr.FN_NEXT_ULONG_RANGE, listOf(rngAtom, IrAtom.ConstU64(0uL), a[0]!!), IrType.U64)
+                    }
+                    "Random.nextULong(ULong,ULong)" -> {
+                        val a = argsFor(listOf("from", "until"), listOf(IrType.U64, IrType.U64)) ?: return null
+                        callHelper(XorWowRandomIr.FN_NEXT_ULONG_RANGE, listOf(rngAtom, a[0]!!, a[1]!!), IrType.U64)
+                    }
+                    else -> {
+                        reportUnregisteredOrRejectedOp(call.functionName, "Random", regEntry, call.span)
+                        null
+                    }
+                }
             }
 
             private fun lowerNamedOrPositionalArgs(

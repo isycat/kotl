@@ -199,6 +199,9 @@ internal object IrXmmVerifier {
         return changed
     }
 
+    private fun isSyntheticRandomHelper(fn: IrFunction): Boolean =
+        fn.moduleId == "kotlin.random" && fn.id.startsWith("kotl_xorwow_")
+
     fun verify(
         module: IrModule,
         reachableFns: Collection<String>,
@@ -218,6 +221,7 @@ internal object IrXmmVerifier {
 
         for (fid in reachableFns) {
             val fn = fnById[fid] ?: continue
+            if (isSyntheticRandomHelper(fn)) continue
             val blocks = reachableBlocksByFn[fid].orEmpty()
             if (blocks.isEmpty()) continue
             val hasXmmMarkers = blocks.any { b ->
@@ -1042,7 +1046,9 @@ internal object IrXmmVerifier {
                 }
                 is IrStmt.DispatchCallback, is IrStmt.ClearCallback -> Unit
                 is IrStmt.Call -> {
-                    val calleeName = fnById[stmt.targetFunctionId]?.kotlinName ?: stmt.targetFunctionId
+                    val calleeFn = fnById[stmt.targetFunctionId]
+                    val calleeName = calleeFn?.kotlinName ?: stmt.targetFunctionId
+                    val isSyntheticRandomCall = calleeFn != null && isSyntheticRandomHelper(calleeFn)
                     val retained = retainedParamsByFn[stmt.targetFunctionId].orEmpty()
                     for (i in stmt.args.indices) {
                         val arg = stmt.args[i]
@@ -1052,7 +1058,7 @@ internal object IrXmmVerifier {
                             checkReclaimEscapeSink(arg, stmt.span, sinkDesc)
                             checkBorrowEscapeSink(arg, stmt.span, sinkDesc)
                             checkSurrenderRequired(arg, stmt.span, sinkDesc)
-                        } else {
+                        } else if (!isSyntheticRandomCall) {
                             checkBorrowRequired(arg, stmt.span, "helper call '$calleeName'")
                         }
                     }

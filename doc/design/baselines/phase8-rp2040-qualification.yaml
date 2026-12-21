@@ -100,8 +100,8 @@ matched_c_baselines:
         - function: kotl_main
           stack_bytes: 0
     artifacts:
-      storage_plan_sha256: b82772e64bdef6594e45a6d35feb44afa1afb904184f1ee04351c258cfe9ac21
-      ir_sha256: "761bcec056fd238ab1022779e9b8875ec42b633db93c138ae1c635d35b8d273d"
+      storage_plan_sha256: afc9a7f76bd5f81ea7d8822f72198f059ab9ab56e5a9d3818f3fa79d322224b6
+      ir_sha256: "1894dc9402c33a854e67b168f1af1d548fe359e8b2c1a819093187c3a0efcc58"
       forbidden_symbols: []
       source_map_entries: 11
       linker_map_sections: 12
@@ -144,8 +144,8 @@ matched_c_baselines:
         - function: kotl_main
           stack_bytes: 16
     artifacts:
-      storage_plan_sha256: "90ee0bf699acc211c3175904ee6908030395076e7fa70c8d604766cb184acb71"
-      ir_sha256: "449caa3cd269ac73b6c548eca0a0e0ba04d0896cbcbe9fffc1d06ed7383a5931"
+      storage_plan_sha256: "8dd6b4affcae0071eb45e1a477569786f96746512955fe83c755be252f855e79"
+      ir_sha256: b2537cdf751ef1ac67de233bacf2739d9d2ef732e9df576e2882d509d1395486
       forbidden_symbols: []
       source_map_entries: 13
       linker_map_sections: 12
@@ -188,8 +188,8 @@ matched_c_baselines:
         - function: kotl_main
           stack_bytes: 24
     artifacts:
-      storage_plan_sha256: c584f352fef1967148b01131463aa1ba00d12fc4eba990d7e94e0f81610d459a
-      ir_sha256: be6fc9779f37b149546d852c5ba5087219ed161367aa0626fb144f854f38f59f
+      storage_plan_sha256: f4bada9469c9dd523667caedff1c7948edccd8a17654d91da2d5ea2c90813970
+      ir_sha256: d9cc841ebaa4fa2f747e0b886f2c03870da04a18c16f5e622e487f269511c7d9
       forbidden_symbols: []
       source_map_entries: 33
       linker_map_sections: 12
@@ -232,8 +232,8 @@ matched_c_baselines:
         - function: kotl_main
           stack_bytes: 256
     artifacts:
-      storage_plan_sha256: c0872514a6e0898650f6e9525a548f7f774cc3389eeb1c5bdb91c7c1b81d6657
-      ir_sha256: af7b1d2fc2f1514b3ffa73ea5d0987a48352df08d3b627ddd635bf6a0795334c
+      storage_plan_sha256: fe560aaa44d17342f21777acad8605091ad4136b40cc834e13879026719de44e
+      ir_sha256: dbac48b6977aa5d1ac71445fa376c323f964446636385f095eb274dae6cefa81
       forbidden_symbols: []
       source_map_entries: 23
       linker_map_sections: 12

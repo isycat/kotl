@@ -1018,6 +1018,19 @@ private fun firstExcludedType(
                 if (simple in excluded && !hasTypeParamName(typeParams1, simple) && !hasTypeParamName(typeParams2, simple)) {
                     return simple
                 }
+                if (simple == "Companion") {
+                    val owner = token.substring(0, dot)
+                    if (owner in excluded && !hasTypeParamName(typeParams1, owner) && !hasTypeParamName(typeParams2, owner)) {
+                        return owner
+                    }
+                    val ownerDot = owner.lastIndexOf('.')
+                    if (ownerDot >= 0) {
+                        val ownerSimple = owner.substring(ownerDot + 1)
+                        if (ownerSimple in excluded && !hasTypeParamName(typeParams1, ownerSimple) && !hasTypeParamName(typeParams2, ownerSimple)) {
+                            return ownerSimple
+                        }
+                    }
+                }
             }
         } else {
             i++

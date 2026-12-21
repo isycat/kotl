@@ -78,6 +78,8 @@ internal object XmmSemanticVerifier {
         "add", "addAll", "put", "putAll", "set", "remove", "removeAt", "removeFirst", "removeLast",
         "clear", "fill", "sort", "sortBy", "reverse", "shuffle", "enqueue", "push", "append",
         "normalize", "reset", "configure",
+        "nextBits", "nextInt", "nextLong", "nextBoolean", "nextDouble", "nextFloat",
+        "nextBytes", "nextUInt", "nextULong", "nextUBytes",
     )
 
     private val RETAINING_METHOD_NAMES: Set<String> = setOf(
