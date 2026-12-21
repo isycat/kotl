@@ -180,9 +180,14 @@ object KotlSourceResolver {
 
     /**
      * Parses a `gradle.lockfile` and returns the exact set of locked `group:artifact:version` coordinates.
-     * An empty file returns an empty set (never treated as locking arbitrary dependencies).
+     * When [requiredConfiguration] is specified and the lockfile entry declares configuration names on the RHS,
+     * only coordinates locked for [requiredConfiguration] (or `compileClasspath`/`runtimeClasspath` fallback
+     * when legacy lockfiles omit `kotlResolvable`) are returned.
      */
-    internal fun parseGradleLockfileCoordinates(lockfile: File): Set<String> {
+    internal fun parseGradleLockfileCoordinates(
+        lockfile: File,
+        requiredConfiguration: String? = null,
+    ): Set<String> {
         if (!lockfile.isFile) return emptySet()
         val bytes = readFileBounded(lockfile, MAX_LOCKFILE_BYTES, lockfile.name)
         val locked = LinkedHashSet<String>()
@@ -192,8 +197,15 @@ object KotlSourceResolver {
             val eqIdx = line.indexOf('=')
             if (eqIdx <= 0) continue
             val coord = line.substring(0, eqIdx).trim()
+            val configsRaw = line.substring(eqIdx + 1).trim()
             val parts = coord.split(':')
             if (parts.size == 3 && parts.all { it.isNotEmpty() }) {
+                if (requiredConfiguration != null && configsRaw.isNotEmpty()) {
+                    val configs = configsRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                    if (configs.isNotEmpty() && requiredConfiguration !in configs) {
+                        continue
+                    }
+                }
                 locked += coord
             }
         }
@@ -471,10 +483,10 @@ object KotlSourceResolver {
 
             val finalIndexed = if (indexed.files.isEmpty()) {
                 indexed.copy(
-                    missingSourceReason = if (indexed.hasClassFilesOnly) {
-                        "Source archive contains compiled .class files and no .kt sources (binary execution forbidden)"
-                    } else {
-                        "Source archive contains no .kt source files"
+                    missingSourceReason = when {
+                        indexed.hasJavaFiles -> "Source archive contains Java (.java) sources and no Kotlin (.kt) sources"
+                        indexed.hasClassFilesOnly -> "Source archive contains compiled .class files and no .kt sources (binary execution forbidden)"
+                        else -> "Source archive contains no .kt source files"
                     },
                 )
             } else {
@@ -825,10 +837,14 @@ object KotlSourceResolver {
         }
     }
 
-    private fun normalizeVariantLabel(gradleVariant: String?): String {
+    internal fun normalizeVariantLabel(gradleVariant: String?): String {
         if (gradleVariant.isNullOrBlank()) return "jvm-sources"
+        val lower = gradleVariant.lowercase()
         return when {
-            gradleVariant.contains("sources", ignoreCase = true) -> "jvm-sources"
+            "kotl" in lower && "source" in lower -> "kotl-sources"
+            ("common" in lower || "metadata" in lower) && "source" in lower -> "common-sources"
+            gradleVariant.equals("sourcesElements", ignoreCase = true) ||
+                ("jvm" in lower && "source" in lower) -> "jvm-sources"
             else -> gradleVariant
         }
     }

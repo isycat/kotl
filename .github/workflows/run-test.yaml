@@ -82,6 +82,7 @@ jobs:
             compiler-embedded/build/reports/tests
             board-pico/build/reports/tests
             board-esp32/build/reports/tests
+            board-mcus/build/reports/tests
             benchmarks/build/reports/tests
         if: ${{ !cancelled() }}
 ...

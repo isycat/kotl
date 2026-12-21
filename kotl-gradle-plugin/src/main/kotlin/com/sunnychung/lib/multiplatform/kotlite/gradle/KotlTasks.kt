@@ -126,6 +126,7 @@ internal object TaskSourceLoader {
  * [BoundedZipReader], [TolerantKotlinScanner], and [LocalIndexCache], emitting deterministic
  * `index-summary.yaml` and real telemetry `metrics.yaml`.
  */
+@org.gradle.api.tasks.CacheableTask
 abstract class IndexKotlSourcesTask : DefaultTask() {
     @get:Input
     abstract val moduleCoordinates: Property<String>
@@ -281,6 +282,7 @@ abstract class IndexKotlSourcesTask : DefaultTask() {
  * [ReachabilityVerifier] + [LocalIndexCache], producing `report.yaml`, `approved-bundle.yaml`,
  * and `provenance-lock.yaml`.
  */
+@org.gradle.api.tasks.CacheableTask
 abstract class CheckKotlTask : DefaultTask() {
     @get:Input
     abstract val profileName: Property<String>
@@ -524,6 +526,7 @@ abstract class CheckKotlTask : DefaultTask() {
  * `kotl.compatibility` directly against the packaged sources archive so publication fails
  * BEFORE uploading any artifact on a broken promise.
  */
+@org.gradle.api.tasks.CacheableTask
 abstract class VerifyKotlCompatibilityTask : DefaultTask() {
     @get:Input
     abstract val moduleCoordinates: Property<String>
@@ -794,9 +797,14 @@ abstract class VerifyKotlCompatibilityTask : DefaultTask() {
  * `generateKotlMetadata`: emits the finalized, schema-validated, deterministic `<artifact>-<version>-kotl.yaml`
  * sidecar strictly AFTER source archiving and publication verification (cycle-free, no self-referential digest).
  */
+@org.gradle.api.tasks.CacheableTask
 abstract class GenerateKotlMetadataTask : DefaultTask() {
     @get:Input
     abstract val moduleCoordinates: Property<String>
+
+    @get:Input
+    @get:Optional
+    abstract val publicationCoordinates: Property<String>
 
     @get:Input
     abstract val variantName: Property<String>
@@ -814,9 +822,11 @@ abstract class GenerateKotlMetadataTask : DefaultTask() {
 
     @TaskAction
     fun emitMetadata() {
-        val archiveBytes = sourcesArchiveFile.get().asFile.readBytes()
+        val archiveFile = sourcesArchiveFile.get().asFile
+        val archiveBytes = KotlSourceResolver.readFileBounded(archiveFile, 64L * 1024L * 1024L, archiveFile.name)
         val archiveSha = ManifestHashes.sha256Hex(archiveBytes)
-        val rawManifestBytes = verifiedManifestFile.get().asFile.readBytes()
+        val manifestFile = verifiedManifestFile.get().asFile
+        val rawManifestBytes = KotlSourceResolver.readFileBounded(manifestFile, 8L * 1024L * 1024L, manifestFile.name)
 
         val validated = ManifestValidator.parseAndValidate(
             bytes = rawManifestBytes,
@@ -826,7 +836,35 @@ abstract class GenerateKotlMetadataTask : DefaultTask() {
                 archiveSha256 = archiveSha,
             ),
         )
-        val canonicalBytes = ManifestEmitter.emitBytes(ManifestEmitter.canonicalize(validated))
+        val targetCoords = publicationCoordinates.orNull?.takeIf { it.isNotBlank() } ?: moduleCoordinates.get()
+        val rebound = if (targetCoords != validated.component.coordinates) {
+            validated.copy(component = validated.component.copy(coordinates = targetCoords))
+        } else {
+            validated
+        }
+        val canonicalBytes = ManifestEmitter.emitBytes(ManifestEmitter.canonicalize(rebound))
         LocalIndexCache.writeBytesAtomically(metadataFile.get().asFile, canonicalBytes)
+    }
+}
+
+/**
+ * `printKotlPolicy`: diagnostic task printing the resolved immutable versioned Kotl policy,
+ * XMM explicitness configuration, embedded target limits, and field origins in strict YAML 1.2.
+ */
+abstract class PrintKotlPolicyTask : DefaultTask() {
+    @get:Input
+    abstract val policyYaml: Property<String>
+
+    @get:OutputFile
+    @get:Optional
+    abstract val outputFile: RegularFileProperty
+
+    @TaskAction
+    fun printPolicy() {
+        val text = policyYaml.get()
+        logger.lifecycle(text)
+        outputFile.orNull?.asFile?.let { f ->
+            LocalIndexCache.writeBytesAtomically(f, text.toByteArray(Charsets.UTF_8))
+        }
     }
 }

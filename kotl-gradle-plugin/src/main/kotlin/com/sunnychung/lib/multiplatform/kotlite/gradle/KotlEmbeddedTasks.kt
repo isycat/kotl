@@ -1,14 +1,20 @@
 package com.sunnychung.lib.multiplatform.kotlite.gradle
 
+import com.sunnychung.lib.multiplatform.kotlite.board.esp32.Esp32C3BoardProfile
+import com.sunnychung.lib.multiplatform.kotlite.board.esp32.Esp32C6BoardProfile
+import com.sunnychung.lib.multiplatform.kotlite.board.esp32.Esp32ComponentBuilder
 import com.sunnychung.lib.multiplatform.kotlite.board.pico.BoardTargetDefinition
 import com.sunnychung.lib.multiplatform.kotlite.board.pico.EvidenceScope
 import com.sunnychung.lib.multiplatform.kotlite.board.pico.PicoFirmwareBuilder
 import com.sunnychung.lib.multiplatform.kotlite.board.pico.PostLinkEvidenceVerifier
 import com.sunnychung.lib.multiplatform.kotlite.board.pico.Rp2040BoardProfile
+import com.sunnychung.lib.multiplatform.kotlite.board.pico.Rp2350ArmBoardProfile
+import com.sunnychung.lib.multiplatform.kotlite.board.pico.Rp2350RiscvBoardProfile
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IntrinsicContract
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IntrinsicDeclarations
 import com.sunnychung.lib.multiplatform.kotlite.compiler.IrType
 import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.StorageReportWriter
+import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.ToolchainDiscovery
 import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.Yaml12Writer
 import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.YamlVal
 import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StorageAnalyzer
@@ -35,6 +41,7 @@ import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.provider.SetProperty
+import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
@@ -62,7 +69,36 @@ import java.util.Locale
  * [PicoFirmwareBuilder], verifies storage and post-link evidence, and emits deterministic
  * LF-only YAML 1.2 qualification reports.
  */
+@CacheableTask
 abstract class BuildKotlRp2040Task : DefaultTask() {
+    @get:Input
+    @get:Optional
+    abstract val targetProfileKind: Property<String>
+
+    @get:Input
+    @get:Optional
+    abstract val toolchainFingerprint: Property<String>
+
+    @get:Input
+    @get:Optional
+    abstract val stackBytesLimit: Property<Long>
+
+    @get:Input
+    @get:Optional
+    abstract val applicationRamBytesLimit: Property<Long>
+
+    @get:Input
+    @get:Optional
+    abstract val requireExplicitReclaim: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val requireExplicitBorrow: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val requireExplicitSurrender: Property<Boolean>
+
     @get:Input
     abstract val moduleCoordinates: Property<String>
 
@@ -201,7 +237,33 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
             )
         }
 
-        val profile = Rp2040BoardProfile.DEFINITION
+        val baseProfile = when (targetProfileKind.orNull?.lowercase(Locale.ROOT) ?: "rp2040") {
+            "rp2040" -> Rp2040BoardProfile.DEFINITION
+            "rp2350-arm", "rp2350" -> Rp2350ArmBoardProfile.DEFINITION
+            "rp2350-riscv" -> Rp2350RiscvBoardProfile.DEFINITION
+            else -> throw GradleException("Unknown Pico targetProfileKind '${targetProfileKind.orNull}' (expected rp2040, rp2350-arm, or rp2350-riscv)")
+        }
+        val customStack = stackBytesLimit.orNull
+        if (customStack != null && (customStack <= 0L || customStack > baseProfile.mainStackReservationBytes)) {
+            throw GradleException(
+                "Configured limits.stackBytes ($customStack B) must be in 1..${baseProfile.mainStackReservationBytes} B for ${baseProfile.boardId}"
+            )
+        }
+        val usableSram = baseProfile.sramSizeBytes - baseProfile.boardReservedRamBytes
+        val customAppRam = applicationRamBytesLimit.orNull
+        if (customAppRam != null && (customAppRam <= 0L || customAppRam > usableSram)) {
+            throw GradleException(
+                "Configured limits.applicationRamBytes ($customAppRam B) must be in 1..$usableSram B for ${baseProfile.boardId}"
+            )
+        }
+        val profile = baseProfile.copy(
+            mainStackReservationBytes = customStack ?: baseProfile.mainStackReservationBytes,
+            boardReservedRamBytes = if (customAppRam != null) {
+                baseProfile.sramSizeBytes - customAppRam
+            } else {
+                baseProfile.boardReservedRamBytes
+            },
+        )
         val parsedScope = parseEvidenceScope(evidenceScope.get())
         val extComponents = excludedExternalComponents.get()
         val extPrefixes = excludedExternalSymbolPrefixes.get()
@@ -751,5 +813,198 @@ abstract class FlashKotlPicoTask : DefaultTask() {
         private const val UF2_FLAG_FAMILY_ID_PRESENT: Int = 0x00002000
         private const val RP2040_UF2_FAMILY_ID: Int = 0xE48BFF56.toInt()
         private val SAFE_UF2_FILENAME: Regex = Regex("^[A-Za-z0-9._-]+\\.[uU][fF]2$")
+    }
+}
+
+/**
+ * `buildKotlEsp32C3` / `buildKotlEsp32C6`: opt-in configuration-cache-safe task building an
+ * ESP-IDF v5.3.2 Kotl component and verifying RISC-V post-link evidence strictly under
+ * [EvidenceScope.APPLICATION_ONLY].
+ */
+@CacheableTask
+abstract class BuildKotlEsp32Task : DefaultTask() {
+    @get:Input
+    abstract val chipKind: Property<String>
+
+    @get:Input
+    @get:Optional
+    abstract val toolchainFingerprint: Property<String>
+
+    @get:Input
+    abstract val moduleCoordinates: Property<String>
+
+    @get:Input
+    abstract val variantName: Property<String>
+
+    @get:Input
+    abstract val graphSnapshot: Property<ResolvedGraphSnapshot>
+
+    @get:Internal
+    abstract val jvmSourcesMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val genericSourcesMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val projectSourcesMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val sidecarViewMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Input
+    abstract val mavenRepoUrls: ListProperty<String>
+
+    @get:Input
+    abstract val offlineMode: Property<Boolean>
+
+    @get:Input
+    abstract val trustedArchiveDigests: MapProperty<String, String>
+
+    @get:Input
+    abstract val requireLockOrDigests: Property<Boolean>
+
+    @get:Input
+    abstract val verifyManifestHints: Property<Boolean>
+
+    @get:Input
+    abstract val failOnManifestIntegrityMismatch: Property<Boolean>
+
+    @get:InputFile
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val gradleLockfile: RegularFileProperty
+
+    @get:Input
+    abstract val maxCompressedBytes: Property<Long>
+
+    @get:Input
+    abstract val maxExpandedBytes: Property<Long>
+
+    @get:Input
+    abstract val maxExpansionRatio: Property<Double>
+
+    @get:Input
+    abstract val maxEntryCount: Property<Int>
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val resolvedSourceFiles: ConfigurableFileCollection
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val fallbackMavenFiles: ConfigurableFileCollection
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val projectSourceDirectories: ConfigurableFileCollection
+
+    @get:LocalState
+    abstract val cacheDir: DirectoryProperty
+
+    @get:Input
+    abstract val entryFunction: Property<String>
+
+    @get:Input
+    abstract val boundedQueueCapacity: Property<Int>
+
+    @get:Input
+    abstract val taskPriority: Property<Int>
+
+    @get:Input
+    abstract val requireTier1PostLink: Property<Boolean>
+
+    @get:Input
+    abstract val emitStandaloneIdfProject: Property<Boolean>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun buildEsp32Component() {
+        val limits = TaskSourceLoader.buildArchiveLimits(
+            maxCompressedBytes.get(),
+            maxExpandedBytes.get(),
+            maxExpansionRatio.get(),
+            maxEntryCount.get(),
+        )
+        val cacheRoot = cacheDir.get().asFile
+        val cache = LocalIndexCache(cacheRoot)
+        val metrics = MetricsCollector()
+        val lockedCoords = gradleLockfile.orNull?.asFile?.let {
+            KotlSourceResolver.parseGradleLockfileCoordinates(it)
+        }.orEmpty()
+        val graph = graphSnapshot.get()
+        val (depModules, _) = KotlSourceResolver.resolveAndIndexDependencies(
+            graph = graph,
+            jvmSourcesMap = jvmSourcesMap.get(),
+            genericSourcesMap = genericSourcesMap.get(),
+            projectSourcesMap = projectSourcesMap.get(),
+            sidecarViewMap = sidecarViewMap.get(),
+            mavenRepoUrls = mavenRepoUrls.get(),
+            offlineMode = offlineMode.get(),
+            trustedArchiveDigests = trustedArchiveDigests.get(),
+            requireLockOrDigests = requireLockOrDigests.get(),
+            lockedCoordinates = lockedCoords,
+            archiveLimits = limits,
+            cacheDir = cacheRoot,
+            cache = cache,
+            metrics = metrics,
+        )
+        val rootDeps = graph.components.firstOrNull { it.id == graph.rootId }?.dependencyIds.orEmpty()
+        val localMod = TaskSourceLoader.loadLocalModule(
+            moduleId = moduleCoordinates.get(),
+            variant = variantName.get(),
+            sourceRoots = projectSourceDirectories.files,
+            dependencies = rootDeps,
+            limits = limits,
+            cache = cache,
+            metrics = metrics,
+        )
+        if (localMod.files.isEmpty()) {
+            throw GradleException("No Kotlin source files found for ${chipKind.get()} build of '${moduleCoordinates.get()}'")
+        }
+        val profile = when (chipKind.get().lowercase(Locale.ROOT)) {
+            "esp32c3", "esp32-c3" -> Esp32C3BoardProfile.DEFINITION
+            "esp32c6", "esp32-c6" -> Esp32C6BoardProfile.DEFINITION
+            else -> throw GradleException("Unsupported ESP32 chipKind '${chipKind.get()}' (expected esp32c3 or esp32c6)")
+        }
+        val modules = buildList {
+            for (dep in depModules) {
+                add(
+                    ModuleUnit(
+                        moduleId = dep.moduleId,
+                        dependencies = dep.dependencies,
+                        sources = dep.files.map { SourceUnit(it.path, it.text) },
+                    ),
+                )
+            }
+            add(
+                ModuleUnit(
+                    moduleId = localMod.moduleId,
+                    dependencies = localMod.dependencies,
+                    sources = localMod.files.map { SourceUnit(it.path, it.text) },
+                ),
+            )
+        }
+        val outDirFile = outputDir.get().asFile
+        if (outDirFile.exists()) {
+            outDirFile.listFiles()?.forEach { it.deleteRecursively() }
+        }
+        outDirFile.mkdirs()
+        try {
+            Esp32ComponentBuilder.build(
+                modules = modules,
+                outputDir = outDirFile.toPath(),
+                entryFunctionName = entryFunction.get(),
+                toolchains = ToolchainDiscovery.discover(),
+                taskPriority = taskPriority.get(),
+                boundedQueueCapacity = boundedQueueCapacity.get(),
+                requireTier1PostLink = requireTier1PostLink.get(),
+                profile = profile,
+                emitStandaloneIdfProject = emitStandaloneIdfProject.get(),
+            )
+        } catch (e: RuntimeException) {
+            throw GradleException("${profile.chip} component build failed: ${e.message}", e)
+        }
     }
 }

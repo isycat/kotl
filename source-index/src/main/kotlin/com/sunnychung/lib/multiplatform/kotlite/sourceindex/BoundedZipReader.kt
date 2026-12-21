@@ -698,11 +698,32 @@ object BoundedZipReader {
             return out.toList()
         }
 
-        // Detect KMP multi-source-set layout: e.g. commonMain/..., jvmMain/..., kotlMain/..., src/commonMain/kotlin/...
+        // Detect KMP multi-source-set layout: e.g. commonMain/..., jvmMain/..., kotlMain/...,
+        // or intermediate source sets declared in META-INF/kotlin-project-structure-metadata.json (e.g. nonJvm/, apple/).
+        val knownMetadataSets: Set<String> = (kmpDependsOn.keys + kmpDependsOn.values.flatten()).toSet()
         val kmpPrefixRegex = Regex("^(?:src/)?([a-zA-Z][a-zA-Z0-9]*Main)/(?:kotlin/)?(.+)$")
+        val genericDirRegex = Regex("^(?:src/)?([a-zA-Z][a-zA-Z0-9_-]*)/(?:kotlin/)?(.+)$")
         val kmpClassified = rawKtEntries.mapNotNull { (path, bytes) ->
-            val m = kmpPrefixRegex.matchEntire(path) ?: return@mapNotNull null
-            Triple(m.groupValues[1], path, bytes)
+            val mainMatch = kmpPrefixRegex.matchEntire(path)
+            if (mainMatch != null) {
+                return@mapNotNull Triple(mainMatch.groupValues[1], path, bytes)
+            }
+            if (knownMetadataSets.isNotEmpty()) {
+                val metaMatch = genericDirRegex.matchEntire(path)
+                if (metaMatch != null && metaMatch.groupValues[1] in knownMetadataSets) {
+                    return@mapNotNull Triple(metaMatch.groupValues[1], path, bytes)
+                }
+            }
+            null
+        }
+
+        if (kmpClassified.isNotEmpty() && kmpClassified.size < rawKtEntries.size) {
+            val classifiedPaths = kmpClassified.map { it.second }.toSet()
+            val unclassified = rawKtEntries.map { it.first }.filter { it !in classifiedPaths }
+            throw ArchiveSecurityException(
+                "Mixed KMP and unclassified Kotlin source paths in '$label' (unclassified: ${unclassified.take(5)}); " +
+                    "refusing to silently merge incompatible platform source sets"
+            )
         }
 
         if (kmpClassified.size == rawKtEntries.size) {

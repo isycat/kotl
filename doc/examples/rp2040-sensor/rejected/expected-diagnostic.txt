@@ -1,7 +1,7 @@
 === Kotl RP2040 Rejected Example (EscapingFrame.kt) ===
 Status: REJECTED
 Per-Site Storage Reports (2):
-  - structalloc:app#app.main():slot_0 @ rejected/EscapingFrame.kt:12 scope=LOCAL_FRAME bytes=8 align=4 region=frame:app#app.main() offset=8 live=[0..11]
+  - structalloc:app#app.main():slot_0 @ rejected/EscapingFrame.kt:12 scope=LOCAL_FRAME bytes=8 align=4 region=frame:app#app.main() offset=4 live=[0..9]
       safe_access: PASS (All reads/writes/borrows strictly within LOCAL_FRAME live interval)
       reclamation: PASS (Proven reclaimed via function frame scope exit)
       capacity:    PASS (8 / 8192 bytes (1 x 8B, align=4B))

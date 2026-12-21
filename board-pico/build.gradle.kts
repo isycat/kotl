@@ -2,6 +2,10 @@ plugins {
     kotlin("jvm")
 }
 
+description = "Kotl RP2040 and RP2350 (Arm Cortex-M33 & RISC-V Hazard3) board profiles, simulator, and post-link verifier"
+
+apply(from = rootProject.file("gradle/publishing.gradle.kts"))
+
 kotlin {
     jvmToolchain(21)
 }
@@ -17,7 +21,11 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
+val updateBaselinesProp = providers.systemProperty("kotl.updateBaselines")
+
 tasks.withType<Test> {
     useJUnitPlatform()
-    System.getProperty("kotl.updateBaselines")?.let { systemProperty("kotl.updateBaselines", it) }
+    if (updateBaselinesProp.isPresent) {
+        systemProperty("kotl.updateBaselines", updateBaselinesProp.get())
+    }
 }

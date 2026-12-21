@@ -5,6 +5,29 @@ apply(plugin = "maven-publish")
 group = "com.isycat.kotl"
 version = providers.gradleProperty("publishVersion").orElse("0.1.0-SNAPSHOT").get()
 
+// Enable -sources.jar and default MavenPublication for pure JVM modules (KMP and java-gradle-plugin register their own).
+plugins.withId("org.jetbrains.kotlin.jvm") {
+    configure<JavaPluginExtension> {
+        withSourcesJar()
+    }
+    if (!plugins.hasPlugin("java-gradle-plugin")) {
+        configure<PublishingExtension> {
+            publications {
+                if (findByName("mavenJava") == null) {
+                    create<MavenPublication>("mavenJava") {
+                        from(components["java"])
+                    }
+                }
+            }
+        }
+    }
+}
+
+val publishTokenProvider = providers.environmentVariable("ISYCAT_REPO_MASTER_TOKEN").orElse("")
+val pomNameProvider = providers.gradleProperty("artifact-name").orElse("Kotl (${project.name})")
+val pomDescriptionProvider = providers.gradleProperty("artifact-description")
+    .orElse(provider { project.description?.takeIf { it.isNotBlank() } ?: "Kotl ${project.name} module" })
+
 configure<PublishingExtension> {
     repositories {
         fun isycat(id: String, address: String) = maven {
@@ -12,7 +35,7 @@ configure<PublishingExtension> {
             url = uri(address)
             credentials(HttpHeaderCredentials::class) {
                 name = "Authorization"
-                value = "Bearer " + (System.getenv("ISYCAT_REPO_MASTER_TOKEN") ?: "")
+                value = "Bearer " + publishTokenProvider.get()
             }
             authentication { create<HttpHeaderAuthentication>("header") }
         }
@@ -21,6 +44,8 @@ configure<PublishingExtension> {
     }
     publications.withType<MavenPublication>().configureEach {
         pom {
+            name.set(pomNameProvider)
+            description.set(pomDescriptionProvider)
             url.set("https://github.com/isycat/kotl")
             licenses {
                 license {

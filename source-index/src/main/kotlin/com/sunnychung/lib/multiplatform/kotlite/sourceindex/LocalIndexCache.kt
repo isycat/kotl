@@ -188,6 +188,7 @@ class LocalIndexCache(
             licenses = read.licenseFiles,
             optionalManifestBytes = optionalManifestBytes,
             hasClassFilesOnly = read.hasClassFiles && read.kotlinFiles.isEmpty(),
+            hasJavaFiles = read.hasJavaFiles,
             consideredAlternatives = consideredAlternatives,
         )
 
@@ -255,6 +256,7 @@ class LocalIndexCache(
             scannedFiles = scannedFiles,
             licenses = read.licenseFiles,
             hasClassFilesOnly = false,
+            hasJavaFiles = read.hasJavaFiles,
         )
     }
 
@@ -421,6 +423,7 @@ class LocalIndexCache(
                 "sourceSets" to YamlNode.Sequence(indexed.sourceSets.map { YamlNode.StringValue(it) }),
                 "selectionReason" to YamlNode.StringValue(indexed.selectionReason),
                 "hasClassFilesOnly" to YamlNode.StringValue(indexed.hasClassFilesOnly.toString()),
+                "hasJavaFiles" to YamlNode.StringValue(indexed.hasJavaFiles.toString()),
                 "licenses" to YamlNode.Sequence(indexed.licenses.map { lic ->
                     YamlNode.Mapping(
                         linkedMapOf(
@@ -466,6 +469,7 @@ class LocalIndexCache(
             val sourceSets = (map["sourceSets"] as YamlNode.Sequence).items.map { (it as YamlNode.StringValue).value }
             val selectionReason = (map["selectionReason"] as YamlNode.StringValue).value
             val hasClassOnly = (map["hasClassFilesOnly"] as YamlNode.StringValue).value == "true"
+            val hasJava = (map["hasJavaFiles"] as? YamlNode.StringValue)?.value == "true"
             val licenses = (map["licenses"] as YamlNode.Sequence).items.map { item ->
                 val l = item as YamlNode.Mapping
                 val rawBytes = Base64.getDecoder().decode((l["base64"] as YamlNode.StringValue).value)
@@ -500,6 +504,7 @@ class LocalIndexCache(
                 licenses = licenses,
                 optionalManifestBytes = optionalManifestBytes,
                 hasClassFilesOnly = hasClassOnly,
+                hasJavaFiles = hasJava,
                 consideredAlternatives = consideredAlternatives,
             )
         }.getOrNull()

@@ -15,9 +15,67 @@ import org.gradle.api.provider.SetProperty
 import java.io.Serializable
 import javax.inject.Inject
 
+/**
+ * Explicit memory-management (XMM) policy configuration (`kotl { embedded { memory { ... } } }`
+ * and `kotl { profile("...") { memory { ... } } }`).
+ *
+ * All flags default to `false` (ordinary Kotl programs require no explicit memory syntax by default).
+ * Enabling any flag enforces deterministic explicit intent diagnostics (`KOTL-XMM-101..103`).
+ */
+abstract class KotlMemoryPolicySpec @Inject constructor() {
+    /** Equivalent to `-Xkotl-require-explicit-reclaim`. */
+    abstract val requireExplicitReclaim: Property<Boolean>
+
+    /** Equivalent to `-Xkotl-require-explicit-borrow`. */
+    abstract val requireExplicitBorrow: Property<Boolean>
+
+    /** Equivalent to `-Xkotl-require-explicit-surrender`. */
+    abstract val requireExplicitSurrender: Property<Boolean>
+
+    /** Apply explicitness checks to external dependency sources (mandatory safety checks ALWAYS apply). */
+    abstract val applyToDependencies: Property<Boolean>
+
+    init {
+        requireExplicitReclaim.convention(false)
+        requireExplicitBorrow.convention(false)
+        requireExplicitSurrender.convention(false)
+        applyToDependencies.convention(false)
+    }
+
+    /** Convenience shorthand equivalent to `-Xkotl-require-explicit-memory`. */
+    fun requireExplicitMemory(enabled: Boolean = true) {
+        requireExplicitReclaim.set(enabled)
+        requireExplicitBorrow.set(enabled)
+        requireExplicitSurrender.set(enabled)
+    }
+}
+
+/** Embedded resource limits override (`limits { stackBytes = ...; applicationRamBytes = ... }`). */
+abstract class KotlEmbeddedLimitsSpec @Inject constructor() {
+    /** Optional narrowed stack budget in bytes (must be positive and <= target chip stack reservation). */
+    abstract val stackBytes: Property<Long>
+
+    /** Optional narrowed application RAM budget in bytes (must be positive and <= target chip usable SRAM). */
+    abstract val applicationRamBytes: Property<Long>
+}
+
+/** Embedded language feature policy (`features { recursion = false; exceptions = false; floatingPoint = false }`). */
+abstract class KotlEmbeddedFeaturesSpec @Inject constructor() {
+    abstract val recursion: Property<Boolean>
+    abstract val exceptions: Property<Boolean>
+    abstract val floatingPoint: Property<Boolean>
+
+    init {
+        recursion.convention(false)
+        exceptions.convention(false)
+        floatingPoint.convention(false)
+    }
+}
+
 /** Consumer/application verification profile configuration inside `kotl { profile("...") { ... } }`. */
 abstract class KotlProfileSpec @Inject constructor(
     private val profileName: String,
+    objects: ObjectFactory,
 ) : Named {
     override fun getName(): String = profileName
 
@@ -32,6 +90,17 @@ abstract class KotlProfileSpec @Inject constructor(
 
     /** Optional entry expression checked alongside project modules. */
     abstract val entryExpression: Property<String>
+
+    /** Optional XMM explicitness policy applied during profile verification. */
+    val memory: KotlMemoryPolicySpec = objects.newInstance(KotlMemoryPolicySpec::class.java)
+
+    fun memory(action: Action<KotlMemoryPolicySpec>) {
+        action.execute(memory)
+    }
+
+    fun memory(configure: KotlMemoryPolicySpec.() -> Unit) {
+        memory.configure()
+    }
 
     init {
         baseProfile.convention(profileName)
@@ -178,7 +247,7 @@ abstract class KotlSourceVerificationSpec @Inject constructor() {
 }
 
 /** RP2040 (Raspberry Pi Pico) embedded target settings inside `kotl { embedded { rp2040 { ... } } }`. */
-abstract class KotlRp2040Spec @Inject constructor(layout: ProjectLayout) {
+abstract class KotlRp2040Spec @Inject constructor(layout: ProjectLayout, objects: ObjectFactory) {
     /** Kotlin entry function name lowered as `kotl_main` (default `"main"`). */
     abstract val entryFunction: Property<String>
 
@@ -203,6 +272,17 @@ abstract class KotlRp2040Spec @Inject constructor(layout: ProjectLayout) {
     /** When true, `flashKotlPico` validates the UF2 and BOOTSEL volume without copying any file. */
     abstract val dryRun: Property<Boolean>
 
+    val limits: KotlEmbeddedLimitsSpec = objects.newInstance(KotlEmbeddedLimitsSpec::class.java)
+    val features: KotlEmbeddedFeaturesSpec = objects.newInstance(KotlEmbeddedFeaturesSpec::class.java)
+    val memory: KotlMemoryPolicySpec = objects.newInstance(KotlMemoryPolicySpec::class.java)
+
+    fun limits(action: Action<KotlEmbeddedLimitsSpec>) = action.execute(limits)
+    fun limits(configure: KotlEmbeddedLimitsSpec.() -> Unit) = limits.configure()
+    fun features(action: Action<KotlEmbeddedFeaturesSpec>) = action.execute(features)
+    fun features(configure: KotlEmbeddedFeaturesSpec.() -> Unit) = features.configure()
+    fun memory(action: Action<KotlMemoryPolicySpec>) = action.execute(memory)
+    fun memory(configure: KotlMemoryPolicySpec.() -> Unit) = memory.configure()
+
     init {
         entryFunction.convention("main")
         evidenceScope.convention("whole-image-strict")
@@ -214,18 +294,98 @@ abstract class KotlRp2040Spec @Inject constructor(layout: ProjectLayout) {
     }
 }
 
+/** RP2350 (Raspberry Pi Pico 2 — Arm Cortex-M33 or RISC-V Hazard3) embedded target settings. */
+abstract class KotlRp2350Spec @Inject constructor(objects: ObjectFactory) {
+    /** Kotlin entry function name lowered as `kotl_main` (default `"main"`). */
+    abstract val entryFunction: Property<String>
+
+    /** Core selection: `"arm"` (Cortex-M33, default) or `"riscv"` (Hazard3 RV32IMAC). */
+    abstract val core: Property<String>
+
+    /** Post-link evidence scope: `"whole-image-strict"` (default) or `"application-only"`. */
+    abstract val evidenceScope: Property<String>
+
+    abstract val excludedExternalComponents: ListProperty<String>
+    abstract val excludedExternalSymbolPrefixes: SetProperty<String>
+    abstract val requireTier1PostLink: Property<Boolean>
+
+    val limits: KotlEmbeddedLimitsSpec = objects.newInstance(KotlEmbeddedLimitsSpec::class.java)
+    val features: KotlEmbeddedFeaturesSpec = objects.newInstance(KotlEmbeddedFeaturesSpec::class.java)
+    val memory: KotlMemoryPolicySpec = objects.newInstance(KotlMemoryPolicySpec::class.java)
+
+    fun limits(action: Action<KotlEmbeddedLimitsSpec>) = action.execute(limits)
+    fun limits(configure: KotlEmbeddedLimitsSpec.() -> Unit) = limits.configure()
+    fun features(action: Action<KotlEmbeddedFeaturesSpec>) = action.execute(features)
+    fun features(configure: KotlEmbeddedFeaturesSpec.() -> Unit) = features.configure()
+    fun memory(action: Action<KotlMemoryPolicySpec>) = action.execute(memory)
+    fun memory(configure: KotlMemoryPolicySpec.() -> Unit) = memory.configure()
+
+    init {
+        entryFunction.convention("main")
+        core.convention("arm")
+        evidenceScope.convention("whole-image-strict")
+        excludedExternalComponents.convention(emptyList())
+        excludedExternalSymbolPrefixes.convention(emptySet())
+        requireTier1PostLink.convention(true)
+    }
+}
+
+/** ESP32-C3 / ESP32-C6 (ESP-IDF v5.3.2) embedded component settings (strictly `application-only`). */
+abstract class KotlEsp32Spec @Inject constructor(objects: ObjectFactory) {
+    abstract val entryFunction: Property<String>
+    abstract val boundedQueueCapacity: Property<Int>
+    abstract val taskPriority: Property<Int>
+    abstract val requireTier1PostLink: Property<Boolean>
+    abstract val emitStandaloneIdfProject: Property<Boolean>
+
+    val limits: KotlEmbeddedLimitsSpec = objects.newInstance(KotlEmbeddedLimitsSpec::class.java)
+    val memory: KotlMemoryPolicySpec = objects.newInstance(KotlMemoryPolicySpec::class.java)
+
+    fun limits(action: Action<KotlEmbeddedLimitsSpec>) = action.execute(limits)
+    fun limits(configure: KotlEmbeddedLimitsSpec.() -> Unit) = limits.configure()
+    fun memory(action: Action<KotlMemoryPolicySpec>) = action.execute(memory)
+    fun memory(configure: KotlMemoryPolicySpec.() -> Unit) = memory.configure()
+
+    init {
+        entryFunction.convention("main")
+        boundedQueueCapacity.convention(16)
+        taskPriority.convention(5)
+        requireTier1PostLink.convention(true)
+        emitStandaloneIdfProject.convention(false)
+    }
+}
+
 /** Embedded board target container inside `kotl { embedded { ... } }`. */
 abstract class KotlEmbeddedSpec @Inject constructor(objects: ObjectFactory) {
+    /** Global XMM explicitness policy defaults inherited by embedded targets (`kotl { embedded { memory { ... } } }`). */
+    val memory: KotlMemoryPolicySpec = objects.newInstance(KotlMemoryPolicySpec::class.java)
+
     /** Raspberry Pi Pico (RP2040) target configuration (`kotl { embedded { rp2040 { ... } } }`). */
     val rp2040: KotlRp2040Spec = objects.newInstance(KotlRp2040Spec::class.java)
 
-    fun rp2040(action: Action<KotlRp2040Spec>) {
-        action.execute(rp2040)
-    }
+    /** Raspberry Pi Pico 2 (RP2350 Arm / RISC-V) target configuration (`kotl { embedded { rp2350 { ... } } }`). */
+    val rp2350: KotlRp2350Spec = objects.newInstance(KotlRp2350Spec::class.java)
 
-    fun rp2040(configure: KotlRp2040Spec.() -> Unit) {
-        rp2040.configure()
-    }
+    /** Espressif ESP32-C3 (ESP-IDF v5.3.2) component configuration (`kotl { embedded { esp32c3 { ... } } }`). */
+    val esp32c3: KotlEsp32Spec = objects.newInstance(KotlEsp32Spec::class.java)
+
+    /** Espressif ESP32-C6 (ESP-IDF v5.3.2) component configuration (`kotl { embedded { esp32c6 { ... } } }`). */
+    val esp32c6: KotlEsp32Spec = objects.newInstance(KotlEsp32Spec::class.java)
+
+    fun memory(action: Action<KotlMemoryPolicySpec>) = action.execute(memory)
+    fun memory(configure: KotlMemoryPolicySpec.() -> Unit) = memory.configure()
+
+    fun rp2040(action: Action<KotlRp2040Spec>) = action.execute(rp2040)
+    fun rp2040(configure: KotlRp2040Spec.() -> Unit) = rp2040.configure()
+
+    fun rp2350(action: Action<KotlRp2350Spec>) = action.execute(rp2350)
+    fun rp2350(configure: KotlRp2350Spec.() -> Unit) = rp2350.configure()
+
+    fun esp32c3(action: Action<KotlEsp32Spec>) = action.execute(esp32c3)
+    fun esp32c3(configure: KotlEsp32Spec.() -> Unit) = esp32c3.configure()
+
+    fun esp32c6(action: Action<KotlEsp32Spec>) = action.execute(esp32c6)
+    fun esp32c6(configure: KotlEsp32Spec.() -> Unit) = esp32c6.configure()
 }
 
 /** Root Gradle extension registered as `kotl` by [KotlGradlePlugin]. */

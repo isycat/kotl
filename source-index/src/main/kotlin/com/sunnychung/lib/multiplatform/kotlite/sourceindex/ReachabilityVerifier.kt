@@ -82,6 +82,7 @@ data class IndexedModuleInput(
     val optionalManifestBytes: ByteArray? = null,
     val missingSourceReason: String? = null,
     val hasClassFilesOnly: Boolean = false,
+    val hasJavaFiles: Boolean = false,
     val consideredAlternatives: List<String> = emptyList(),
 )
 
@@ -911,6 +912,18 @@ object ReachabilityVerifier {
     ): List<DependencyDiagnostic> {
         val diagnostics = ArrayList<DependencyDiagnostic>()
         for (mod in modules) {
+            if (mod.files.isEmpty() && mod.hasJavaFiles) {
+                diagnostics += diag(
+                    code = "JAVA_ONLY_SOURCE",
+                    moduleId = mod.moduleId,
+                    variant = mod.variant,
+                    profile = profile.id,
+                    alternatives = mod.consideredAlternatives,
+                    message = "Dependency '${mod.moduleId}' contains Java (.java) sources and no Kotlin (.kt) sources; " +
+                        "Java sources cannot be analyzed or executed by Kotl",
+                )
+                continue
+            }
             if (mod.missingSourceReason != null || (mod.files.isEmpty() && mod.hasClassFilesOnly)) {
                 diagnostics += diag(
                     code = "MISSING_SOURCE",
@@ -1571,6 +1584,26 @@ object ReachabilityVerifier {
                     )
                 }
             }
+            val allowedApis = profile.allowedApiIds
+            if (allowedApis != null) {
+                for (apiId in decl.directApiIds) {
+                    if (apiId !in allowedApis) {
+                        errors += diag(
+                            code = "UNSUPPORTED_API",
+                            moduleId = decl.moduleId,
+                            variant = mod?.variant,
+                            file = decl.file,
+                            line = decl.span.line,
+                            col = decl.span.col,
+                            callPath = findCallPathForDecl(decl, callPaths),
+                            unavailableItem = apiId,
+                            profile = profile.id,
+                            alternatives = mod?.consideredAlternatives.orEmpty(),
+                            message = "Declaration '${decl.id}' requires API '$apiId' which is not allowed by profile '${profile.id}'",
+                        )
+                    }
+                }
+            }
             for (unk in decl.unknownFacts) {
                 errors += diag(
                     code = "UNKNOWN_REQUIREMENT",
@@ -1613,6 +1646,20 @@ object ReachabilityVerifier {
                     unavailableItem = cap,
                     message = "Program requires capability '$cap' which is not granted by profile '${profile.id}'",
                 )
+            }
+        }
+        val programAllowedApis = profile.allowedApiIds
+        if (programAllowedApis != null) {
+            for (apiId in checkedView.requirements.apiIds) {
+                if (apiId !in programAllowedApis && errors.none { it.code == "UNSUPPORTED_API" && it.unavailableItem == apiId }) {
+                    errors += diag(
+                        code = "UNSUPPORTED_API",
+                        moduleId = programModId,
+                        profile = profile.id,
+                        unavailableItem = apiId,
+                        message = "Program requires API '$apiId' which is not allowed by profile '${profile.id}'",
+                    )
+                }
             }
         }
         for (unk in checkedView.requirements.unknown) {

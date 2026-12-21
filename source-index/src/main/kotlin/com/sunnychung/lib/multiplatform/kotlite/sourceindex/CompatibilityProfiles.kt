@@ -20,6 +20,7 @@ class CompatibilityProfile(
     allowedCapabilities: Set<String> = emptySet(),
     val sandboxPolicy: SandboxPolicy = SandboxPolicy.defaults(),
     val includeStdlib: Boolean = true,
+    allowedApiIds: Set<String>? = null,
 ) {
     val allowedFeatures: Set<String> =
         allowedFeatures.sortedWith(ManifestHashes.UNSIGNED_UTF8_COMPARATOR).toSet()
@@ -27,21 +28,26 @@ class CompatibilityProfile(
     val allowedCapabilities: Set<String> =
         allowedCapabilities.sortedWith(ManifestHashes.UNSIGNED_UTF8_COMPARATOR).toSet()
 
+    /** Optional explicit API allowlist (null = all APIs exposed by [createEnvironment] are permitted). */
+    val allowedApiIds: Set<String>? =
+        allowedApiIds?.sortedWith(ManifestHashes.UNSIGNED_UTF8_COMPARATOR)?.toSet()
+
     /** Deterministic canonical YAML representation hashed to produce [profileSha256]. */
     val canonicalYaml: String by lazy {
-        val node = YamlNode.Mapping(
-            linkedMapOf(
-                "format" to YamlNode.IntValue(1),
-                "id" to YamlNode.StringValue(id),
-                "registry" to YamlNode.StringValue(registryId),
-                "trustMode" to YamlNode.StringValue(sandboxPolicy.trustMode.name),
-                "includeStdlib" to YamlNode.StringValue(includeStdlib.toString()),
-                "policyFingerprint" to YamlNode.StringValue(sandboxPolicy.fingerprint),
-                "allowedFeatures" to YamlNode.Sequence(this.allowedFeatures.map { YamlNode.StringValue(it) }),
-                "allowedCapabilities" to YamlNode.Sequence(this.allowedCapabilities.map { YamlNode.StringValue(it) }),
-            )
+        val entries = linkedMapOf<String, YamlNode>(
+            "format" to YamlNode.IntValue(1),
+            "id" to YamlNode.StringValue(id),
+            "registry" to YamlNode.StringValue(registryId),
+            "trustMode" to YamlNode.StringValue(sandboxPolicy.trustMode.name),
+            "includeStdlib" to YamlNode.StringValue(includeStdlib.toString()),
+            "policyFingerprint" to YamlNode.StringValue(sandboxPolicy.fingerprint),
+            "allowedFeatures" to YamlNode.Sequence(this.allowedFeatures.map { YamlNode.StringValue(it) }),
+            "allowedCapabilities" to YamlNode.Sequence(this.allowedCapabilities.map { YamlNode.StringValue(it) }),
         )
-        StrictYaml12.emit(node)
+        if (this.allowedApiIds != null) {
+            entries["allowedApiIds"] = YamlNode.Sequence(this.allowedApiIds.map { YamlNode.StringValue(it) })
+        }
+        StrictYaml12.emit(YamlNode.Mapping(entries))
     }
 
     /** Exact SHA-256 hex digest of [canonicalYaml]. */
@@ -77,6 +83,7 @@ class CompatibilityProfile(
             allowedCapabilities = capabilities,
             sandboxPolicy = sandboxPolicy,
             includeStdlib = includeStdlib,
+            allowedApiIds = allowedApiIds,
         )
 
     override fun toString(): String = "CompatibilityProfile(id=$id, sha256=${profileSha256.take(12)})"

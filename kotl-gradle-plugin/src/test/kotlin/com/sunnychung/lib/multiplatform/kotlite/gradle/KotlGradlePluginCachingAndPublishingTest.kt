@@ -99,12 +99,15 @@ class KotlGradlePluginCachingAndPublishingTest {
             val sources1 = File(pubDir1, "cleanmath-1.2.3-sources.jar")
             val meta1 = File(pubDir1, "cleanmath-1.2.3-kotl.yaml")
             val meta2 = File(pubDir2, "cleanmath-1.2.3-kotl.yaml")
+            val gmm1 = File(pubDir1, "cleanmath-1.2.3.module")
 
             // Ordinary binary publication artifacts are preserved alongside the Kotl sidecar!
             assertTrue(jar1.isFile, "Expected ordinary binary JAR to be published")
             assertTrue(sources1.isFile, "Expected sources JAR to be published")
             assertTrue(meta1.isFile, "Expected kotl.yaml sidecar to be published")
             assertTrue(meta2.isFile, "Expected second build kotl.yaml sidecar to be published")
+            assertTrue(gmm1.isFile, "PUB-4: expected Gradle Module Metadata (.module) to be published")
+            assertTrue("kotlMetadataElements" in gmm1.readText(Charsets.UTF_8), "PUB-4: .module must expose optional kotlMetadataElements variant")
 
             // Byte-for-byte reproducible metadata ending in 2e 2e 2e 0a!
             val bytes1 = meta1.readBytes()
@@ -449,6 +452,23 @@ class KotlGradlePluginCachingAndPublishingTest {
             val otherSidecar = File(publishRepo, "com/example/multi-other/1.0.0/multi-other-1.0.0-kotl.yaml")
             assertTrue(jvmSidecar.isFile, "Expected kotl.yaml attached to selected publication 'jvmPub'")
             assertTrue(!otherSidecar.exists(), "kotl.yaml must NOT pollute unselected publication 'otherPub'")
+            val jvmSidecarText = jvmSidecar.readText(Charsets.UTF_8)
+            assertTrue("coordinates: \"com.example:multi-jvm:1.0.0\"" in jvmSidecarText, "PUB-3: multi-pub sidecar must carry exact publication coordinates:\n$jvmSidecarText")
+
+            // SEC-1: Publishing ONLY the unselected publication 'otherPub' must NOT trigger verifyKotlCompatibility!
+            val otherOnly = KotlTestKitSupport.runSuccess(libDir, "publishOtherPubPublicationToLocalTestRepository", "--configuration-cache")
+            assertTrue(
+                otherOnly.task(":verifyKotlCompatibility") == null,
+                "SEC-1: unselected publication 'otherPub' must not be gated by verifyKotlCompatibility",
+            )
+
+            // DSL: printKotlPolicy must emit strict LF-only YAML 1.2 terminated with 2e 2e 2e 0a
+            val policyRes = KotlTestKitSupport.runSuccess(libDir, "printKotlPolicy", "--configuration-cache")
+            assertEquals(TaskOutcome.SUCCESS, policyRes.task(":printKotlPolicy")?.outcome)
+            val policyFile = File(libDir, "build/kotl/resolved-policy.yaml")
+            assertTrue(policyFile.isFile, "Expected build/kotl/resolved-policy.yaml")
+            val policyBytes = policyFile.readBytes()
+            assertContentEquals(byteArrayOf(0x2E, 0x2E, 0x2E, 0x0A), policyBytes.copyOfRange(policyBytes.size - 4, policyBytes.size))
         }
     }
 }

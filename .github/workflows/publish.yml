@@ -1,7 +1,7 @@
 ---
 name: Publish
 
-# Publishes com.isycat.kotl:{interpreter,stdlib} (JVM, Wasm, Linux, Windows, macOS, iOS) to https://repo.isycat.com.
+# Publishes com.isycat.kotl:{interpreter,stdlib,source-index,kotl-gradle-plugin,compiler,compiler-embedded,board-pico,board-esp32,board-mcus} to https://repo.isycat.com.
 #
 # Automatic:
 #   - push to dev/main       -> publishes 0.1.0-SNAPSHOT
@@ -81,5 +81,14 @@ jobs:
           fi
           if [ "$VISIBILITY" = "private" ]; then REPO=IsycatPrivate; else REPO=Isycat; fi
           echo "Publishing com.isycat.kotl $CLEAN_VERSION to $REPO"
-          ./gradlew "-PpublishVersion=$CLEAN_VERSION" ":interpreter:publishAllPublicationsTo${REPO}Repository" ":stdlib:publishAllPublicationsTo${REPO}Repository" --parallel
+          ./gradlew "-PpublishVersion=$CLEAN_VERSION" \
+            ":interpreter:publishAllPublicationsTo${REPO}Repository" \
+            ":stdlib:publishAllPublicationsTo${REPO}Repository" \
+            ":source-index:publishAllPublicationsTo${REPO}Repository" \
+            ":kotl-gradle-plugin:publishAllPublicationsTo${REPO}Repository" \
+            ":compiler:publishAllPublicationsTo${REPO}Repository" \
+            ":compiler-embedded:publishAllPublicationsTo${REPO}Repository" \
+            ":board-pico:publishAllPublicationsTo${REPO}Repository" \
+            ":board-esp32:publishAllPublicationsTo${REPO}Repository" \
+            ":board-mcus:publishAllPublicationsTo${REPO}Repository" --parallel
 ...
