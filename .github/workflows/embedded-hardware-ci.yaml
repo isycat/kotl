@@ -203,9 +203,30 @@ jobs:
           if [[ "${{ matrix.target }}" == "esp32c3" ]]; then
             command -v qemu-system-riscv32 >/dev/null 2>&1 || { echo "ERROR: qemu-system-riscv32 unavailable after idf_tools.py install qemu-riscv32" >&2; exit 1; }
             qemu-system-riscv32 -M help | grep -qw "esp32c3" || { echo "ERROR: qemu-system-riscv32 does not list machine esp32c3" >&2; exit 1; }
+            echo "=== Preparing virtual ESP32-C3 eFuse (BLK_VERSION_MAJOR=1 for QEMU SAR ADC init) ==="
+            dd if=/dev/zero of=build/qemu_efuse.bin bs=1 count=1024 status=none
+            qemu-system-riscv32 -nographic -M esp32c3 \
+              -drive file=build/flash_image.bin,if=mtd,format=raw \
+              -global driver=esp32c3.gpio,property=strap_mode,value=0x02 \
+              -drive file=build/qemu_efuse.bin,if=none,format=raw,id=efuse \
+              -global driver=nvram.esp32c3.efuse,property=drive,value=efuse \
+              -serial tcp:127.0.0.1:5555,server,nowait </dev/null >build/qemu-efuse.log 2>&1 &
+            QEMU_EFUSE_PID=$!
+            trap 'kill "$QEMU_EFUSE_PID" 2>/dev/null || true; wait "$QEMU_EFUSE_PID" 2>/dev/null || true' EXIT
+            sleep 2
+            if ! espefuse.py --chip esp32c3 --do-not-confirm --before no_reset -p socket://127.0.0.1:5555 burn_efuse BLK_VERSION_MAJOR 1; then
+              echo "=== QEMU eFuse download-mode log ===" >&2
+              cat build/qemu-efuse.log >&2 || true
+              exit 1
+            fi
+            kill -TERM "$QEMU_EFUSE_PID" 2>/dev/null || true
+            wait "$QEMU_EFUSE_PID" 2>/dev/null || true
+            trap - EXIT
             echo "=== Booting real ${{ matrix.chip_label }} flash image in official Espressif QEMU ==="
-            timeout 25s qemu-system-riscv32 -nographic -M "${{ matrix.target }}" -icount 3 \
-              -drive file=build/flash_image.bin,if=mtd,format=raw </dev/null \
+            timeout 25s qemu-system-riscv32 -nographic -M "${{ matrix.target }}" \
+              -drive file=build/flash_image.bin,if=mtd,format=raw \
+              -drive file=build/qemu_efuse.bin,if=none,format=raw,id=efuse \
+              -global driver=nvram.esp32c3.efuse,property=drive,value=efuse </dev/null \
               2>&1 | tee build/qemu-uart.log || true
             grep -q "KOTL_ESP32_BOOT chip=${{ matrix.chip_label }}" build/qemu-uart.log
             grep -q "KOTL_ESP32_RESULT=160" build/qemu-uart.log

@@ -45,6 +45,7 @@ import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
+import org.gradle.work.DisableCachingByDefault
 import java.io.File
 
 /**
@@ -973,6 +974,7 @@ abstract class GenerateKotlMetadataTask : DefaultTask() {
  * `printKotlPolicy`: diagnostic task printing the resolved immutable versioned Kotl policy,
  * XMM explicitness configuration, embedded target limits, and field origins in strict YAML 1.2.
  */
+@DisableCachingByDefault(because = "Diagnostic task that prints the resolved Kotl policy to the build log")
 abstract class PrintKotlPolicyTask : DefaultTask() {
     @get:Input
     abstract val policyYaml: Property<String>

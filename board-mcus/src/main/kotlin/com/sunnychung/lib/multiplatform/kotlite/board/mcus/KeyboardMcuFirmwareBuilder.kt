@@ -310,8 +310,8 @@ object KeyboardMcuFirmwareBuilder {
 #include <stdbool.h>
 #include "kotl_app.h"
 
-static int32_t g_last_scan_mask = 0;
-static int32_t g_active_key_count = 0;
+static __attribute__((unused)) int32_t g_last_scan_mask = 0;
+static __attribute__((unused)) int32_t g_active_key_count = 0;
 static int32_t g_report_count = 0;
 
 void kotl_init_globals(void) {
