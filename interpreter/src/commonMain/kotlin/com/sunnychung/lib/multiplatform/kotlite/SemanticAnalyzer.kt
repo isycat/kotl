@@ -3094,6 +3094,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             currentScope.findPropertyOwner(transformedRefName!!)?.let {
                 ownerRef = it
             }
+            if (l <= 1 && ownerRef == null) {
+                isGlobal = true
+            }
             val ownerName = ownerRef?.ownerRefName
             val isCompanionSyntheticOwner = ownerName != null && (ownerName.startsWith("companion/") || ownerName.startsWith("companion-self/"))
             if (symbolRecorders.isNotEmpty() && isLocalAndNotCurrentScope(l) && !isCompanionSyntheticOwner) {
@@ -3874,6 +3877,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                         returnType = explicit.returnType
                         functionRefName = explicit.functionRefName
                         callableType = explicit.callableType
+                        targetScopeKind = explicit.targetScopeKind
                         isSpecialFunction = explicit.isSpecialFunction
                         inferredTypeArguments = explicit.inferredTypeArguments
                         resolvedOwnerTypeName = explicit.resolvedOwnerTypeName
@@ -3894,6 +3898,11 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                 }
                 functionRefName = resolution.transformedName
                 callableType = resolution.type
+                targetScopeKind = when (resolution.scope.scopeLevel) {
+                    0 -> FunctionCallNode.TargetScopeKind.BUILTIN
+                    1 -> FunctionCallNode.TargetScopeKind.GLOBAL
+                    else -> FunctionCallNode.TargetScopeKind.LOCAL
+                }
 
                 if (callableType == CallableType.Constructor) {
                     val clazz = resolution.definition as ClassDefinition
@@ -4027,6 +4036,11 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     function.resolvedPackageTarget = VariableReferenceNode(function.member.position, targetName)
                     functionRefName = resolution.transformedName
                     callableType = resolution.type
+                    targetScopeKind = when (resolution.scope.scopeLevel) {
+                        0 -> FunctionCallNode.TargetScopeKind.BUILTIN
+                        1 -> FunctionCallNode.TargetScopeKind.GLOBAL
+                        else -> FunctionCallNode.TargetScopeKind.LOCAL
+                    }
                     if (callableType == CallableType.Constructor) {
                         val clazz = resolution.definition as ClassDefinition
                         resolution.aliasedTypeAlias?.let { checkUserTypeAliasVisibility(position, it) }
@@ -4228,6 +4242,11 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
 
                 functionRefName = resolution.transformedName
                 callableType = resolution.type
+                targetScopeKind = when (resolution.scope.scopeLevel) {
+                    0 -> FunctionCallNode.TargetScopeKind.BUILTIN
+                    1 -> FunctionCallNode.TargetScopeKind.GLOBAL
+                    else -> FunctionCallNode.TargetScopeKind.LOCAL
+                }
                 isSpecialFunction = resolution.isSpecialFunction
                 val navFnDef = resolution.definition as? FunctionDeclarationNode
                 if (navFnDef != null && FunctionModifier.inline in navFnDef.modifiers) {
@@ -4939,7 +4958,9 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                         if (isCheckWriteAccess && !prop.isMutable) {
                             throw SemanticException(position, "`$memberName` is a `val`, which cannot be reassigned: declare it with `var`")
                         }
-                        val ref = VariableReferenceNode(member.position, memberName, transformedRefName = prop.transformedName, type = prop.typeNode)
+                        val ref = VariableReferenceNode(member.position, memberName, transformedRefName = prop.transformedName, type = prop.typeNode).apply {
+                            isGlobal = true
+                        }
                         resolvedPackageTarget = ref
                         type = prop.typeNode
                         recordNegativeLookup(LookupKind.PROPERTY, null, "$pkgName.$memberName", prop.transformedName)

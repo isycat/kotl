@@ -8,7 +8,7 @@ open class ClassInstance(
     protected val fullClassName: String,
     clazz: ClassDefinition? = null,
     val typeArguments: List<DataType>,
-    private val memberPropertyValues: MutableMap<String, RuntimeValueAccessor> = mutableMapOf(),
+    private val memberPropertyValues: MutableMap<String, RuntimeValueAccessor> = HashMap(4),
 
     /**
      * The purpose of `parentInstance` is to support type parameters in superclass and private properties (not supported now)
@@ -40,21 +40,30 @@ open class ClassInstance(
         this.clazz = clazz
         this.runHandle = clazz.interpreter?.runHandle
 
-        typeArgumentByName = clazz.typeParameters.mapIndexed { index, tp ->
-            tp.name to typeArguments[index]
-        }.toMap()
-
-        clazz.getDeclaredPropertiesInThisClass().forEach {
-            memberPropertyValues[it.key] = RuntimeValueHolder(
-                type = it.value.type.resolveTypeParameter(),
-                isMutable = it.value.isMutable,
-                value = null,
-                isLateinit = clazz.isLateinitProperty(it.key),
-                propertyName = it.key,
-            )
+        typeArgumentByName = if (clazz.typeParameters.isEmpty()) {
+            emptyMap()
+        } else {
+            clazz.typeParameters.mapIndexed { index, tp ->
+                tp.name to typeArguments[index]
+            }.toMap()
         }
 
-        clazz.getDeclaredPropertyAccessorsInThisClass().forEach { (propName, accessor) ->
+        val declaredProps = clazz.getDeclaredPropertiesInThisClass()
+        if (declaredProps.isNotEmpty()) {
+            val hasTypeParams = typeArgumentByName.isNotEmpty()
+            declaredProps.forEach {
+                memberPropertyValues[it.key] = RuntimeValueHolder(
+                    type = if (hasTypeParams) it.value.type.resolveTypeParameter() else it.value.type,
+                    isMutable = it.value.isMutable,
+                    value = null,
+                    isLateinit = clazz.isLateinitProperty(it.key),
+                    propertyName = it.key,
+                )
+            }
+        }
+
+        val declaredAccessors = clazz.getDeclaredPropertyAccessorsInThisClass()
+        if (declaredAccessors.isNotEmpty()) declaredAccessors.forEach { (propName, accessor) ->
             val propType = clazz.findMemberProperty(propName)!!
             val resolvedPropType = propType.type.resolveTypeParameter()
             val backingInfo = clazz.findMemberPropertyBackingField(propName, inThisClassOnly = true)
@@ -163,7 +172,17 @@ open class ClassInstance(
             }
         }
 
-        type = currentScope.resolveObjectType(clazz, typeArguments.map { it.toTypeNode() }, false)
+        type = if (typeArguments.isEmpty() && clazz.typeParameters.isEmpty()) {
+            clazz.cachedNonNullableType ?: currentScope.resolveObjectType(clazz, null, false).also {
+                if (currentScope.rootState?.isTypeCacheOpen == true && clazz.isInInterpreter) {
+                    clazz.cachedNonNullableType = it
+                }
+            }
+        } else {
+            currentScope.runtimeObjectType(clazz, typeArguments) {
+                currentScope.resolveObjectType(clazz, typeArguments.map { it.toTypeNode() }, false)
+            }
+        }
 
         hasInitialized = true
     }
@@ -180,6 +199,46 @@ open class ClassInstance(
             val dstBacking = backingFieldValues ?: mutableMapOf<String, RuntimeValueHolder>().also { backingFieldValues = it }
             dstBacking.putAll(srcBacking)
         }
+    }
+
+    internal fun readByDeclaredName(interpreter: Interpreter? = null, declaredName: String): RuntimeValue {
+        var cur: ClassInstance? = this
+        while (cur != null) {
+            val accessor = cur.memberPropertyValues[declaredName]
+            if (accessor != null) {
+                return accessor.read(interpreter)
+            }
+            cur = cur.parentInstance
+        }
+        throw RuntimeException("Property $declaredName is not defined in class ${clazz!!.fullQualifiedName}")
+    }
+
+    internal fun assignByDeclaredName(interpreter: Interpreter? = null, declaredName: String, value: RuntimeValue) {
+        var cur: ClassInstance? = this
+        while (cur != null) {
+            val accessor = cur.memberPropertyValues[declaredName]
+            if (accessor != null) {
+                if (accessor is RuntimeValueDelegate) {
+                    accessor.assign(interpreter, value)
+                    return
+                }
+                val valueType = value.type()
+                if (accessor.type !== valueType && !accessor.type.isAssignableFrom(valueType)) {
+                    throw RuntimeException("Type ${valueType.name} cannot be casted to ${accessor.type.descriptiveName}")
+                }
+                if (accessor is RuntimeValueHolder) {
+                    if (!accessor.isMutable && accessor.value != null) {
+                        throw RuntimeException("val cannot be reassigned")
+                    }
+                    accessor.value = value
+                } else {
+                    accessor.assign(interpreter, value)
+                }
+                return
+            }
+            cur = cur.parentInstance
+        }
+        throw RuntimeException("Property $declaredName is not defined in class ${clazz!!.fullQualifiedName}")
     }
 
     fun assign(interpreter: Interpreter? = null, name: String, value: RuntimeValue): Pair<Boolean, FunctionDeclarationNode?> {

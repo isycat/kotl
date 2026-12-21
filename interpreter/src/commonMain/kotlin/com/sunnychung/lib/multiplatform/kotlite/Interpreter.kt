@@ -145,6 +145,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.TypeAliasDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.TypeParameterNode
 import com.sunnychung.lib.multiplatform.kotlite.model.UnaryOpNode
+import com.sunnychung.lib.multiplatform.kotlite.model.UNIT_TYPE
 import com.sunnychung.lib.multiplatform.kotlite.model.UnitType
 import com.sunnychung.lib.multiplatform.kotlite.model.UnitValue
 import com.sunnychung.lib.multiplatform.kotlite.model.UserTypeAliasDefinition
@@ -180,6 +181,7 @@ open class Interpreter(
         private set
 
     private var literals: Map<Int, Number> = literals
+    private var hasLiteralOverrides: Boolean = literals.isNotEmpty()
 
 
     internal val callStack = CallStack()
@@ -187,6 +189,59 @@ open class Interpreter(
         private set
 
     private val companionInstances = mutableMapOf<String, ClassInstance>()
+    private var anyParentSingleton: ClassInstance? = null
+    private val tailRecBounceSingleton = TailRecBounceException()
+    private val unlabeledBreakSingleton = NormalBreakException("")
+    private val unlabeledContinueSingleton = NormalContinueException("")
+    private val returnExceptionPool = ArrayList<NormalReturnException>(4)
+
+    private fun getOrCreateAnyParent(): ClassInstance {
+        anyParentSingleton?.let { return it }
+        val builtin = callStack.builtinScope()
+        val anyClazz = builtin.findClassDef("Any", isThisScopeOnly = true)!!
+        return ClassInstance(builtin, "Any", anyClazz, emptyList()).also {
+            anyParentSingleton = it
+        }
+    }
+
+    private fun acquireReturnException(returnToAddress: String, returnToLabel: String, value: RuntimeValue): NormalReturnException {
+        for (i in 0 until returnExceptionPool.size) {
+            val ex = returnExceptionPool[i]
+            if (!ex.inFlight) {
+                ex.returnToAddress = returnToAddress
+                ex.returnToLabel = returnToLabel
+                ex.value = value
+                ex.inFlight = true
+                return ex
+            }
+        }
+        val ex = NormalReturnException(returnToAddress, returnToLabel, value)
+        ex.inFlight = true
+        if (returnExceptionPool.size < 8) {
+            returnExceptionPool.add(ex)
+        }
+        return ex
+    }
+
+    private fun releaseReturnException(ex: NormalReturnException): RuntimeValue {
+        val v = ex.value
+        ex.value = UnitValue
+        ex.returnToAddress = ""
+        ex.returnToLabel = ""
+        ex.inFlight = false
+        return v
+    }
+
+    private fun clearControlFlowPools() {
+        tailRecBounceSingleton.clearRefs()
+        for (i in 0 until returnExceptionPool.size) {
+            val ex = returnExceptionPool[i]
+            ex.value = UnitValue
+            ex.returnToAddress = ""
+            ex.returnToLabel = ""
+            ex.inFlight = false
+        }
+    }
 
     internal fun getOrCreateCompanionInstance(clazz: ClassDefinition, position: SourcePosition = SourcePosition.NONE): ClassInstance {
         companionInstances[clazz.fullQualifiedName]?.let { return it }
@@ -540,9 +595,12 @@ open class Interpreter(
         this.rootNode = rootNode
         this.executionEnvironment = executionEnvironment
         this.literals = literals
+        this.hasLiteralOverrides = literals.isNotEmpty()
         steps = 0
         providedCallPosition = SourcePosition.NONE
         companionInstances.clear()
+        anyParentSingleton = null
+        clearControlFlowPools()
         globalScope = callStack.resetGlobalScope()
         declareGlobalProperties()
         globalScope.init()
@@ -564,8 +622,7 @@ open class Interpreter(
     fun ASTNode.eval(): Any {
         val inv = activeInvocation
         if (inv != null) {
-            inv.step(position)
-            inv.enterEvaluator(position)
+            inv.enterNode(position)
             return try {
                 evalNode()
             } catch (failure: Throwable) {
@@ -628,17 +685,41 @@ open class Interpreter(
 
     private fun ASTNode.evalNode(): Any {
         return when (this) {
-            is AssignmentNode -> this.eval()
-            is BinaryOpNode -> this.eval()
+            is VariableReferenceNode -> this.eval()
             is IntegerNode -> this.eval()
-            is LongNode -> this.eval()
-            is FloatNode -> this.eval()
+            is BinaryOpNode -> this.eval()
+            is NavigationNode -> this.eval()
+            is FunctionCallNode -> this.eval()
+            is AssignmentNode -> this.eval()
+            is UnaryOpNode -> this.eval()
+            is BlockNode -> this.eval()
+            is IfNode -> this.eval()
             is DoubleNode -> this.eval()
+            is LongNode -> this.eval()
+            is BooleanNode -> this.eval()
+            is StringLiteralNode -> this.eval()
+            is ReturnNode -> this.eval()
+            is WhileNode -> this.eval()
+            is ForNode -> this.eval()
+            is IndexOpNode -> this.eval()
+            is PropertyDeclarationNode -> this.eval()
+            is StringNode -> this.eval()
+            is LambdaLiteralNode -> this.eval()
+            is NullNode -> this.eval()
+            is ElvisOpNode -> this.eval()
+            is InfixFunctionCallNode -> this.eval()
+            is WhenNode -> this.eval()
+            is AsOpNode -> this.eval()
+            is CharNode -> this.eval()
+            is FloatNode -> this.eval()
             is UIntNode -> this.eval()
             is ULongNode -> this.eval()
-            is BooleanNode -> this.eval()
-            is NullNode -> this.eval()
-            is KPropertyNode -> KPropertyValue(name, symbolTable())
+            is BreakNode -> this.eval()
+            is ContinueNode -> this.eval()
+            is DoWhileNode -> this.eval()
+            is TryNode -> this.eval()
+            is ThrowNode -> this.eval()
+            is ValueNode -> this.eval()
             is DestructuringDeclarationNode -> {
                 holder.eval()
                 parts.forEach { it.eval() }
@@ -648,55 +729,31 @@ open class Interpreter(
                 nodes.forEach { it.eval() }
                 UnitValue
             }
-            is TypeAliasDeclarationNode -> this.eval()
             is CallableReferenceNode -> this.eval()
-            is PropertyDeclarationNode -> this.eval()
+            is FunctionDeclarationNode -> this.eval()
+            is ClassDeclarationNode -> this.eval()
+            is TypeAliasDeclarationNode -> this.eval()
+            is KPropertyNode -> KPropertyValue(name, symbolTable())
             is ScriptNode -> this.eval()
             is ModuleProgramNode -> this.eval()
+            is SecondaryConstructorNode -> UnitValue
+            is PackageHeaderNode, is ImportDirectiveNode, is KotlinFileNode -> UnitValue
             is TypeNode -> throw UnsupportedOperationException()
-            is UnaryOpNode -> this.eval()
-            is VariableReferenceNode -> this.eval()
-            is FunctionDeclarationNode -> this.eval()
             is FunctionValueParameterNode -> throw UnsupportedOperationException()
             is FunctionCallArgumentNode -> throw UnsupportedOperationException()
-            is FunctionCallNode -> this.eval()
-            is BlockNode -> this.eval()
-            is ReturnNode -> this.eval()
-            is IfNode -> this.eval()
-            is WhileNode -> this.eval()
-            is DoWhileNode -> this.eval()
-            is BreakNode -> this.eval()
-            is ContinueNode -> this.eval()
-            is ClassDeclarationNode -> this.eval()
             is ClassInstanceInitializerNode -> TODO()
             is ClassParameterNode -> TODO()
             is ClassPrimaryConstructorNode -> TODO()
             is ClassMemberReferenceNode -> TODO()
-            is SecondaryConstructorNode -> UnitValue
-            is NavigationNode -> this.eval()
             is PropertyAccessorsNode -> TODO()
-            is ValueNode -> this.eval()
-            is StringLiteralNode -> this.eval()
-            is StringNode -> this.eval()
-            is LambdaLiteralNode -> this.eval()
-            is CharNode -> this.eval()
-            is AsOpNode -> this.eval()
             is TypeParameterNode -> TODO()
-            is IndexOpNode -> this.eval()
-            is InfixFunctionCallNode -> this.eval()
-            is ElvisOpNode -> this.eval()
-            is ThrowNode -> this.eval()
             is CatchNode -> TODO()
-            is TryNode -> this.eval()
             is WhenConditionNode -> TODO()
             is WhenEntryNode -> TODO()
-            is WhenNode -> this.eval()
             is WhenSubjectNode -> TODO()
             is LabelNode -> TODO()
             is EnumEntryNode -> TODO()
-            is ForNode -> this.eval()
             is ValueParameterDeclarationNode -> TODO()
-            is PackageHeaderNode, is ImportDirectiveNode, is KotlinFileNode -> UnitValue
         }
     }
 
@@ -763,16 +820,16 @@ open class Interpreter(
     private fun constFoldedToRuntimeValue(folded: ConstFoldedValue): RuntimeValue = when (folded) {
         is ConstFoldedValue.ConstByte -> ByteValue(folded.value, symbolTable())
         is ConstFoldedValue.ConstShort -> ShortValue(folded.value, symbolTable())
-        is ConstFoldedValue.ConstInt -> IntValue(folded.value, symbolTable())
-        is ConstFoldedValue.ConstLong -> LongValue(folded.value, symbolTable())
+        is ConstFoldedValue.ConstInt -> symbolTable().intValue(folded.value)
+        is ConstFoldedValue.ConstLong -> symbolTable().longValue(folded.value)
         is ConstFoldedValue.ConstFloat -> FloatValue(folded.value, symbolTable())
         is ConstFoldedValue.ConstDouble -> DoubleValue(folded.value, symbolTable())
         is ConstFoldedValue.ConstUByte -> UByteValue(folded.value, symbolTable())
         is ConstFoldedValue.ConstUShort -> UShortValue(folded.value, symbolTable())
         is ConstFoldedValue.ConstUInt -> UIntValue(folded.value, symbolTable())
         is ConstFoldedValue.ConstULong -> ULongValue(folded.value, symbolTable())
-        is ConstFoldedValue.ConstBoolean -> BooleanValue(folded.value, symbolTable())
-        is ConstFoldedValue.ConstChar -> CharValue(folded.value, symbolTable())
+        is ConstFoldedValue.ConstBoolean -> symbolTable().booleanValue(folded.value)
+        is ConstFoldedValue.ConstChar -> symbolTable().charValue(folded.value)
         is ConstFoldedValue.ConstString -> StringValue(folded.value, symbolTable())
     }
 
@@ -810,7 +867,11 @@ open class Interpreter(
             "+" -> {
                 val r1 = node1.eval() as RuntimeValue
                 val r2 = node2.eval() as RuntimeValue
-                if (r1 is StringValue || r1 is NullValue || r2 is StringValue || r2 is NullValue) {
+                if (r1 is IntValue && r2 is IntValue) {
+                    IntValue(r1.value + r2.value)
+                } else if (r1 is DoubleValue && r2 is DoubleValue) {
+                    DoubleValue(r1.value + r2.value)
+                } else if (r1 is StringValue || r1 is NullValue || r2 is StringValue || r2 is NullValue) {
                     val s1 = r1.convertToString()
                     val s2 = r2.convertToString()
                     activeInvocation?.chargeAllocation(s1.length.toLong() + s2.length.toLong(), 2L, 40L, position)
@@ -820,45 +881,85 @@ open class Interpreter(
                 } else if (r1 is UnsignedNumberValue<*> && r2 is UnsignedNumberValue<*>) {
                     r1 + r2
                 } else {
-                    castType<NumberValue<*>, NumberValue<*>>(r1, r2) { a, b -> a + b }
+                    (r1 as NumberValue<*>) + (r2 as NumberValue<*>)
                 }
             }
             "-" -> {
                 val r1 = node1.eval() as RuntimeValue
                 val r2 = node2.eval() as RuntimeValue
-                if (r1 is CharValue && r2 is CharValue) {
+                if (r1 is IntValue && r2 is IntValue) {
+                    IntValue(r1.value - r2.value)
+                } else if (r1 is DoubleValue && r2 is DoubleValue) {
+                    DoubleValue(r1.value - r2.value)
+                } else if (r1 is CharValue && r2 is CharValue) {
                     IntValue(r1.value - r2.value)
                 } else if (r1 is CharValue && r2 is IntValue) {
                     CharValue(r1.value - r2.value)
                 } else if (r1 is UnsignedNumberValue<*> && r2 is UnsignedNumberValue<*>) {
                     r1 - r2
                 } else {
-                    castType<NumberValue<*>, NumberValue<*>>(r1, r2) { a, b -> a - b }
+                    (r1 as NumberValue<*>) - (r2 as NumberValue<*>)
                 }
             }
             "*" -> {
                 val r1 = node1.eval() as RuntimeValue
                 val r2 = node2.eval() as RuntimeValue
-                if (r1 is UnsignedNumberValue<*> && r2 is UnsignedNumberValue<*>) r1 * r2
-                else castType<NumberValue<*>, NumberValue<*>>(r1, r2) { a, b -> a * b }
+                if (r1 is IntValue && r2 is IntValue) IntValue(r1.value * r2.value)
+                else if (r1 is DoubleValue && r2 is DoubleValue) DoubleValue(r1.value * r2.value)
+                else if (r1 is UnsignedNumberValue<*> && r2 is UnsignedNumberValue<*>) r1 * r2
+                else (r1 as NumberValue<*>) * (r2 as NumberValue<*>)
             }
             "/" -> {
                 val r1 = node1.eval() as RuntimeValue
                 val r2 = node2.eval() as RuntimeValue
-                if (r1 is UnsignedNumberValue<*> && r2 is UnsignedNumberValue<*>) r1 / r2
-                else castType<NumberValue<*>, NumberValue<*>>(r1, r2) { a, b -> a / b }
+                if (r1 is IntValue && r2 is IntValue) {
+                    val b = r2.value
+                    if (b == 0) throw ArithmeticException("Division by zero")
+                    IntValue(r1.value / b)
+                } else if (r1 is DoubleValue && r2 is DoubleValue) {
+                    DoubleValue(r1.value / r2.value)
+                } else if (r1 is UnsignedNumberValue<*> && r2 is UnsignedNumberValue<*>) r1 / r2
+                else (r1 as NumberValue<*>) / (r2 as NumberValue<*>)
             }
             "%" -> {
                 val r1 = node1.eval() as RuntimeValue
                 val r2 = node2.eval() as RuntimeValue
-                if (r1 is UnsignedNumberValue<*> && r2 is UnsignedNumberValue<*>) r1 % r2
-                else castType<NumberValue<*>, NumberValue<*>>(r1, r2) { a, b -> a % b }
+                if (r1 is IntValue && r2 is IntValue) {
+                    val b = r2.value
+                    if (b == 0) throw ArithmeticException("Division by zero")
+                    IntValue(r1.value % b)
+                } else if (r1 is DoubleValue && r2 is DoubleValue) {
+                    DoubleValue(r1.value % r2.value)
+                } else if (r1 is UnsignedNumberValue<*> && r2 is UnsignedNumberValue<*>) r1 % r2
+                else (r1 as NumberValue<*>) % (r2 as NumberValue<*>)
             }
 
             "<", "<=", ">", ">=" -> {
                 val r1 = node1.eval() as RuntimeValue
                 val r2 = node2.eval() as RuntimeValue
-                if (r1 is NumberValue<*> && r2 is NumberValue<*>) {
+                if (r1 is IntValue && r2 is IntValue) {
+                    val a = r1.value
+                    val b = r2.value
+                    BooleanValue(
+                        when (operator) {
+                            "<" -> a < b
+                            "<=" -> a <= b
+                            ">" -> a > b
+                            else -> a >= b
+                        }
+                    )
+                } else if (r1 is DoubleValue && r2 is DoubleValue) {
+                    val a = r1.value
+                    val b = r2.value
+                    BooleanValue(
+                        when (operator) {
+                            "<" -> a < b
+                            "<=" -> a <= b
+                            ">" -> a > b
+                            else -> a >= b
+                        }
+                    )
+                } else if (r1 is NumberValue<*> && r2 is NumberValue<*>) {
                     BooleanValue(r1.ieeeRelational(operator, r2))
                 } else {
                     @Suppress("UNCHECKED_CAST")
@@ -877,6 +978,9 @@ open class Interpreter(
             "==" -> {
                 val r1 = node1.eval() as RuntimeValue
                 val r2 = node2.eval() as RuntimeValue
+                if (r1 is IntValue && r2 is IntValue) {
+                    return BooleanValue(r1.value == r2.value)
+                }
                 if (isIeeeEquality && r1 is NumberValue<*> && r2 is NumberValue<*>) {
                     return BooleanValue(r1.ieeeEquals(r2))
                 }
@@ -885,7 +989,7 @@ open class Interpreter(
                 }
                 if (r1 is ClassInstance) {
                     r1.clazz!!.getSpecialFunction(SpecialFunction.Name.Equals)?.let { func ->
-                        log.d { "equals($r1, $r2)" }
+                        logD { "equals($r1, $r2)" }
                         return func.call(interpreter = this@Interpreter, subject = r1, arguments = listOf(r2))
                     }
                 }
@@ -894,6 +998,9 @@ open class Interpreter(
             "!=" -> {
                 val r1 = node1.eval() as RuntimeValue
                 val r2 = node2.eval() as RuntimeValue
+                if (r1 is IntValue && r2 is IntValue) {
+                    return BooleanValue(r1.value != r2.value)
+                }
                 if (isIeeeEquality && r1 is NumberValue<*> && r2 is NumberValue<*>) {
                     return BooleanValue(!r1.ieeeEquals(r2))
                 }
@@ -902,7 +1009,7 @@ open class Interpreter(
                 }
                 if (r1 is ClassInstance) {
                     r1.clazz!!.getSpecialFunction(SpecialFunction.Name.Equals)?.let { func ->
-                        log.d { "!equals($r1, $r2)" }
+                        logD { "!equals($r1, $r2)" }
                         return (func.call(interpreter = this@Interpreter, subject = r1, arguments = listOf(r2)) as BooleanValue)
                             .let { BooleanValue(!it.value) }
                     }
@@ -920,8 +1027,14 @@ open class Interpreter(
                 BooleanValue(!isReferentiallyEqual(r1, r2))
             }
 
-            "||" -> castType<BooleanValue, BooleanValue>(node1.eval()) { a -> if (a.value) BooleanValue(true) else node2.eval() as BooleanValue }
-            "&&" -> castType<BooleanValue, BooleanValue>(node1.eval()) { a -> if (!a.value) BooleanValue(false) else node2.eval() as BooleanValue }
+            "||" -> {
+                val a = node1.eval() as BooleanValue
+                if (a.value) BooleanValue(true) else node2.eval() as BooleanValue
+            }
+            "&&" -> {
+                val a = node1.eval() as BooleanValue
+                if (!a.value) BooleanValue(false) else node2.eval() as BooleanValue
+            }
 
             else -> throw UnsupportedOperationException()
         }
@@ -946,14 +1059,15 @@ open class Interpreter(
     }
 
     fun UnaryOpNode.eval(): RuntimeValue {
-        if (operator in setOf("pre++", "pre--", "post++", "post--")) {
-            val isPre = operator.startsWith("pre")
-            val isInc = operator.endsWith("++")
+        if (operator == "post++" || operator == "pre++" || operator == "post--" || operator == "pre--") {
+            val isPre = operator[1] == 'r'
+            val isInc = operator[operator.length - 1] == '+'
             fun computeNext(current: RuntimeValue): RuntimeValue {
                 if (call != null) {
                     return call!!.evalOnEvaluatedSubject(current)
                 }
                 return when (current) {
+                    is IntValue -> IntValue(if (isInc) current.value + 1 else current.value - 1)
                     is NumberValue<*> -> if (isInc) current.incValue() else current.decValue()
                     is UnsignedNumberValue<*> -> if (isInc) current.incValue() else current.decValue()
                     is CharValue -> CharValue(if (isInc) current.value + 1 else current.value - 1)
@@ -961,6 +1075,29 @@ open class Interpreter(
                 }
             }
             return when (val target = node!!) {
+                is VariableReferenceNode -> {
+                    if (target.ownerRef == null && call == null && target.type !is ClassTypeNode &&
+                        !(target.variableName.length > 10 && target.variableName[0] == 'c' &&
+                            (target.variableName.startsWith("companion/") || target.variableName.startsWith("companion-self/")))
+                    ) {
+                        val refName = target.transformedRefName ?: target.variableName
+                        val holder = if (target.isGlobal) {
+                            globalScope.getPropertyHolderOrNull(refName, isThisScopeOnly = true)
+                        } else {
+                            callStack.currentSymbolTable().getPropertyHolderOrNull(refName)
+                        }
+                        if (holder != null) {
+                            val oldVal = holder.read()
+                            val newVal = computeNext(oldVal)
+                            holder.assign(value = newVal)
+                            return if (isPre) newVal else oldVal
+                        }
+                    }
+                    val oldVal = target.eval()
+                    val newVal = computeNext(oldVal)
+                    target.write(newVal)
+                    if (isPre) newVal else oldVal
+                }
                 is IndexOpNode -> {
                     val arrVal = target.subject.eval() as RuntimeValue
                     val idxVals = target.arguments.map { it.eval() as RuntimeValue }
@@ -983,12 +1120,6 @@ open class Interpreter(
                         target.writeOnEvaluatedSubject(objVal, newVal)
                         if (isPre) newVal else oldVal
                     }
-                }
-                is VariableReferenceNode -> {
-                    val oldVal = target.eval()
-                    val newVal = computeNext(oldVal)
-                    target.write(newVal)
-                    if (isPre) newVal else oldVal
                 }
                 else -> throw UnsupportedOperationException()
             }
@@ -1018,14 +1149,20 @@ open class Interpreter(
         }
     }
 
+    private fun isCoercibleNumericLiteralNode(node: ASTNode): Boolean = when (node) {
+        is IntegerNode, is UIntNode -> true
+        is UnaryOpNode -> node.node is IntegerNode && (node.operator == "+" || node.operator == "-")
+        else -> false
+    }
+
     /** Evaluates an integer literal directly into [LongValue] when coerced to `Long`, preserving 64-bit literal overrides. */
     private fun evalCoercedLongLiteral(node: ASTNode): LongValue? = when (node) {
         is IntegerNode -> {
-            val overridden = literals[node.position.index]?.toLong() ?: node.value.toLong()
+            val overridden = if (hasLiteralOverrides) literals[node.position.index]?.toLong() ?: node.value.toLong() else node.value.toLong()
             LongValue(overridden, symbolTable(), node.position)
         }
         is UnaryOpNode -> (node.node as? IntegerNode)?.let { lit ->
-            val raw = literals[lit.position.index]?.toLong() ?: lit.value.toLong()
+            val raw = if (hasLiteralOverrides) literals[lit.position.index]?.toLong() ?: lit.value.toLong() else lit.value.toLong()
             when (node.operator) {
                 "+" -> LongValue(raw, symbolTable(), lit.position)
                 "-" -> LongValue(-raw, symbolTable(), lit.position)
@@ -1036,9 +1173,9 @@ open class Interpreter(
     }
 
     private fun extractSignedLiteralLong(node: ASTNode, evaluated: Any): Long = when (node) {
-        is IntegerNode -> literals[node.position.index]?.toLong() ?: node.value.toLong()
+        is IntegerNode -> if (hasLiteralOverrides) literals[node.position.index]?.toLong() ?: node.value.toLong() else node.value.toLong()
         is UnaryOpNode -> (node.node as? IntegerNode)?.let { lit ->
-            val v = literals[lit.position.index]?.toLong() ?: lit.value.toLong()
+            val v = if (hasLiteralOverrides) literals[lit.position.index]?.toLong() ?: lit.value.toLong() else lit.value.toLong()
             if (node.operator == "-") -v else v
         } ?: (evaluated as IntValue).value.toLong()
         else -> (evaluated as IntValue).value.toLong()
@@ -1091,9 +1228,8 @@ open class Interpreter(
         val name = transformedRefName!!
         if (PropertyModifier.lateinit in modifiers) {
             val declared = symbolTable.assertToDataType(type)
-            symbolTable.putPropertyHolder(
+            symbolTable.putRuntimePropertyHolder(
                 name,
-                isMutable,
                 RuntimeValueHolder(declared, isMutable = isMutable, value = null, isLateinit = true, propertyName = this.name),
             )
             return
@@ -1102,7 +1238,7 @@ open class Interpreter(
             delegation.holder.eval()
             delegation.assigned?.eval()
             val type = symbolTable.assertToDataType(type)
-            symbolTable.putPropertyHolder(name, isMutable, object : RuntimeValueAccessor {
+            symbolTable.putRuntimePropertyHolder(name, object : RuntimeValueAccessor {
                 override val type: DataType = type
 
                 override fun read(interpreter: Interpreter?): RuntimeValue = delegation.getValue.eval() as RuntimeValue
@@ -1131,19 +1267,19 @@ open class Interpreter(
             val extraHolders: Map<String, RuntimeValueAccessor> = if (backingHolder != null && backingFieldTransformedName != null) {
                 mapOf(backingFieldTransformedName!! to backingHolder)
             } else emptyMap()
-            symbolTable.putPropertyHolder(name, isMutable, RuntimeValueDelegate(
+            symbolTable.putRuntimePropertyHolder(name, RuntimeValueDelegate(
                 type = declared,
                 reader = { _ ->
                     if (accessors.getter != null) {
-                        evalFunctionCall(
-                            arguments = emptyArray(),
-                            typeArguments = emptyArray(),
+                        evalFunctionCallValue(
+                            arguments = EMPTY_RUNTIME_ARGS,
+                            typeArguments = EMPTY_TYPE_NODES,
                             callPosition = position,
                             functionNode = accessors.getter,
                             extraScopeParameters = emptyMap(),
                             extraTypeResolutions = emptyList(),
                             extraPropertyHolders = extraHolders,
-                        ).result
+                        )
                     } else if (backingHolder != null) {
                         backingHolder.read()
                     } else {
@@ -1152,9 +1288,9 @@ open class Interpreter(
                 },
                 writer = { _, value ->
                     if (accessors.setter != null) {
-                        evalFunctionCall(
+                        evalFunctionCallValue(
                             arguments = arrayOf(value),
-                            typeArguments = emptyArray(),
+                            typeArguments = EMPTY_TYPE_NODES,
                             callPosition = position,
                             functionNode = accessors.setter,
                             extraScopeParameters = emptyMap(),
@@ -1171,41 +1307,112 @@ open class Interpreter(
             return
         }
         if (foldedConstValue != null) {
-            symbolTable.declareProperty(position, name, type, isMutable)
-            symbolTable.assign(name, constFoldedToRuntimeValue(foldedConstValue!!))
+            val declared = symbolTable.assertToDataType(type)
+            symbolTable.declareAndAssignProperty(position, name, declared, isMutable, constFoldedToRuntimeValue(foldedConstValue!!))
             return
         }
         if (initialValue != null) {
-            val declared = symbolTable().assertToDataType(type)
-            var value: Any = if (isValidIntegerLiteralAssignToLong(initialValue, declared)) {
+            val declared = symbolTable.assertToDataType(type)
+            val isCoercible = isCoercibleNumericLiteralNode(initialValue)
+            var value: Any = if (isCoercible && isValidIntegerLiteralAssignToLong(initialValue, declared)) {
                 evalCoercedLongLiteral(initialValue) ?: initialValue.eval()
             } else {
                 initialValue.eval()
             }
-            symbolTable.declareProperty(position, name, type, isMutable)
-            value = coerceNumericLiteralAtRuntime(initialValue, value, declared)
-            symbolTable.assign(name, value as RuntimeValue)
+            if (isCoercible) {
+                value = coerceNumericLiteralAtRuntime(initialValue, value, declared)
+            }
+            symbolTable.declareAndAssignProperty(position, name, declared, isMutable, value as RuntimeValue)
         } else {
             symbolTable.declareProperty(position, name, type, isMutable)
+        }
+    }
+
+    private fun readOwnerReceiver(ownerName: String, position: SourcePosition): RuntimeValue {
+        if (ownerName.length > 10 && ownerName[0] == 'c') {
+            if (ownerName.startsWith("companion/")) {
+                val compFqn = ownerName.removePrefix("companion/")
+                val compClazz = symbolTable().findClassDef(compFqn)
+                    ?: throw RuntimeException("Companion class `$compFqn` not found")
+                return getOrCreateCompanionInstance(compClazz, position)
+            }
+            if (ownerName.startsWith("companion-self/")) {
+                val compFqn = ownerName.removePrefix("companion-self/")
+                val compClazz = symbolTable().findClassDef(compFqn)
+                    ?: throw RuntimeException("Companion class `$compFqn` not found")
+                return getOrCreateCompanionInstance(compClazz, position)
+            }
+        }
+        return callStack.currentSymbolTable().read(ownerName)
+    }
+
+    private fun readExtensionPropertyOnSubject(
+        obj: RuntimeValue,
+        memberName: String,
+        extRefName: String,
+        operator: String,
+        position: SourcePosition,
+    ): RuntimeValue {
+        val extensionProperty = symbolTable().findExtensionProperty(extRefName)
+            ?: throw RuntimeException("Extension property `$memberName` on receiver `${obj.type().nameWithNullable}` could not be found")
+
+        if (obj === NullValue && !extensionProperty.receiverType!!.isNullable) {
+            if (operator == ".") {
+                throw EvaluateNullPointerException(callStack.currentSymbolTable(), callStack.getStacktrace(position))
+            } else if (operator == "?.") {
+                return obj
+            }
+        }
+
+        val typeArgumentsMap = extensionProperty.typeArgumentsMap(obj.type())
+        val getter = extensionProperty.getter
+            ?: throw RuntimeException("Extension property `$memberName` getter not found")
+        val prevCallPos = providedCallPosition
+        return try {
+            providedCallPosition = position
+            getter(this@Interpreter, obj, typeArgumentsMap)
+        } finally {
+            providedCallPosition = prevCallPos
+        }
+    }
+
+    private fun writeExtensionPropertyOnSubject(
+        subject: RuntimeValue,
+        extRefName: String,
+        value: RuntimeValue,
+        position: SourcePosition,
+    ) {
+        val extensionProperty = symbolTable().findExtensionProperty(extRefName)
+            ?: throw RuntimeException("Extension property `$extRefName` not found")
+        val typeArgumentsMap = extensionProperty.typeArgumentsMap(subject.type())
+        val prevCallPos = providedCallPosition
+        try {
+            providedCallPosition = position
+            (extensionProperty.setter ?: throw RuntimeException("Setter not found"))(
+                this@Interpreter,
+                subject,
+                value,
+                typeArgumentsMap,
+            )
+        } finally {
+            providedCallPosition = prevCallPos
         }
     }
 
     protected fun ASTNode.write(value: RuntimeValue) {
         when (this) {
             is VariableReferenceNode -> {
-                if (this.ownerRef != null) {
-                    NavigationNode(
-                        position = position,
-                        subject = VariableReferenceNode(position = position, variableName = ownerRef!!.ownerRefName),
-                        operator = ".",
-                        member = ClassMemberReferenceNode(
-                            position = this.position,
-                            name = this.variableName,
-                            transformedRefName = this.transformedRefName
-                        ),
-                        memberType = NavigationNode.MemberType.Extension,
-                        transformedRefName = ownerRef!!.extensionPropertyRef
-                    ).write(value)
+                val owner = this.ownerRef
+                if (owner != null) {
+                    val subjectVal = readOwnerReceiver(owner.ownerRefName, position)
+                    val extRef = owner.extensionPropertyRef
+                    if (extRef != null) {
+                        writeExtensionPropertyOnSubject(subjectVal, extRef, value, position)
+                    } else {
+                        (subjectVal as ClassInstance).assignByDeclaredName(this@Interpreter, variableName, value)
+                    }
+                } else if (isGlobal) {
+                    globalScope.assign(this.transformedRefName ?: this.variableName, value)
                 } else {
                     callStack.currentSymbolTable().assign(this.transformedRefName ?: this.variableName, value)
                 }
@@ -1227,25 +1434,11 @@ open class Interpreter(
 
     private fun NavigationNode.writeOnEvaluatedSubject(subject: RuntimeValue, value: RuntimeValue) {
         if (transformedRefName != null) { // extension property
-            val extensionProperty = symbolTable().findExtensionProperty(transformedRefName!!)
-                ?: throw RuntimeException("Extension property `$transformedRefName` not found")
-            val typeArgumentsMap = extensionProperty.typeArgumentsMap(subject.type())
-            val prevCallPos = providedCallPosition
-            try {
-                providedCallPosition = position
-                (extensionProperty.setter ?: throw RuntimeException("Setter not found"))(
-                    this@Interpreter,
-                    subject,
-                    value,
-                    typeArgumentsMap,
-                )
-            } finally {
-                providedCallPosition = prevCallPos
-            }
+            writeExtensionPropertyOnSubject(subject, transformedRefName!!, value, position)
             return
         }
         if (this.subject is VariableReferenceNode && this.subject.variableName == "super" && this.subject.superQualifier != null) {
-            val qualClazz = symbolTable().findClass(this.subject.type!!.transformedRefName ?: this.subject.type!!.name)?.first
+            val qualClazz = symbolTable().findClassDef(this.subject.type!!.transformedRefName ?: this.subject.type!!.name)
             if (qualClazz != null && qualClazz.isInterface) {
                 val accessor = qualClazz.findMemberPropertyCustomAccessor(member.name)
                 if (accessor?.setter != null) {
@@ -1255,16 +1448,16 @@ open class Interpreter(
             }
         }
         val obj = subject as ClassInstance
-        obj.assign(
+        obj.assignByDeclaredName(
             interpreter = this@Interpreter,
-            name = obj.clazz!!.findMemberPropertyTransformedName((this.member as ClassMemberReferenceNode).name)!!,
+            declaredName = (this.member as ClassMemberReferenceNode).name,
             value = value,
         )
     }
 
     private fun NavigationNode.readOnEvaluatedSubject(obj: RuntimeValue): RuntimeValue {
         if (memberType == NavigationNode.MemberType.Companion && companionClassFqn != null) {
-            val compClazz = symbolTable().findClass(companionClassFqn!!)?.first
+            val compClazz = symbolTable().findClassDef(companionClassFqn!!)
                 ?: throw RuntimeException("Companion class `$companionClassFqn` not found")
             return getOrCreateCompanionInstance(compClazz, position)
         }
@@ -1294,7 +1487,7 @@ open class Interpreter(
         if (memberType == NavigationNode.MemberType.Enum) {
             val compClazz = (obj as ClassInstance).clazz!!
             val originalClassName = compClazz.enclosingClassFqn ?: compClazz.fullQualifiedName.removeSuffix(".Companion")
-            val enumClazz = symbolTable().findClass(originalClassName)?.first
+            val enumClazz = symbolTable().findClassDef(originalClassName)
                 ?: throw RuntimeException("Cannot find class $originalClassName")
             if (ClassModifier.enum !in enumClazz.modifiers) {
                 throw RuntimeException("Class `$originalClassName` is not an enum class")
@@ -1309,20 +1502,68 @@ open class Interpreter(
             }
             throw EvaluateNullPointerException(callStack.currentSymbolTable(), callStack.getStacktrace(position))
         }
-        obj as? ClassInstance ?: throw RuntimeException("Cannot access member `${member.name}` for type `${obj.type().nameWithNullable}`")
+        val ci = obj as? ClassInstance
+            ?: throw RuntimeException("Cannot access member `${member.name}` for type `${obj.type().nameWithNullable}`")
 
         // Handle qualified `super<InterfaceName>.prop` directly against the qualified interface's default getter
         if (subject is VariableReferenceNode && subject.variableName == "super" && subject.superQualifier != null) {
-            val qualClazz = symbolTable().findClass(subject.type!!.transformedRefName ?: subject.type!!.name)?.first
+            val qualClazz = symbolTable().findClassDef(subject.type!!.transformedRefName ?: subject.type!!.name)
             if (qualClazz != null && qualClazz.isInterface) {
                 val accessor = qualClazz.findMemberPropertyCustomAccessor(member.name)
                 if (accessor?.getter != null) {
-                    return evalClassMemberAnyFunctionCall(position, obj, accessor.getter, emptyArray())
+                    return evalClassMemberAnyFunctionCall(position, ci, accessor.getter, EMPTY_RUNTIME_ARGS)
                 }
             }
         }
 
-        return obj.read(interpreter = this@Interpreter, name = obj.clazz!!.findMemberPropertyTransformedName(member.name)!!) as RuntimeValue
+        return ci.readByDeclaredName(interpreter = this@Interpreter, declaredName = member.name)
+    }
+
+    private fun FunctionCallNode.evalOnDirectSubject(
+        subjectValue: RuntimeValue,
+        memberName: String,
+        replaceArguments: Map<Int, RuntimeValue> = emptyMap(),
+    ): RuntimeValue {
+        when (callableType) {
+            CallableType.ClassMemberFunction -> {
+                if (subjectValue === NullValue) {
+                    throw EvaluateNullPointerException(callStack.currentSymbolTable(), callStack.getStacktrace(position))
+                }
+                if (subjectValue is ClassInstance) {
+                    if (isSamDispatch(subjectValue, functionRefName!!, memberName)) {
+                        return evalSamMethodCall(subjectValue, subjectValue.clazz!!.samMethod!!, subjectValue.samLambda!!, replaceArguments = replaceArguments)
+                    }
+                    val fn = subjectValue.clazz!!.findMemberFunctionByTransformedName(functionRefName!!)
+                    if (fn != null) {
+                        return evalClassMemberAnyFunctionCall(
+                            subject = subjectValue,
+                            function = fn,
+                            replaceArguments = replaceArguments,
+                        )
+                    }
+                } else if (subjectValue is PrimitiveValue) {
+                    subjectValue.clazz.findMemberFunctionByTransformedName(functionRefName!!)?.let { fn ->
+                        return evalClassMemberAnyFunctionCall(subjectValue, fn, replaceArguments = replaceArguments)
+                    }
+                }
+            }
+            CallableType.ExtensionFunction -> {
+                val fn = resolveExtensionFunction()
+                    ?: throw RuntimeException("Analysed function $functionRefName not found")
+                if (subjectValue === NullValue &&
+                    !fn.receiver!!.resolveGenericParameterTypeToUpperBound(fn.extraTypeParameters + fn.typeParameters, isResolveRootOnly = true).isNullable
+                ) {
+                    throw EvaluateNullPointerException(callStack.currentSymbolTable(), callStack.getStacktrace(position))
+                }
+                return evalClassMemberAnyFunctionCall(
+                    subject = subjectValue,
+                    function = fn,
+                    replaceArguments = replaceArguments,
+                )
+            }
+            else -> {}
+        }
+        throw RuntimeException("Class Function `$memberName` not found")
     }
 
     private fun FunctionCallNode.evalOnEvaluatedSubject(
@@ -1362,7 +1603,7 @@ open class Interpreter(
                     }
             }
             CallableType.ExtensionFunction -> {
-                val fn = callStack.currentSymbolTable().findExtensionFunction(functionRefName!!)
+                val fn = resolveExtensionFunction()
                     ?: throw RuntimeException("Analysed function $functionRefName not found")
                 if (subjectValue === NullValue &&
                     !fn.receiver!!.resolveGenericParameterTypeToUpperBound(fn.extraTypeParameters + fn.typeParameters, isResolveRootOnly = true).isNullable
@@ -1390,7 +1631,7 @@ open class Interpreter(
         // a hack to resolve the "super" keyword. See documentation
         if (subject is VariableReferenceNode && subject.variableName == "super") {
             if (subject.superQualifier != null) {
-                val qualClazz = symbolTable().findClass(subject.type!!.transformedRefName ?: subject.type!!.name)?.first
+                val qualClazz = symbolTable().findClassDef(subject.type!!.transformedRefName ?: subject.type!!.name)
                 if (qualClazz != null && qualClazz.isInterface) {
                     return subjectValue
                 }
@@ -1411,29 +1652,54 @@ open class Interpreter(
     private fun applyCompoundOp(operator: String, existing: RuntimeValue, rhs: RuntimeValue, position: SourcePosition): RuntimeValue =
         when (operator) {
             "+=" -> {
-                if (existing is StringValue || existing === NullValue) {
+                if (existing is IntValue && rhs is IntValue) {
+                    IntValue(existing.value + rhs.value)
+                } else if (existing is DoubleValue && rhs is DoubleValue) {
+                    DoubleValue(existing.value + rhs.value)
+                } else if (existing is StringValue || existing === NullValue) {
                     val s1 = if (existing === NullValue) "null" else existing.convertToString()
                     val s2 = rhs.convertToString()
                     activeInvocation?.chargeAllocation(s1.length.toLong() + s2.length.toLong(), 2L, 40L, position)
                     StringValue(s1 + s2)
                 } else if (existing is CharValue && rhs is IntValue) {
-                    CharValue(existing.value + rhs.value, symbolTable())
+                    CharValue(existing.value + rhs.value)
                 } else if (existing is UnsignedNumberValue<*>) {
                     existing + rhs as UnsignedNumberValue<*>
                 } else {
                     (existing as NumberValue<*>) + rhs as NumberValue<*>
                 }
             }
-            "-=" -> if (existing is CharValue && rhs is IntValue) {
-                CharValue(existing.value - rhs.value, symbolTable())
+            "-=" -> if (existing is IntValue && rhs is IntValue) {
+                IntValue(existing.value - rhs.value)
+            } else if (existing is DoubleValue && rhs is DoubleValue) {
+                DoubleValue(existing.value - rhs.value)
+            } else if (existing is CharValue && rhs is IntValue) {
+                CharValue(existing.value - rhs.value)
             } else if (existing is UnsignedNumberValue<*>) {
                 existing - rhs as UnsignedNumberValue<*>
             } else {
                 (existing as NumberValue<*>) - rhs as NumberValue<*>
             }
-            "*=" -> if (existing is UnsignedNumberValue<*>) existing * rhs as UnsignedNumberValue<*> else (existing as NumberValue<*>) * rhs as NumberValue<*>
-            "/=" -> if (existing is UnsignedNumberValue<*>) existing / rhs as UnsignedNumberValue<*> else (existing as NumberValue<*>) / rhs as NumberValue<*>
-            "%=" -> if (existing is UnsignedNumberValue<*>) existing % rhs as UnsignedNumberValue<*> else (existing as NumberValue<*>) % rhs as NumberValue<*>
+            "*=" -> if (existing is IntValue && rhs is IntValue) IntValue(existing.value * rhs.value)
+                else if (existing is DoubleValue && rhs is DoubleValue) DoubleValue(existing.value * rhs.value)
+                else if (existing is UnsignedNumberValue<*>) existing * rhs as UnsignedNumberValue<*>
+                else (existing as NumberValue<*>) * rhs as NumberValue<*>
+            "/=" -> if (existing is IntValue && rhs is IntValue) {
+                val b = rhs.value
+                if (b == 0) throw ArithmeticException("Division by zero")
+                IntValue(existing.value / b)
+            } else if (existing is DoubleValue && rhs is DoubleValue) {
+                DoubleValue(existing.value / rhs.value)
+            } else if (existing is UnsignedNumberValue<*>) existing / rhs as UnsignedNumberValue<*>
+                else (existing as NumberValue<*>) / rhs as NumberValue<*>
+            "%=" -> if (existing is IntValue && rhs is IntValue) {
+                val b = rhs.value
+                if (b == 0) throw ArithmeticException("Division by zero")
+                IntValue(existing.value % b)
+            } else if (existing is DoubleValue && rhs is DoubleValue) {
+                DoubleValue(existing.value % rhs.value)
+            } else if (existing is UnsignedNumberValue<*>) existing % rhs as UnsignedNumberValue<*>
+                else (existing as NumberValue<*>) % rhs as NumberValue<*>
             else -> throw UnsupportedOperationException()
         }
 
@@ -1444,6 +1710,109 @@ open class Interpreter(
 
         // Strict left-to-right single evaluation of receiver and index expressions!
         when (subject) {
+            is VariableReferenceNode -> {
+                if (operator == "=") {
+                    val result = value.eval() as RuntimeValue
+                    val finalResult = if (isCoercibleNumericLiteralNode(value)) {
+                        val targetType = subject.declaredType()
+                        if (targetType isPrimitiveTypeOf PrimitiveTypeName.Long && result !is LongValue && isValidIntegerLiteralAssignToLong(value, targetType)) {
+                            evalCoercedLongLiteral(value) ?: result
+                        } else {
+                            coerceNumericLiteralAtRuntime(value, result, targetType)
+                        }
+                    } else {
+                        result
+                    }
+                    subject.write(finalResult)
+                    return
+                }
+                if (wholeFunctionCall == null && preAssignFunctionCall == null && subject.ownerRef == null &&
+                    subject.type !is ClassTypeNode &&
+                    !(subject.variableName.length > 10 && subject.variableName[0] == 'c' &&
+                        (subject.variableName.startsWith("companion/") || subject.variableName.startsWith("companion-self/")))
+                ) {
+                    val refName = subject.transformedRefName ?: subject.variableName
+                    val holder = if (subject.isGlobal) {
+                        globalScope.getPropertyHolderOrNull(refName, isThisScopeOnly = true)
+                    } else {
+                        callStack.currentSymbolTable().getPropertyHolderOrNull(refName)
+                    }
+                    if (holder != null) {
+                        val existing = holder.read()
+                        val rhsVal = value.eval() as RuntimeValue
+                        val newVal = applyCompoundOp(operator, existing, rhsVal, position)
+                        holder.assign(value = newVal)
+                        return
+                    }
+                }
+                val existing = subject.eval()
+                val rhsVal = value.eval() as RuntimeValue
+                wholeFunctionCall?.let { func ->
+                    func.evalOnEvaluatedSubject(existing, mapOf(0 to rhsVal))
+                    return
+                }
+                val newVal = preAssignFunctionCall?.evalOnEvaluatedSubject(existing, mapOf(0 to rhsVal))
+                    ?: applyCompoundOp(operator, existing, rhsVal, position)
+                subject.write(newVal)
+            }
+
+            is NavigationNode -> {
+                if (subject.resolvedPackageTarget != null) {
+                    val target = subject.resolvedPackageTarget!!
+                    if (operator == "=") {
+                        val rhsVal = value.eval() as RuntimeValue
+                        val finalVal = if (isCoercibleNumericLiteralNode(value)) {
+                            val targetType = subject.declaredType()
+                            if (targetType isPrimitiveTypeOf PrimitiveTypeName.Long && rhsVal !is LongValue && isValidIntegerLiteralAssignToLong(value, targetType)) {
+                                evalCoercedLongLiteral(value) ?: rhsVal
+                            } else {
+                                coerceNumericLiteralAtRuntime(value, rhsVal, targetType)
+                            }
+                        } else {
+                            rhsVal
+                        }
+                        target.write(finalVal)
+                        return
+                    }
+                    val existing = target.eval() as RuntimeValue
+                    val rhsVal = value.eval() as RuntimeValue
+                    wholeFunctionCall?.let { func ->
+                        func.evalOnEvaluatedSubject(existing, mapOf(0 to rhsVal))
+                        return
+                    }
+                    val newVal = preAssignFunctionCall?.evalOnEvaluatedSubject(existing, mapOf(0 to rhsVal))
+                        ?: applyCompoundOp(operator, existing, rhsVal, position)
+                    target.write(newVal)
+                    return
+                }
+                val objVal = (subject.subject.eval() as RuntimeValue).let { subject.resolveSuperKeyword(it) }
+                if (operator == "=") {
+                    val rhsVal = value.eval() as RuntimeValue
+                    val finalVal = if (isCoercibleNumericLiteralNode(value)) {
+                        val targetType = subject.declaredType()
+                        if (targetType isPrimitiveTypeOf PrimitiveTypeName.Long && rhsVal !is LongValue && isValidIntegerLiteralAssignToLong(value, targetType)) {
+                            evalCoercedLongLiteral(value) ?: rhsVal
+                        } else {
+                            coerceNumericLiteralAtRuntime(value, rhsVal, targetType)
+                        }
+                    } else {
+                        rhsVal
+                    }
+                    subject.writeOnEvaluatedSubject(objVal, finalVal)
+                    return
+                }
+                val existing = subject.readOnEvaluatedSubject(objVal)
+                val rhsVal = value.eval() as RuntimeValue
+                wholeFunctionCall?.let { func ->
+                    func.evalOnEvaluatedSubject(existing, mapOf(0 to rhsVal))
+                    return
+                }
+                val newVal = preAssignFunctionCall?.evalOnEvaluatedSubject(existing, mapOf(0 to rhsVal))
+                    ?: applyCompoundOp(operator, existing, rhsVal, position)
+                subject.writeOnEvaluatedSubject(objVal, newVal)
+                return
+            }
+
             is IndexOpNode -> {
                 val arrVal = subject.subject.eval() as RuntimeValue
                 val argCount = subject.arguments.size
@@ -1469,63 +1838,18 @@ open class Interpreter(
                 return
             }
 
-            is NavigationNode -> {
-                if (subject.resolvedPackageTarget != null) {
-                    val target = subject.resolvedPackageTarget!!
-                    if (operator == "=") {
-                        val rhsVal = value.eval() as RuntimeValue
-                        val targetType = subject.declaredType()
-                        val finalVal = if (targetType isPrimitiveTypeOf PrimitiveTypeName.Long && rhsVal !is LongValue && isValidIntegerLiteralAssignToLong(value, targetType)) {
-                            evalCoercedLongLiteral(value) ?: rhsVal
-                        } else {
-                            coerceNumericLiteralAtRuntime(value, rhsVal, targetType)
-                        }
-                        target.write(finalVal)
-                        return
-                    }
-                    val existing = target.eval() as RuntimeValue
-                    val rhsVal = value.eval() as RuntimeValue
-                    wholeFunctionCall?.let { func ->
-                        func.evalOnEvaluatedSubject(existing, mapOf(0 to rhsVal))
-                        return
-                    }
-                    val newVal = preAssignFunctionCall?.evalOnEvaluatedSubject(existing, mapOf(0 to rhsVal))
-                        ?: applyCompoundOp(operator, existing, rhsVal, position)
-                    target.write(newVal)
-                    return
-                }
-                val objVal = (subject.subject.eval() as RuntimeValue).let { subject.resolveSuperKeyword(it) }
-                if (operator == "=") {
-                    val rhsVal = value.eval() as RuntimeValue
-                    val targetType = subject.declaredType()
-                    val finalVal = if (targetType isPrimitiveTypeOf PrimitiveTypeName.Long && rhsVal !is LongValue && isValidIntegerLiteralAssignToLong(value, targetType)) {
-                        evalCoercedLongLiteral(value) ?: rhsVal
-                    } else {
-                        coerceNumericLiteralAtRuntime(value, rhsVal, targetType)
-                    }
-                    subject.writeOnEvaluatedSubject(objVal, finalVal)
-                    return
-                }
-                val existing = subject.readOnEvaluatedSubject(objVal)
-                val rhsVal = value.eval() as RuntimeValue
-                wholeFunctionCall?.let { func ->
-                    func.evalOnEvaluatedSubject(existing, mapOf(0 to rhsVal))
-                    return
-                }
-                val newVal = preAssignFunctionCall?.evalOnEvaluatedSubject(existing, mapOf(0 to rhsVal))
-                    ?: applyCompoundOp(operator, existing, rhsVal, position)
-                subject.writeOnEvaluatedSubject(objVal, newVal)
-                return
-            }
-
             else -> {
                 if (operator == "=") {
                     val result = value.eval() as RuntimeValue
-                    val targetType = subject.declaredType()
-                    val finalResult = if (targetType isPrimitiveTypeOf PrimitiveTypeName.Long && result !is LongValue && isValidIntegerLiteralAssignToLong(value, targetType)) {
-                        evalCoercedLongLiteral(value) ?: result
+                    val finalResult = if (isCoercibleNumericLiteralNode(value)) {
+                        val targetType = subject.declaredType()
+                        if (targetType isPrimitiveTypeOf PrimitiveTypeName.Long && result !is LongValue && isValidIntegerLiteralAssignToLong(value, targetType)) {
+                            evalCoercedLongLiteral(value) ?: result
+                        } else {
+                            coerceNumericLiteralAtRuntime(value, result, targetType)
+                        }
                     } else {
-                        coerceNumericLiteralAtRuntime(value, result, targetType)
+                        result
                     }
                     subject.write(finalResult)
                     return
@@ -1544,46 +1868,47 @@ open class Interpreter(
     }
 
     fun VariableReferenceNode.eval(): RuntimeValue {
-        // Synthetic companion receiver references (unqualified companion access inside enclosing class)
-        if (variableName.startsWith("companion/")) {
-            val compFqn = variableName.removePrefix("companion/")
-            val compClazz = symbolTable().findClass(compFqn)?.first
-                ?: throw RuntimeException("Companion class `$compFqn` not found")
-            return getOrCreateCompanionInstance(compClazz, position)
+        if (isGlobal) {
+            return globalScope.read(transformedRefName ?: variableName, isThisScopeOnly = true)
         }
-        if (variableName.startsWith("companion-self/")) {
-            val compFqn = variableName.removePrefix("companion-self/")
-            val compClazz = symbolTable().findClass(compFqn)?.first
-                ?: throw RuntimeException("Companion class `$compFqn` not found")
-            return getOrCreateCompanionInstance(compClazz, position)
-        }
-        if (ownerRef != null) {
-            if (ownerRef!!.ownerRefName.startsWith("companion-self/")) {
-                val compFqn = ownerRef!!.ownerRefName.removePrefix("companion-self/")
-                val compClazz = symbolTable().findClass(compFqn)?.first
+        val owner = ownerRef
+        if (owner != null) {
+            val ownerName = owner.ownerRefName
+            if (ownerName.length > 15 && ownerName[0] == 'c' && ownerName.startsWith("companion-self/")) {
+                val compFqn = ownerName.removePrefix("companion-self/")
+                val compClazz = symbolTable().findClassDef(compFqn)
                     ?: throw RuntimeException("Companion class `$compFqn` not found")
                 return getOrCreateCompanionInstance(compClazz, position)
             }
-            return NavigationNode(
-                position = position,
-                subject = VariableReferenceNode(position = position, variableName = ownerRef!!.ownerRefName),
-                operator = ".",
-                member = ClassMemberReferenceNode(
-                    position = position,
-                    name = variableName,
-                    transformedRefName = transformedRefName
-                ),
-                memberType = NavigationNode.MemberType.Extension,
-                transformedRefName = ownerRef!!.extensionPropertyRef,
-            ).eval()
+            val subjectVal = readOwnerReceiver(ownerName, position)
+            val extRef = owner.extensionPropertyRef
+            if (extRef != null) {
+                return readExtensionPropertyOnSubject(subjectVal, variableName, extRef, ".", position)
+            }
+            return (subjectVal as ClassInstance).readByDeclaredName(this@Interpreter, variableName)
+        }
+        // Synthetic companion receiver references (unqualified companion access inside enclosing class)
+        if (variableName.length > 10 && variableName[0] == 'c') {
+            if (variableName.startsWith("companion/")) {
+                val compFqn = variableName.removePrefix("companion/")
+                val compClazz = symbolTable().findClassDef(compFqn)
+                    ?: throw RuntimeException("Companion class `$compFqn` not found")
+                return getOrCreateCompanionInstance(compClazz, position)
+            }
+            if (variableName.startsWith("companion-self/")) {
+                val compFqn = variableName.removePrefix("companion-self/")
+                val compClazz = symbolTable().findClassDef(compFqn)
+                    ?: throw RuntimeException("Companion class `$compFqn` not found")
+                return getOrCreateCompanionInstance(compClazz, position)
+            }
         }
         if (type is ClassTypeNode) {
             val clsTypeNode = (type as ClassTypeNode).clazz
-            val outerClazz = symbolTable().findClass(clsTypeNode.name)?.first
-                ?: clsTypeNode.transformedRefName?.let { symbolTable().findClass(it)?.first }
+            val outerClazz = symbolTable().findClassDef(clsTypeNode.name)
+                ?: clsTypeNode.transformedRefName?.let { symbolTable().findClassDef(it) }
             val compClazz = outerClazz?.companionObject
-                ?: symbolTable().findClass("${outerClazz?.fullQualifiedName ?: clsTypeNode.name}.Companion")?.first
-                ?: clsTypeNode.transformedRefName?.let { symbolTable().findClass("$it.Companion")?.first }
+                ?: symbolTable().findClassDef("${outerClazz?.fullQualifiedName ?: clsTypeNode.name}.Companion")
+                ?: clsTypeNode.transformedRefName?.let { symbolTable().findClassDef("$it.Companion") }
                 ?: throw RuntimeException("Companion class for `${clsTypeNode.name}` not found")
             return getOrCreateCompanionInstance(compClazz, position)
         }
@@ -1598,6 +1923,33 @@ open class Interpreter(
         }
     }
 
+    private fun FunctionCallNode.resolveFunctionNode(): FunctionDeclarationNode? {
+        val ref = functionRefName!!
+        return when (targetScopeKind) {
+            FunctionCallNode.TargetScopeKind.BUILTIN -> callStack.builtinScope().findFunctionNode(ref, isThisScopeOnly = true)
+            FunctionCallNode.TargetScopeKind.GLOBAL -> globalScope.findFunctionNode(ref)
+            else -> callStack.currentSymbolTable().findFunctionNode(ref)
+        }
+    }
+
+    private fun FunctionCallNode.resolveClassDef(): ClassDefinition? {
+        val ref = functionRefName!!
+        return when (targetScopeKind) {
+            FunctionCallNode.TargetScopeKind.BUILTIN -> callStack.builtinScope().findClassDef(ref, isThisScopeOnly = true)
+            FunctionCallNode.TargetScopeKind.GLOBAL -> globalScope.findClassDef(ref)
+            else -> callStack.currentSymbolTable().findClassDef(ref)
+        }
+    }
+
+    private fun FunctionCallNode.resolveExtensionFunction(): FunctionDeclarationNode? {
+        val ref = functionRefName!!
+        return when (targetScopeKind) {
+            FunctionCallNode.TargetScopeKind.BUILTIN -> callStack.builtinScope().findExtensionFunction(ref, isThisScopeOnly = true)
+            FunctionCallNode.TargetScopeKind.GLOBAL -> globalScope.findExtensionFunction(ref)
+            else -> callStack.currentSymbolTable().findExtensionFunction(ref)
+        }
+    }
+
     fun FunctionCallNode.eval(replaceArguments: Map<Int, RuntimeValue> = emptyMap()): RuntimeValue {
         operatorInvokeCall?.let { return it.eval(replaceArguments = replaceArguments) }
         // TODO move to semantic analyzer
@@ -1609,40 +1961,24 @@ open class Interpreter(
                     else -> throw UnsupportedOperationException()
                 }
 
-                if (function is VariableReferenceNode && function.ownerRef != null && callableType == CallableType.Property) {
-                    // `f(x)` in a member, `f` a property of the instance holding a lambda: `this.f` read, then called.
-                    return callHeld(function.eval(), replaceArguments)
-                }
                 if (function is VariableReferenceNode && function.ownerRef != null) {
-                    return this.copy(
-                        function = NavigationNode(
-                            position = position,
-                            subject = VariableReferenceNode(
-                                position = position,
-                                variableName = this.function.ownerRef!!.ownerRefName
-                            ),
-                            operator = ".",
-                            member = ClassMemberReferenceNode(position = position, name = directName),
-                            memberType = NavigationNode.MemberType.Extension,
-                            transformedRefName = this.function.ownerRef!!.extensionPropertyRef,
-                        )
-                    ).also {
-                        it.isTailRecursiveCall = this.isTailRecursiveCall
-                        it.isSamConversion = this.isSamConversion
-                        it.resolvedSecondaryConstructor = this.resolvedSecondaryConstructor
-                        it.resolvedClassTypeArguments = this.resolvedClassTypeArguments
-                    }.eval(replaceArguments = replaceArguments)
+                    if (callableType == CallableType.Property) {
+                        // `f(x)` in a member, `f` a property of the instance holding a lambda: `this.f` read, then called.
+                        return callHeld(function.eval(), replaceArguments)
+                    }
+                    val subjectVal = readOwnerReceiver(function.ownerRef!!.ownerRefName, position)
+                    return evalOnDirectSubject(subjectVal, directName, replaceArguments)
                 }
 
                 when (callableType) {
                     CallableType.Function -> {
-                        val functionNode = callStack.currentSymbolTable().findFunction(functionRefName!!)?.first
+                        val functionNode = resolveFunctionNode()
                         if (functionNode != null) {
                             return evalFunctionCall(functionNode, replaceArguments = replaceArguments)
                         }
                     }
                     CallableType.Constructor -> {
-                        val classDefinition = callStack.currentSymbolTable().findClass(functionRefName!!)?.first
+                        val classDefinition = resolveClassDef()
                         if (classDefinition != null) {
                             return when {
                                 isSamConversion -> evalCreateSamInstance(classDefinition, resolvedClassTypeArguments ?: typeArguments, replaceArguments = replaceArguments)
@@ -1652,7 +1988,11 @@ open class Interpreter(
                         }
                     }
                     CallableType.Property -> {
-                        val variable = callStack.currentSymbolTable().read(functionRefName!!)
+                        val variable = if (targetScopeKind == FunctionCallNode.TargetScopeKind.GLOBAL) {
+                            globalScope.read(functionRefName!!, isThisScopeOnly = true)
+                        } else {
+                            callStack.currentSymbolTable().read(functionRefName!!)
+                        }
                         if (variable is LambdaValue) {
                             return evalFunctionCall(variable.value, extraSymbols = variable.symbolRefs, replaceArguments = replaceArguments)
                         }
@@ -1666,13 +2006,13 @@ open class Interpreter(
                 if (function.resolvedPackageTarget != null) {
                     when (callableType) {
                         CallableType.Function -> {
-                            val functionNode = callStack.currentSymbolTable().findFunction(functionRefName!!)?.first
+                            val functionNode = resolveFunctionNode()
                             if (functionNode != null) {
                                 return evalFunctionCall(functionNode, replaceArguments = replaceArguments)
                             }
                         }
                         CallableType.Constructor -> {
-                            val classDefinition = callStack.currentSymbolTable().findClass(functionRefName!!)?.first
+                            val classDefinition = resolveClassDef()
                             if (classDefinition != null) {
                                 return when {
                                     isSamConversion -> evalCreateSamInstance(classDefinition, resolvedClassTypeArguments ?: typeArguments, replaceArguments = replaceArguments)
@@ -1682,7 +2022,11 @@ open class Interpreter(
                             }
                         }
                         CallableType.Property -> {
-                            val variable = callStack.currentSymbolTable().read(functionRefName!!)
+                            val variable = if (targetScopeKind == FunctionCallNode.TargetScopeKind.GLOBAL) {
+                                globalScope.read(functionRefName!!, isThisScopeOnly = true)
+                            } else {
+                                callStack.currentSymbolTable().read(functionRefName!!)
+                            }
                             if (variable is LambdaValue) {
                                 return evalFunctionCall(variable.value, extraSymbols = variable.symbolRefs, replaceArguments = replaceArguments)
                             }
@@ -1706,7 +2050,7 @@ open class Interpreter(
                         }
                         // Handle `super<InterfaceName>.method(...)` dispatching directly to the qualified supertype's implementation
                         if (function.subject is VariableReferenceNode && function.subject.variableName == "super" && function.subject.superQualifier != null) {
-                            val qualClazz = symbolTable().findClass(function.subject.type!!.transformedRefName ?: function.subject.type!!.name)?.first
+                            val qualClazz = symbolTable().findClassDef(function.subject.type!!.transformedRefName ?: function.subject.type!!.name)
                             if (qualClazz != null) {
                                 val targetFn = qualClazz.findMemberFunctionByTransformedName(functionRefName!!)
                                 if (targetFn != null) {
@@ -1727,13 +2071,13 @@ open class Interpreter(
                                 }
                                 val function = instance.clazz!!.findMemberFunctionByTransformedName(functionRefName!!)
                                 if (function != null) {
-                                    val subject = if (isSpecialFunction == true) {
+                                    val actualSubject = if (isSpecialFunction == true) {
                                         instance
                                     } else {
                                         subject
                                     }
                                     return evalClassMemberAnyFunctionCall(
-                                        subject = subject,
+                                        subject = actualSubject,
                                         function = function,
                                         replaceArguments = replaceArguments,
                                     )
@@ -1747,7 +2091,7 @@ open class Interpreter(
                             }
                     }
                     CallableType.ExtensionFunction -> {
-                        val function = callStack.currentSymbolTable().findExtensionFunction(functionRefName!!)
+                        val function = resolveExtensionFunction()
                             ?: throw RuntimeException("Analysed function $functionRefName not found")
                         if (subject === NullValue
                             && !function.receiver!!.resolveGenericParameterTypeToUpperBound(function.extraTypeParameters + function.typeParameters, isResolveRootOnly = true).isNullable
@@ -1758,13 +2102,13 @@ open class Interpreter(
                         (subject as? ClassInstance)
                             ?.let { this.function.resolveSuperKeyword(it) as? ClassInstance }
                             ?.let { instance ->
-                                val subject = if (isSpecialFunction == true) {
+                                val actualSubject = if (isSpecialFunction == true) {
                                     instance
                                 } else {
                                     subject
                                 }
                                 return evalClassMemberAnyFunctionCall(
-                                    subject = subject,
+                                    subject = actualSubject,
                                     function = function,
                                     replaceArguments = replaceArguments,
                                 )
@@ -1810,7 +2154,7 @@ open class Interpreter(
         }
 
     fun FunctionCallNode.evalFunctionCall(functionNode: CallableNode, extraSymbols: SymbolTable? = null, replaceArguments: Map<Int, RuntimeValue> = emptyMap()): RuntimeValue {
-        return evalFunctionCall(this, functionNode, emptyMap(), emptyList(), extraSymbols, replaceArguments).result
+        return evalFunctionCallValue(this, functionNode, emptyMap(), emptyList(), extraSymbols, replaceArguments)
     }
 
     private fun unpackSpreadArray(value: RuntimeValue, position: SourcePosition): List<RuntimeValue> {
@@ -1890,57 +2234,130 @@ open class Interpreter(
         evaluated: Map<Int, RuntimeValue> = emptyMap(),
         extraPropertyHolders: Map<String, RuntimeValueAccessor> = emptyMap(),
     ): FunctionCallResult {
-        // TODO optimize to remove most loops
-        val varargIndex = varargIndexOf(functionNode.valueParameters)
-        val values = callNode.arguments.mapIndexed { i, a -> evaluated[i] ?: replaceArguments[i] ?: a.value.eval() as RuntimeValue }
-        val parameters = argumentParameters(
-            argumentNames = callNode.arguments.map { it.name },
-            isLastArgumentLambda = values.lastOrNull() is LambdaValue,
-            parameterNames = functionNode.valueParameters.map { it.name },
-            varargIndex = varargIndex,
+        val result = evalFunctionCallValue(
+            callNode = callNode,
+            functionNode = functionNode,
+            extraScopeParameters = extraScopeParameters,
+            extraTypeResolutions = extraTypeResolutions,
+            extraSymbols = extraSymbols,
+            replaceArguments = replaceArguments,
+            subject = subject,
+            evaluated = evaluated,
+            extraPropertyHolders = extraPropertyHolders,
         )
-        val callArguments = arrayOfNulls<RuntimeValue>(functionNode.valueParameters.size)
-        val varargValues = ArrayList<RuntimeValue>()
-        values.forEachIndexed { i, value ->
-            when (val index = parameters[i]) {
-                varargIndex -> {
-                    if (callNode.arguments[i].isSpread) {
-                        varargValues.addAll(unpackSpreadArray(value, callNode.arguments[i].position))
+        return FunctionCallResult(result, symbolTable())
+    }
+
+    internal fun evalFunctionCallValue(
+        callNode: FunctionCallNode,
+        functionNode: CallableNode,
+        extraScopeParameters: Map<String, RuntimeValue>,
+        extraTypeResolutions: List<TypeParameterNode>,
+        extraSymbols: SymbolTable? = null,
+        replaceArguments: Map<Int, RuntimeValue> = emptyMap(),
+        subject: RuntimeValue? = null,
+        evaluated: Map<Int, RuntimeValue> = emptyMap(),
+        evaluatedArray: Array<RuntimeValue?>? = null,
+        extraPropertyHolders: Map<String, RuntimeValueAccessor> = emptyMap(),
+    ): RuntimeValue {
+        val varargIndex = functionNode.varargIndex
+        val paramCount = functionNode.valueParameters.size
+        val argNodes = callNode.arguments
+        val argCount = argNodes.size
+        val callArguments: Array<RuntimeValue?>
+        var varargValues: ArrayList<RuntimeValue>? = null
+
+        if (varargIndex < 0 && !callNode.hasNamedOrSpreadArgs) {
+            if (argCount == 0 && paramCount == 0) {
+                callArguments = EMPTY_RUNTIME_ARGS
+            } else {
+                callArguments = arrayOfNulls(paramCount)
+                for (i in 0 until argCount) {
+                    val value = evaluatedArray?.get(i)
+                        ?: evaluated[i]
+                        ?: replaceArguments[i]
+                        ?: argNodes[i].value.eval() as RuntimeValue
+                    if (i == argCount - 1 && value is LambdaValue && i < paramCount - 1) {
+                        callArguments[paramCount - 1] = value
                     } else {
-                        varargValues += value
+                        callArguments[i] = value
                     }
                 }
-                -1 -> throw RuntimeException("Named argument `${callNode.arguments[i].name}` could not be found.")
-                else -> callArguments[index] = value
+            }
+        } else {
+            val values = ArrayList<RuntimeValue>(argCount)
+            for (i in 0 until argCount) {
+                val value = evaluatedArray?.get(i)
+                    ?: evaluated[i]
+                    ?: replaceArguments[i]
+                    ?: argNodes[i].value.eval() as RuntimeValue
+                values.add(value)
+            }
+            val parameters = argumentParameters(
+                argumentNames = argNodes.map { it.name },
+                isLastArgumentLambda = values.lastOrNull() is LambdaValue,
+                parameterNames = functionNode.valueParameters.map { it.name },
+                varargIndex = varargIndex,
+            )
+            callArguments = if (paramCount == 0) EMPTY_RUNTIME_ARGS else arrayOfNulls(paramCount)
+            if (varargIndex >= 0) {
+                varargValues = ArrayList()
+            }
+            for (i in 0 until argCount) {
+                val value = values[i]
+                when (val index = parameters[i]) {
+                    varargIndex -> {
+                        if (argNodes[i].isSpread) {
+                            varargValues!!.addAll(unpackSpreadArray(value, argNodes[i].position))
+                        } else {
+                            varargValues!!.add(value)
+                        }
+                    }
+                    -1 -> throw RuntimeException("Named argument `${argNodes[i].name}` could not be found.")
+                    else -> callArguments[index] = value
+                }
             }
         }
 
         if (callNode.isTailRecursiveCall) {
             if (varargIndex >= 0) {
-                activeInvocation?.chargeAllocation(varargValues.size.toLong(), 16L, 40L, callNode.position)
+                val vv = varargValues!!
+                activeInvocation?.chargeAllocation(vv.size.toLong(), 16L, 40L, callNode.position)
                 callArguments[varargIndex] = ListValue(
-                    varargValues,
+                    vv,
                     symbolTable().assertToDataType(functionNode.valueParameters[varargIndex].type),
                     symbolTable(),
                 )
             }
-            val bounceTypeArgs = if (callNode.typeArguments.isEmpty()) {
-                emptyArray()
+            val callTypeArgs = callNode.typeArguments
+            val bounceTypeArgs = if (callTypeArgs.isEmpty()) {
+                EMPTY_DATA_TYPES
             } else {
                 val st = symbolTable()
-                Array(callNode.typeArguments.size) { idx -> st.assertToDataType(callNode.typeArguments[idx]) }
+                Array(callTypeArgs.size) { idx -> st.assertToDataType(callTypeArgs[idx]) }
             }
-            throw TailRecBounceException(
-                arguments = callArguments,
-                subject = subject,
-                targetRefName = (functionNode as? FunctionDeclarationNode)?.transformedRefName ?: functionNode.name.orEmpty(),
-                typeArguments = bounceTypeArgs,
-            )
+            val bounce = tailRecBounceSingleton
+            bounce.targetRefName = (functionNode as? FunctionDeclarationNode)?.transformedRefName ?: functionNode.name.orEmpty()
+            bounce.arguments = callArguments
+            bounce.subject = subject
+            bounce.typeArguments = bounceTypeArgs
+            throw bounce
         }
 
-        return evalFunctionCall(
-            callArguments, callNode.typeArguments.toTypedArray(), callNode.position, functionNode, extraScopeParameters,
-            extraTypeResolutions, extraSymbols, replaceArguments, subject, varargValues.takeIf { varargIndex >= 0 },
+        val callTypeArgs = callNode.typeArguments
+        val typeArgsArray = if (callTypeArgs.isEmpty()) EMPTY_TYPE_NODES else callTypeArgs.toTypedArray()
+
+        return evalFunctionCallValue(
+            arguments = callArguments,
+            typeArguments = typeArgsArray,
+            callPosition = callNode.position,
+            functionNode = functionNode,
+            extraScopeParameters = extraScopeParameters,
+            extraTypeResolutions = extraTypeResolutions,
+            extraSymbols = extraSymbols,
+            replaceArguments = replaceArguments,
+            subject = subject,
+            varargValues = varargValues,
             extraPropertyHolders = extraPropertyHolders,
         )
     }
@@ -1959,74 +2376,306 @@ open class Interpreter(
         varargValues: List<RuntimeValue>? = null,
         extraPropertyHolders: Map<String, RuntimeValueAccessor> = emptyMap(),
     ): FunctionCallResult {
-        val varargIndex = varargIndexOf(functionNode.valueParameters)
+        val result = evalFunctionCallValue(
+            arguments = arguments,
+            typeArguments = typeArguments,
+            callPosition = callPosition,
+            functionNode = functionNode,
+            extraScopeParameters = extraScopeParameters,
+            extraTypeResolutions = extraTypeResolutions,
+            extraSymbols = extraSymbols,
+            replaceArguments = replaceArguments,
+            subject = subject,
+            varargValues = varargValues,
+            extraPropertyHolders = extraPropertyHolders,
+        )
+        return FunctionCallResult(result, symbolTable())
+    }
+
+    private fun evalCustomFunctionDirect(
+        callPosition: SourcePosition,
+        functionNode: CustomFunctionDeclarationNode,
+        subject: RuntimeValue?,
+        arguments: Array<RuntimeValue?>,
+        typeArguments: Array<TypeNode>,
+        varargValues: List<RuntimeValue>?,
+        replaceArguments: Map<Int, RuntimeValue> = emptyMap(),
+    ): RuntimeValue {
+        val varargIndex = functionNode.varargIndex
+        val isVararg = varargIndex >= 0
+        val effectiveArgs: Array<RuntimeValue?>
+        val effectiveVarargValues: List<RuntimeValue>?
+        if (isVararg && varargValues == null) {
+            check(functionNode.valueParameters.size == 1) { "a vararg's values must be given apart where the function has other parameters" }
+            effectiveArgs = arrayOfNulls(1)
+            effectiveVarargValues = arguments.filterNotNull()
+        } else {
+            effectiveArgs = arguments
+            effectiveVarargValues = varargValues
+        }
+
+        val callerSt = callStack.currentSymbolTable()
+        val isMemberFn = functionNode.transformedRefName != null && functionNode.receiver == null
+        val subjectObjType = if (isMemberFn) subject?.type() as? ObjectType else null
+        val hasClassTypeParams = subjectObjType != null && subjectObjType.clazz.hasTypeParametersInHierarchy()
+        val hasFnTypeParams = functionNode.typeParameters.isNotEmpty()
+
+        val typeParametersReplacedWithArguments: Map<String, TypeNode>
+        val typeArgumentsInDataType: Map<String, DataType>
+        val resolvedReturnTypeNode: TypeNode
+
+        if (!hasClassTypeParams && !hasFnTypeParams) {
+            typeParametersReplacedWithArguments = emptyMap()
+            typeArgumentsInDataType = emptyMap()
+            resolvedReturnTypeNode = functionNode.returnType
+        } else {
+            val classResolver = if (hasClassTypeParams) {
+                callerSt.runtimeMemberResolver(subjectObjType!!.clazz, subjectObjType.arguments) {
+                    ClassMemberResolver.create(callerSt, subjectObjType.clazz, subjectObjType.arguments.map { it.toTypeNode() })!!
+                }
+            } else null
+            val resolvedFunction = if (classResolver != null) {
+                classResolver.findMemberFunctionWithTypeByTransformedName(functionNode.transformedRefName!!)
+            } else null
+
+            val replaced = HashMap<String, TypeNode>(4)
+            val resolvedMap = HashMap<String, DataType>(4)
+            if (subject is ClassInstance && subject.clazz!!.typeParameters.isNotEmpty()) {
+                val tps = subject.clazz!!.typeParameters
+                for (i in tps.indices) {
+                    val dt = subject.typeArguments[i]
+                    replaced[tps[i].name] = dt.toTypeNode()
+                    resolvedMap[tps[i].name] = dt
+                }
+            }
+            if (classResolver != null && resolvedFunction != null) {
+                classResolver.genericResolutionsByTypeName[resolvedFunction.enclosingTypeName]?.forEach { (k, v) ->
+                    replaced[k] = v
+                    resolvedMap[k] = callerSt.assertToDataType(v)
+                }
+            }
+            for (i in functionNode.typeParameters.indices) {
+                val tp = functionNode.typeParameters[i]
+                val ta = typeArguments[i]
+                replaced[tp.name] = ta
+                resolvedMap[tp.name] = callerSt.assertToDataType(ta)
+            }
+            typeParametersReplacedWithArguments = replaced
+            typeArgumentsInDataType = resolvedMap
+            resolvedReturnTypeNode = (resolvedFunction?.resolvedReturnType ?: functionNode.returnType)
+                .resolveGenericParameterTypeArguments(replaced)
+        }
+
+        val returnType = if (resolvedReturnTypeNode.name == "Unit" && !resolvedReturnTypeNode.isNullable && !hasClassTypeParams && !hasFnTypeParams) {
+            UNIT_TYPE
+        } else {
+            callerSt.assertToDataType(resolvedReturnTypeNode)
+        }
+
+        val finalArgs: Array<RuntimeValue?> = if (isVararg || replaceArguments.isNotEmpty()) {
+            effectiveArgs.copyOf().also { copy ->
+                if (replaceArguments.isNotEmpty()) {
+                    replaceArguments.forEach { (idx, v) -> if (idx < copy.size) copy[idx] = v }
+                }
+                if (isVararg) {
+                    val vv = effectiveVarargValues!!
+                    activeInvocation?.chargeAllocation(vv.size.toLong(), 16L, 40L, callPosition)
+                    val rawVarargType = functionNode.valueParameters[varargIndex].type
+                    val elemDataType = if (typeParametersReplacedWithArguments.isEmpty()) {
+                        callerSt.assertToDataType(rawVarargType)
+                    } else {
+                        val direct = if (rawVarargType.arguments == null) typeArgumentsInDataType[rawVarargType.name] else null
+                        if (direct != null) {
+                            if (rawVarargType.isNullable) direct.copyOf(isNullable = true) else direct
+                        } else {
+                            callerSt.assertToDataType(rawVarargType.resolveGenericParameterTypeArguments(typeParametersReplacedWithArguments))
+                        }
+                    }
+                    copy[varargIndex] = ListValue(vv, elemDataType, callerSt)
+                }
+            }
+        } else {
+            effectiveArgs
+        }
+
+        val inv = activeInvocation
+        if (inv != null) {
+            inv.checkCallDepth(callStack.functionCallDepth, callPosition)
+            inv.enterCall(callPosition)
+        } else if (callStack.functionCallDepth >= executionEnvironment.limits.callDepth) {
+            throw ExecutionLimitException("calls nest deeper than ${executionEnvironment.limits.callDepth}", callPosition, LimitKind.CALL_DEPTH)
+        }
+        callStack.push(
+            functionFullQualifiedName = functionNode.name,
+            isFunctionCall = true,
+            scopeType = ScopeType.Function,
+            callPosition = callPosition,
+        )
+        val prevCallPos = providedCallPosition
+        try {
+            providedCallPosition = callPosition
+            @Suppress("UNCHECKED_CAST")
+            val argList = finalArgs.asList() as List<RuntimeValue>
+            val result = try {
+                val raw = functionNode.execute(this, subject, argList, typeArgumentsInDataType)
+                if (returnType is UnitType) UnitValue else raw
+            } catch (r: NormalReturnException) {
+                if (r.returnToLabel.isEmpty()) {
+                    if (r.returnToAddress.isNotEmpty() && functionNode.transformedRefName != null && r.returnToAddress != functionNode.transformedRefName) {
+                        throw r
+                    }
+                    releaseReturnException(r)
+                } else {
+                    if (FunctionModifier.inline in functionNode.modifiers) {
+                        throw r
+                    }
+                    releaseReturnException(r)
+                    throw RuntimeException("Returning to a non-lambda callable")
+                }
+            } finally {
+                providedCallPosition = prevCallPos
+            }
+            val resultType = result.type()
+            if (returnType !== resultType && !returnType.isCastableFrom(resultType)) {
+                throw RuntimeException("Return value's type ${resultType.descriptiveName} cannot be casted to ${returnType.descriptiveName} in function `${functionNode.name}` at ${functionNode.position}")
+            }
+            return result
+        } finally {
+            callStack.pop(ScopeType.Function)
+            inv?.exitCall()
+        }
+    }
+
+    internal fun evalFunctionCallValue(
+        arguments: Array<RuntimeValue?>,
+        typeArguments: Array<TypeNode>,
+        callPosition: SourcePosition,
+        functionNode: CallableNode,
+        extraScopeParameters: Map<String, RuntimeValue>,
+        extraTypeResolutions: List<TypeParameterNode>,
+        extraSymbols: SymbolTable? = null,
+        replaceArguments: Map<Int, RuntimeValue> = emptyMap(),
+        subject: RuntimeValue? = null,
+        /** The values a call gives the vararg parameter, the vararg's own place in [arguments] left empty. */
+        varargValues: List<RuntimeValue>? = null,
+        extraPropertyHolders: Map<String, RuntimeValueAccessor> = emptyMap(),
+    ): RuntimeValue {
+        val varargIndex = functionNode.varargIndex
         val isVararg = varargIndex >= 0
         // Called with every value in [arguments], as a function whose sole parameter is a vararg was before others had one.
-        val (arguments, varargValues) = if (isVararg && varargValues == null) {
+        val effectiveArgs: Array<RuntimeValue?>
+        val effectiveVarargValues: List<RuntimeValue>?
+        if (isVararg && varargValues == null) {
             check(functionNode.valueParameters.size == 1) { "a vararg's values must be given apart where the function has other parameters" }
-            arrayOfNulls<RuntimeValue>(1) to arguments.filterNotNull()
+            effectiveArgs = arrayOfNulls(1)
+            effectiveVarargValues = arguments.filterNotNull()
         } else {
-            arguments to varargValues
+            effectiveArgs = arguments
+            effectiveVarargValues = varargValues
         }
-        if (arguments.size != functionNode.valueParameters.size) {
+        val paramCount = functionNode.valueParameters.size
+        if (effectiveArgs.size != paramCount) {
             throw RuntimeException("Arguments size not match. Optional arguments should be specified as null.")
         }
 
-        arguments.forEachIndexed { index, it ->
-            val parameterNode = functionNode.valueParameters[index]
-            if (index != varargIndex && replaceArguments[index] == null && it == null && parameterNode.defaultValue == null) {
-                throw RuntimeException("Missing parameter `${parameterNode.name} in function call ${functionNode.name}`")
+        var needsDefaultEval = false
+        for (index in 0 until paramCount) {
+            if (index != varargIndex && effectiveArgs[index] == null && replaceArguments[index] == null) {
+                val parameterNode = functionNode.valueParameters[index]
+                if (parameterNode.defaultValue == null) {
+                    throw RuntimeException("Missing parameter `${parameterNode.name} in function call ${functionNode.name}`")
+                }
+                needsDefaultEval = true
             }
         }
 
-        val classResolver = (functionNode as? FunctionDeclarationNode)
-            ?.takeIf { it.transformedRefName != null }
-            ?.let { function ->
-                val subjectType = subject?.type() as? ObjectType
-                subjectType?.let { subjectType ->
-                    ClassMemberResolver.create(symbolTable(), subjectType.clazz, subjectType.arguments.map { it.toTypeNode() })
-                }
-            }
-        val resolvedFunction = (functionNode as? FunctionDeclarationNode)
-            ?.takeIf { it.transformedRefName != null }
-            ?.let { function ->
-                classResolver?.findMemberFunctionWithTypeByTransformedName(function.transformedRefName!!)
-            }
-
-        val typeParametersReplacedWithArguments = (
-                extraTypeResolutions + // add `extraTypeResolutions` at first because class type arguments have a lower precedence
-                (classResolver?.let { resolver ->
-                    resolvedFunction?.enclosingTypeName?.let { typeName ->
-                        resolver.genericResolutionsByTypeName[typeName]!!.map {
-                            TypeParameterNode(it.value.position, it.key, it.value)
-                        }
-                    }
-                } ?: emptyList()) +
-                functionNode.typeParameters.mapIndexed { index, tp ->
-                    TypeParameterNode(tp.position, tp.name, typeArguments[index])
-                }
+        // Fast path for CustomFunctionDeclarationNode (host/stdlib builtins) when no default expressions need evaluation
+        if (functionNode is CustomFunctionDeclarationNode &&
+            !needsDefaultEval &&
+            extraSymbols == null &&
+            extraPropertyHolders.isEmpty() &&
+            extraScopeParameters.isEmpty() &&
+            extraTypeResolutions.isEmpty()
+        ) {
+            return evalCustomFunctionDirect(
+                callPosition = callPosition,
+                functionNode = functionNode,
+                subject = subject,
+                arguments = effectiveArgs,
+                typeArguments = typeArguments,
+                varargValues = effectiveVarargValues,
+                replaceArguments = replaceArguments,
             )
-            .associate { it.name to it.typeUpperBound!! }
+        }
 
-        // resolve type arguments to DataType first, so that
-        // class with same name of function type parameter name is resolved before function type parameter declarations
-        val typeArgumentsInDataType = typeParametersReplacedWithArguments.mapValues {
-            symbolTable().assertToDataType(it.value)
+        val callerSt = callStack.currentSymbolTable()
+        val isMemberFn = functionNode is FunctionDeclarationNode &&
+            functionNode.transformedRefName != null &&
+            functionNode.receiver == null // extension functions are not class members
+        val subjectObjType = if (isMemberFn) subject?.type() as? ObjectType else null
+        val classResolver = if (subjectObjType != null && subjectObjType.clazz.hasTypeParametersInHierarchy()) {
+            callerSt.runtimeMemberResolver(subjectObjType.clazz, subjectObjType.arguments) {
+                ClassMemberResolver.create(callerSt, subjectObjType.clazz, subjectObjType.arguments.map { it.toTypeNode() })!!
+            }
+        } else null
+        val resolvedFunction = if (classResolver != null) {
+            classResolver.findMemberFunctionWithTypeByTransformedName((functionNode as FunctionDeclarationNode).transformedRefName!!)
+        } else null
+
+        val hasAnyTypeParams = extraTypeResolutions.isNotEmpty() ||
+            (classResolver != null && resolvedFunction != null) ||
+            functionNode.typeParameters.isNotEmpty()
+
+        val typeParametersReplacedWithArguments: Map<String, TypeNode>
+        val typeArgumentsInDataType: Map<String, DataType>
+        if (!hasAnyTypeParams) {
+            typeParametersReplacedWithArguments = emptyMap()
+            typeArgumentsInDataType = emptyMap()
+        } else {
+            val replaced = HashMap<String, TypeNode>(4)
+            // add `extraTypeResolutions` at first because class type arguments have a lower precedence
+            for (i in extraTypeResolutions.indices) {
+                val tp = extraTypeResolutions[i]
+                replaced[tp.name] = tp.typeUpperBound!!
+            }
+            if (classResolver != null && resolvedFunction != null) {
+                classResolver.genericResolutionsByTypeName[resolvedFunction.enclosingTypeName]?.forEach { (k, v) ->
+                    replaced[k] = v
+                }
+            }
+            for (i in functionNode.typeParameters.indices) {
+                val tp = functionNode.typeParameters[i]
+                replaced[tp.name] = typeArguments[i]
+            }
+            typeParametersReplacedWithArguments = replaced
+            // resolve type arguments to DataType first, so that
+            // class with same name of function type parameter name is resolved before function type parameter declarations
+            val resolvedMap = HashMap<String, DataType>(replaced.size)
+            replaced.forEach { (k, v) ->
+                resolvedMap[k] = callerSt.assertToDataType(v)
+            }
+            typeArgumentsInDataType = resolvedMap
         }
 
         val scopeType = if (functionNode is FunctionDeclarationNode) ScopeType.Function else ScopeType.Closure
 
-        val returnType = callStack.currentSymbolTable().assertToDataType(
+        val extraAliasRes = extraSymbols?.listTypeAliasResolutionInThisScope()
+        val rawReturnTypeNode = resolvedFunction?.resolvedReturnType ?: functionNode.returnType
+        val returnType = if (typeParametersReplacedWithArguments.isEmpty() && extraAliasRes.isNullOrEmpty()) {
+            callerSt.assertToDataType(rawReturnTypeNode)
+        } else {
             // 2nd resolution is needed, because the generic type may not be relevant to the class itself.
             // see test case GenericFunctionAndExtensionFunctionWithGenericClassTest#unrelatedTypeParameter()
-            type = (resolvedFunction?.resolvedReturnType ?: functionNode.returnType).resolveGenericParameterTypeArguments(
-//                (extraSymbols?.listTypeAliasInThisScope() ?: emptyList()) +
-                typeParametersReplacedWithArguments + // typeParametersReplacedWithArguments has higher precedence
-                (extraSymbols?.listTypeAliasResolutionInThisScope() ?: emptyMap()).mapValues {
-                    it.value.toTypeNode()
+            val combinedRes = if (extraAliasRes.isNullOrEmpty()) {
+                typeParametersReplacedWithArguments
+            } else {
+                HashMap<String, TypeNode>(typeParametersReplacedWithArguments.size + extraAliasRes.size).apply {
+                    putAll(typeParametersReplacedWithArguments)
+                    extraAliasRes.forEach { (k, v) -> put(k, v.toTypeNode()) }
                 }
-            ),
-        )
+            }
+            callerSt.assertToDataType(rawReturnTypeNode.resolveGenericParameterTypeArguments(combinedRes))
+        }
 
         val inv = activeInvocation
         if (inv != null) {
@@ -2043,54 +2692,65 @@ open class Interpreter(
         )
         try {
             val symbolTable = callStack.currentSymbolTable()
-            extraSymbols?.let{
+            extraSymbols?.let {
                 symbolTable.mergeFrom(callPosition, it)
             }
-            extraPropertyHolders.forEach { (holderKey, holder) ->
-                symbolTable.putPropertyHolder(holderKey, true, holder)
-            }
-            extraScopeParameters.forEach {
-                symbolTable.declareProperty(callPosition, it.key, TypeNode(callPosition, it.value.type().name, null, false), false) // TODO change to use DataType directly
-                symbolTable.assign(it.key, it.value)
-            }
-            functionNode.typeParameters.forEach {
-                symbolTable.declareTypeAlias(callPosition, it.name, it.typeUpperBound)
-            }
-            typeParametersReplacedWithArguments.forEach {
-                if (symbolTable.findTypeAlias(it.key) == null) {
-                    symbolTable.declareTypeAlias(callPosition, it.key, it.value) // TODO declare the original upper bound
+            if (extraPropertyHolders.isNotEmpty()) {
+                extraPropertyHolders.forEach { (holderKey, holder) ->
+                    symbolTable.putRuntimePropertyHolder(holderKey, holder)
                 }
-                symbolTable.declareTypeAliasResolution(callPosition, it.key, typeArgumentsInDataType[it.key]!!)
+            }
+            if (extraScopeParameters.isNotEmpty()) {
+                extraScopeParameters.forEach {
+                    symbolTable.declareAndAssignProperty(callPosition, it.key, it.value.type(), false, it.value)
+                }
+            }
+            if (functionNode.typeParameters.isNotEmpty()) {
+                functionNode.typeParameters.forEach {
+                    symbolTable.declareTypeAlias(callPosition, it.name, it.typeUpperBound)
+                }
+            }
+            if (typeParametersReplacedWithArguments.isNotEmpty()) {
+                typeParametersReplacedWithArguments.forEach {
+                    if (symbolTable.findTypeAlias(it.key) == null) {
+                        symbolTable.declareTypeAlias(callPosition, it.key, it.value) // TODO declare the original upper bound
+                    }
+                    symbolTable.declareTypeAliasResolution(callPosition, it.key, typeArgumentsInDataType[it.key]!!)
+                }
             }
             val valueParametersWithGenericsResolved = resolvedFunction?.resolvedValueParameterTypes
                 ?: functionNode.valueParameters
             val varargListValueArgument = if (isVararg) {
-                activeInvocation?.chargeAllocation(varargValues!!.size.toLong(), 16L, 40L, callPosition)
-                ListValue(varargValues!!, symbolTable().assertToDataType(functionNode.valueParameters[varargIndex].type), symbolTable())
+                activeInvocation?.chargeAllocation(effectiveVarargValues!!.size.toLong(), 16L, 40L, callPosition)
+                ListValue(effectiveVarargValues!!, symbolTable.assertToDataType(functionNode.valueParameters[varargIndex].type), symbolTable)
             } else null
             val isTailrec = functionNode is FunctionDeclarationNode && FunctionModifier.tailrec in functionNode.modifiers
             val currentArgs: Array<RuntimeValue?> = if (isVararg || isTailrec) {
-                arguments.copyOf().also { if (isVararg) it[varargIndex] = varargListValueArgument }
+                effectiveArgs.copyOf().also { if (isVararg) it[varargIndex] = varargListValueArgument }
             } else {
-                arguments
+                effectiveArgs
             }
-            functionNode.valueParameters.forEachIndexed { index, it ->
+            val tailrecParamTypes: Array<DataType?>? = if (isTailrec) arrayOfNulls(paramCount) else null
+            val tailrecParamHolders: Array<RuntimeValueHolder?>? = if (isTailrec) arrayOfNulls(paramCount) else null
+
+            for (index in 0 until paramCount) {
+                val it = functionNode.valueParameters[index]
                 if (index != varargIndex && !(functionNode is LambdaLiteralNode && it.name == "_")) {
-                    val argumentType = valueParametersWithGenericsResolved[index].type
-                    symbolTable.declareProperty(callPosition, it.transformedRefName!!, argumentType, false)
+                    val paramDataType = symbolTable.assertToDataType(valueParametersWithGenericsResolved[index].type)
                     val argVal = replaceArguments[index] ?: currentArgs[index] ?: (it.defaultValue!!.eval() as RuntimeValue)
                         .also { v -> currentArgs[index] = v }
-                    symbolTable.assign(
-                        name = it.transformedRefName!!,
-                        value = argVal,
-                    )
+                    val holder = symbolTable.declareAndAssignProperty(callPosition, it.transformedRefName!!, paramDataType, false, argVal)
+                    if (isTailrec) {
+                        tailrecParamTypes!![index] = paramDataType
+                        tailrecParamHolders!![index] = holder
+                    }
                 } else if (index == varargIndex) {
-                    val argumentType = varargListValueArgument!!.type().toTypeNode()
-                    symbolTable.declareProperty(callPosition, it.transformedRefName!!, argumentType, false)
-                    symbolTable.assign(
-                        name = it.transformedRefName!!,
-                        value = varargListValueArgument,
-                    )
+                    val varargDataType = varargListValueArgument!!.type()
+                    val holder = symbolTable.declareAndAssignProperty(callPosition, it.transformedRefName!!, varargDataType, false, varargListValueArgument)
+                    if (isTailrec) {
+                        tailrecParamTypes!![index] = varargDataType
+                        tailrecParamHolders!![index] = holder
+                    }
                 }
                 if (index != varargIndex && (it.type as? FunctionTypeNode)?.receiverType != null) {
                     val type = it.type as FunctionTypeNode
@@ -2147,15 +2807,17 @@ open class Interpreter(
 
             var currentSubject: RuntimeValue? = subject
             var currentTypeArgsMap: Map<String, DataType> = typeArgumentsInDataType
+            val tailrecBodyCaptures = isTailrec && ((functionNode as FunctionDeclarationNode).body?.containsCapturingConstruct == true)
 
             // execute function (iteratively for `tailrec fun`)
             val prevCallPos = providedCallPosition
             val returnValue = try {
                 providedCallPosition = callPosition
                 var loopResult: RuntimeValue = UnitValue
+                @Suppress("UNCHECKED_CAST")
+                val argList = currentArgs.asList() as List<RuntimeValue>
                 while (true) {
                     try {
-                        val argList = (if (isTailrec) currentArgs.toList() else currentArgs.asList()) as List<RuntimeValue>
                         val result = functionNode.execute(this, currentSubject, argList, currentTypeArgsMap)
                         loopResult = if (returnType is UnitType) {
                             UnitValue
@@ -2167,6 +2829,11 @@ open class Interpreter(
                         if (!isTailrec || bounce.targetRefName != (functionNode as FunctionDeclarationNode).transformedRefName) {
                             throw bounce
                         }
+                        val bounceArgs = bounce.arguments
+                        val bounceSubject = bounce.subject
+                        val bounceTypeArgs = bounce.typeArguments
+                        bounce.clearRefs()
+
                         // Charge step & deadline budget on every tail-recursive iteration!
                         val activeInv = activeInvocation
                         if (activeInv != null) {
@@ -2174,22 +2841,25 @@ open class Interpreter(
                         } else if (!executionEnvironment.policy.isRuntimeUnlimited && ++steps > executionEnvironment.limits.steps) {
                             throw ExecutionLimitException("the script ran for more than ${executionEnvironment.limits.steps} steps", callPosition, LimitKind.STEPS)
                         }
-                        if (bounce.typeArguments.isNotEmpty() && functionNode.typeParameters.isNotEmpty()) {
+                        var typeArgsChanged = false
+                        if (bounceTypeArgs.isNotEmpty() && functionNode.typeParameters.isNotEmpty()) {
+                            typeArgsChanged = true
                             val updatedMap = currentTypeArgsMap.toMutableMap()
                             functionNode.typeParameters.forEachIndexed { idx, tp ->
-                                if (idx < bounce.typeArguments.size) {
-                                    val dt = bounce.typeArguments[idx]
+                                if (idx < bounceTypeArgs.size) {
+                                    val dt = bounceTypeArgs[idx]
                                     symbolTable.replaceTypeAliasResolution(tp.name, dt)
                                     updatedMap[tp.name] = dt
                                 }
                             }
                             currentTypeArgsMap = updatedMap
                         }
-                        if (bounce.subject != null && bounce.subject !== currentSubject) {
-                            currentSubject = bounce.subject
+                        if (bounceSubject != null && bounceSubject !== currentSubject) {
+                            currentSubject = bounceSubject
                             rebindThisInScope(symbolTable, callPosition, currentSubject!!, functionNode.receiver, functionNode)
                             val ci = currentSubject as? ClassInstance
                             if (ci != null && ci.clazz != null && ci.clazz!!.typeParameters.isNotEmpty()) {
+                                typeArgsChanged = true
                                 val updatedMap = currentTypeArgsMap.toMutableMap()
                                 ci.clazz!!.typeParameters.forEachIndexed { idx, tp ->
                                     if (idx < ci.typeArguments.size) {
@@ -2201,12 +2871,31 @@ open class Interpreter(
                                 currentTypeArgsMap = updatedMap
                             }
                         }
-                        functionNode.valueParameters.forEachIndexed { index, param ->
-                            val newVal = bounce.arguments[index] ?: (param.defaultValue!!.eval() as RuntimeValue)
+                        for (index in 0 until paramCount) {
+                            val param = functionNode.valueParameters[index]
+                            val newVal = bounceArgs[index] ?: (param.defaultValue!!.eval() as RuntimeValue)
                             currentArgs[index] = newVal
-                            if (param.transformedRefName != null) {
-                                val paramType = symbolTable.assertToDataType(valueParametersWithGenericsResolved[index].type)
-                                symbolTable.replacePropertyHolder(param.transformedRefName!!, false, RuntimeValueHolder(paramType, false, newVal))
+                            val refName = param.transformedRefName
+                            if (refName != null) {
+                                if (typeArgsChanged) {
+                                    val newType = symbolTable.assertToDataType(valueParametersWithGenericsResolved[index].type)
+                                    tailrecParamTypes!![index] = newType
+                                    val newHolder = RuntimeValueHolder(newType, false, newVal)
+                                    tailrecParamHolders!![index] = newHolder
+                                    symbolTable.replacePropertyHolder(refName, false, newHolder)
+                                } else if (!tailrecBodyCaptures) {
+                                    val holder = tailrecParamHolders!![index]!!
+                                    val vt = newVal.type()
+                                    if (holder.type !== vt && !holder.type.isCastableFrom(vt) && holder.type != vt) {
+                                        throw RuntimeException("Type ${vt.descriptiveName} cannot be casted to ${holder.type.descriptiveName}")
+                                    }
+                                    holder.value = newVal
+                                } else {
+                                    val paramType = tailrecParamTypes!![index]!!
+                                    val newHolder = RuntimeValueHolder(paramType, false, newVal)
+                                    tailrecParamHolders!![index] = newHolder
+                                    symbolTable.replacePropertyHolder(refName, false, newHolder)
+                                }
                             }
                         }
                     }
@@ -2219,6 +2908,7 @@ open class Interpreter(
                             throw r
                         }
                         if (functionNode.labelName != null) {
+                            releaseReturnException(r)
                             throw RuntimeException("Returning to a non-function callable")
                         }
                     } else if (functionNode is FunctionDeclarationNode) {
@@ -2231,30 +2921,34 @@ open class Interpreter(
                         if (FunctionModifier.inline in functionNode.modifiers) {
                             throw r
                         }
+                        releaseReturnException(r)
                         throw RuntimeException("Returning to a non-lambda callable")
                     } else if (functionNode is LambdaLiteralNode) {
                         if (functionNode.labelName != r.returnToLabel) {
                             if (functionNode.allowNonLocalReturn) {
                                 throw r
                             }
+                            releaseReturnException(r)
                             throw RuntimeException("Returning to a lambda with mismatching label")
                         }
                     } else if (functionNode.labelName != r.returnToLabel) {
+                        releaseReturnException(r)
                         throw RuntimeException("Returning to a lambda with mismatching label")
                     }
                 }
 
-                r.value
+                releaseReturnException(r)
             } finally {
                 providedCallPosition = prevCallPos
             }
 
-            log.v { "Fun Return $returnValue; symbolTable = $symbolTable" }
-            if (!returnType.isCastableFrom(returnValue.type())) {
-                throw RuntimeException("Return value's type ${returnValue.type().descriptiveName} cannot be casted to ${returnType.descriptiveName} in function `${functionNode.name}` at ${functionNode.position}")
+            logV { "Fun Return $returnValue; symbolTable = $symbolTable" }
+            val retValType = returnValue.type()
+            if (returnType !== retValType && !returnType.isCastableFrom(retValType)) {
+                throw RuntimeException("Return value's type ${retValType.descriptiveName} cannot be casted to ${returnType.descriptiveName} in function `${functionNode.name}` at ${functionNode.position}")
             }
 
-            return FunctionCallResult(returnValue, symbolTable)
+            return returnValue
         } finally {
             callStack.pop(scopeType)
             inv?.exitCall()
@@ -2262,6 +2956,16 @@ open class Interpreter(
     }
 
     fun FunctionCallNode.evalCreateClassInstance(clazz: ClassDefinition, typeArguments: List<TypeNode>, replaceArguments: Map<Int, RuntimeValue> = emptyMap()): ClassInstance {
+        val parameters = clazz.primaryConstructor?.parameters ?: emptyList()
+        val paramCount = parameters.size
+        val superInv = clazz.superClassInvocation
+        val isTrivialSuper = superInv == null ||
+            (clazz.superClass?.fullQualifiedName == "Any" && superInv.arguments.isEmpty() && superInv.functionRefName == "Any")
+        val canSkipInitScope = clazz.orderedInitializersAndPropertyDeclarations.isEmpty() &&
+            isTrivialSuper &&
+            !hasNamedOrSpreadArgs &&
+            arguments.size == paramCount
+
         val inv = activeInvocation
         if (inv != null) {
             inv.checkCallDepth(callStack.functionCallDepth, position)
@@ -2269,6 +2973,26 @@ open class Interpreter(
         } else if (callStack.functionCallDepth >= executionEnvironment.limits.callDepth) {
             throw ExecutionLimitException("calls nest deeper than ${executionEnvironment.limits.callDepth}", position, LimitKind.CALL_DEPTH)
         }
+
+        if (canSkipInitScope) {
+            callStack.enterCallDepth()
+            try {
+                val callArguments = if (paramCount == 0) EMPTY_RUNTIME_VALUES else Array(paramCount) { index ->
+                    replaceArguments[index] ?: arguments[index].value.eval() as RuntimeValue
+                }
+                val resolvedTypeArgs = if (typeArguments.isEmpty()) {
+                    EMPTY_DATA_TYPES
+                } else {
+                    val st = symbolTable()
+                    Array(typeArguments.size) { idx -> st.assertToDataType(typeArguments[idx]) }
+                }
+                return clazz.construct(this@Interpreter, callArguments, resolvedTypeArgs, position)
+            } finally {
+                callStack.exitCallDepth()
+                inv?.exitCall()
+            }
+        }
+
         callStack.push(
             functionFullQualifiedName = "class",
             scopeType = ScopeType.ClassInitializer,
@@ -2277,9 +3001,7 @@ open class Interpreter(
             countsTowardCallDepth = true,
         )
         try {
-            // TODO generalize duplicated code
-            val parameters = clazz.primaryConstructor?.parameters ?: emptyList()
-            val callArguments = arrayOfNulls<RuntimeValue>(parameters.size)
+            val callArguments = arrayOfNulls<RuntimeValue>(paramCount)
             arguments.forEach { a ->
                 val index = if (a.name != null) {
                     parameters.indexOfFirst { it.parameter.name == a.name }
@@ -2289,27 +3011,40 @@ open class Interpreter(
                 if (index < 0) throw RuntimeException("Named argument `${a.name}` could not be found.")
                 callArguments[index] = replaceArguments[index] ?: a.value.eval() as RuntimeValue
             }
-            callArguments.forEachIndexed { index, it ->
+            for (index in 0 until paramCount) {
                 val parameterNode = parameters[index].parameter
-                if (it == null && parameterNode.defaultValue == null) {
+                if (callArguments[index] == null && parameterNode.defaultValue == null) {
                     throw RuntimeException("Missing parameter `${parameterNode.name} in constructor call of ${clazz.fullQualifiedName}`")
                 }
             }
 
-            val typeArgumentByName = clazz.typeParameters.mapIndexed { index, tp ->
-                tp.name to typeArguments[index]
-            }.toMap()
+            val typeArgumentByName = if (clazz.typeParameters.isEmpty()) {
+                emptyMap()
+            } else {
+                clazz.typeParameters.mapIndexed { index, tp -> tp.name to typeArguments[index] }.toMap()
+            }
 
             val symbolTable = callStack.currentSymbolTable()
-            clazz.primaryConstructor?.parameters?.forEachIndexed { index, it ->
-                // no need to use transformedRefName as duplicated declarations are not possible here
+            for (index in 0 until paramCount) {
+                val it = parameters[index]
                 val value = callArguments[index] ?: (it.parameter.defaultValue!!.eval() as RuntimeValue)
-                symbolTable.declareProperty(it.position, it.parameter.transformedRefName!!, it.parameter.type.resolveGenericParameterTypeArguments(typeArgumentByName), false)
-                symbolTable.assign(it.parameter.transformedRefName!!, value)
+                val paramTypeNode = if (typeArgumentByName.isEmpty()) {
+                    it.parameter.type
+                } else {
+                    it.parameter.type.resolveGenericParameterTypeArguments(typeArgumentByName)
+                }
+                val paramDataType = symbolTable.assertToDataType(paramTypeNode)
+                symbolTable.declareAndAssignProperty(it.position, it.parameter.transformedRefName!!, paramDataType, false, value)
                 callArguments[index] = value
             }
 
-            return clazz.construct(this@Interpreter, callArguments as Array<RuntimeValue>, typeArguments.map { symbolTable().assertToDataType(it) }.toTypedArray(), position)
+            val resolvedTypeArgs = if (typeArguments.isEmpty()) {
+                EMPTY_DATA_TYPES
+            } else {
+                Array(typeArguments.size) { idx -> symbolTable.assertToDataType(typeArguments[idx]) }
+            }
+            @Suppress("UNCHECKED_CAST")
+            return clazz.construct(this@Interpreter, callArguments as Array<RuntimeValue>, resolvedTypeArgs, position)
         } finally {
             callStack.pop(ScopeType.ClassInitializer)
             inv?.exitCall()
@@ -2426,15 +3161,15 @@ open class Interpreter(
             Array(lambdaParamCount) { idx -> callArguments.getOrNull(idx) }
         }
         return samLambda.interpreter.runReentry(samLambda.runHandle, position) {
-            samLambda.interpreter.evalFunctionCall(
+            samLambda.interpreter.evalFunctionCallValue(
                 arguments = lambdaArgs,
-                typeArguments = emptyArray(),
+                typeArguments = EMPTY_TYPE_NODES,
                 callPosition = position,
                 functionNode = samLambda.value,
                 extraScopeParameters = emptyMap(),
                 extraTypeResolutions = emptyList(),
                 extraSymbols = samLambda.symbolRefs,
-            ).result
+            )
         }
     }
 
@@ -2556,6 +3291,7 @@ open class Interpreter(
                         if (r.returnToLabel.isNotEmpty() || r.returnToAddress.isNotEmpty()) {
                             throw r
                         }
+                        releaseReturnException(r)
                         // Early `return` inside secondary constructor body returns the constructed instance
                     }
                 } finally {
@@ -2577,17 +3313,24 @@ open class Interpreter(
         clazz: ClassDefinition,
         precomputedParentInstance: ClassInstance? = null,
     ): ClassInstance {
-        val parentInstance = precomputedParentInstance ?: clazz.superClassInvocation?.let { superClassInvocation ->
-            callStack.push("super", ScopeType.Class, SourcePosition("TODO", 1, 1)) // TODO filename
-            typeArguments.forEachIndexed { index, dataType ->
-                val typeParameter = clazz.typeParameters[index]
-                symbolTable().declareTypeAlias(typeParameter.position, typeParameter.name, typeParameter.typeUpperBound)
-                symbolTable().declareTypeAliasResolution(typeParameter.position, typeParameter.name, dataType)
-            }
-            try {
-                superClassInvocation.eval() as ClassInstance?
-            } finally {
-                callStack.pop(ScopeType.Class)
+        val superInv = clazz.superClassInvocation
+        val parentInstance = precomputedParentInstance ?: when {
+            superInv == null -> null
+            clazz.superClass?.fullQualifiedName == "Any" &&
+                superInv.arguments.isEmpty() &&
+                superInv.functionRefName == "Any" -> getOrCreateAnyParent()
+            else -> {
+                callStack.push("super", ScopeType.Class, SourcePosition("TODO", 1, 1)) // TODO filename
+                typeArguments.forEachIndexed { index, dataType ->
+                    val typeParameter = clazz.typeParameters[index]
+                    symbolTable().declareTypeAlias(typeParameter.position, typeParameter.name, typeParameter.typeUpperBound)
+                    symbolTable().declareTypeAliasResolution(typeParameter.position, typeParameter.name, dataType)
+                }
+                try {
+                    superInv.eval() as ClassInstance?
+                } finally {
+                    callStack.pop(ScopeType.Class)
+                }
             }
         }
 
@@ -2595,148 +3338,162 @@ open class Interpreter(
         val propSlots = clazz.orderedInitializersAndPropertyDeclarations.size.toLong() +
             (clazz.primaryConstructor?.parameters?.size?.toLong() ?: 0L)
         activeInvocation?.chargeAllocation(propSlots, 16L, 48L, callPosition)
-        val instance = ClassInstance(symbolTable, clazz.fullQualifiedName, clazz, typeArguments.toList(), parentInstance = parentInstance)
+        val typeArgsList = if (typeArguments.isEmpty()) emptyList() else typeArguments.asList()
+        val instance = ClassInstance(symbolTable, clazz.fullQualifiedName, clazz, typeArgsList, parentInstance = parentInstance)
         if (clazz.isCompanionObject) {
             companionInstances[clazz.fullQualifiedName] = instance
         }
-        val properties = clazz.primaryConstructor?.parameters?.filter { it.isProperty }?.map { it.parameter.transformedRefName!! }?.toMutableSet() ?: mutableSetOf()
 
-        val nonPropertyArguments = mutableMapOf<String, Pair<ClassParameterNode, RuntimeValue>>()
-        clazz.primaryConstructor?.parameters?.forEachIndexed { index, it ->
-            val value = callArguments[index]
-            if (it.isProperty) {
-                instance.assign(name = it.parameter.transformedRefName!!, value = value)
-//                    instance.memberPropertyValues[it.parameter.transformedRefName!!] = value
-            } else {
-                nonPropertyArguments[it.parameter.transformedRefName!!] = Pair(it, value)
+        val primaryParams = clazz.primaryConstructor?.parameters
+        val hasInitializers = clazz.orderedInitializersAndPropertyDeclarations.isNotEmpty()
+        var nonPropertyArguments: MutableMap<String, Pair<ClassParameterNode, RuntimeValue>>? = null
+        if (primaryParams != null) {
+            for (index in primaryParams.indices) {
+                val it = primaryParams[index]
+                val value = callArguments[index]
+                if (it.isProperty) {
+                    instance.assignByDeclaredName(this@Interpreter, it.parameter.name, value)
+                } else if (hasInitializers) {
+                    val map = nonPropertyArguments ?: HashMap<String, Pair<ClassParameterNode, RuntimeValue>>(4).also { nonPropertyArguments = it }
+                    map[it.parameter.transformedRefName!!] = Pair(it, value)
+                }
             }
         }
 
+        if (!hasInitializers) {
+            return instance
+        }
+
         // move nonPropertyArguments from outer scope into inner scope
-        nonPropertyArguments.keys.forEach {
+        nonPropertyArguments?.keys?.forEach {
             symbolTable.undeclareProperty(it)
         }
-//            clazz.primaryConstructor?.parameters?.forEach {
-//                symbolTable.undeclareProperty(it.parameter.transformedRefName!!)
-//            }
 
         // variable "this" is available after primary constructor
         val instanceClazz = instance.clazz!!
-        val thisTypeNode = TypeNode(callPosition, instanceClazz.fullQualifiedName, typeArguments.map { it.toTypeNode() }.emptyToNull(), false)
-        symbolTable.declareProperty(callPosition, "this", thisTypeNode, false)
-        symbolTable.assign("this", instance)
-        symbolTable.declareProperty(callPosition, "this/${instanceClazz.fullQualifiedName}", thisTypeNode, false)
-        symbolTable.assign("this/${instanceClazz.fullQualifiedName}", instance)
+        val instanceType = instance.type()
+        symbolTable.declareAndAssignProperty(callPosition, "this", instanceType, false, instance)
+        symbolTable.declareAndAssignProperty(callPosition, "this/${instanceClazz.fullQualifiedName}", instanceType, false, instance)
         if (instanceClazz.superClass != null || instanceClazz.superInterfaces.isNotEmpty()) {
             val declaredInitThis = mutableSetOf(instanceClazz.fullQualifiedName)
             var supCur = instanceClazz.superClass
             while (supCur != null) {
                 if (declaredInitThis.add(supCur.fullQualifiedName)) {
-                    symbolTable.declareProperty(callPosition, "this/${supCur.fullQualifiedName}", thisTypeNode, false)
-                    symbolTable.assign("this/${supCur.fullQualifiedName}", instance)
+                    symbolTable.declareAndAssignProperty(callPosition, "this/${supCur.fullQualifiedName}", instanceType, false, instance)
                 }
                 supCur = supCur.superClass
             }
             if (instanceClazz.superInterfaces.isNotEmpty() || instanceClazz.superClass != null) {
                 instanceClazz.getAllSuperInterfaces().forEach { iface ->
                     if (declaredInitThis.add(iface.fullQualifiedName)) {
-                        symbolTable.declareProperty(callPosition, "this/${iface.fullQualifiedName}", thisTypeNode, false)
-                        symbolTable.assign("this/${iface.fullQualifiedName}", instance)
+                        symbolTable.declareAndAssignProperty(callPosition, "this/${iface.fullQualifiedName}", instanceType, false, instance)
                     }
                 }
             }
         }
-        symbolTable.registerTransformedSymbol(callPosition, IdentifierClassifier.Property, "this/${instanceClazz.fullQualifiedName}", "this")
 
-//            instance.memberPropertyValues.forEach {
-//                symbolTable.putPropertyHolder(instance.clazz!!.memberPropertyNameToTransformedName[it.key]!!, it.value)
-//            }
-
-        if (instance.clazz?.superClass != null) {
+        if (instanceClazz.superClass != null) {
             // a hack to resolve the "super" keyword. See documentation
-            symbolTable.declareProperty(
-                callPosition,
-                "super",
-                TypeNode(SourcePosition.NONE, instance.clazz!!.fullQualifiedName, typeArguments.map { it.toTypeNode() }.emptyToNull(), false),
-                false
-            )
-            symbolTable.assign("super", instance)
+            symbolTable.declareAndAssignProperty(callPosition, "super", instanceType, false, instance)
         }
 
-        val typeParametersAndArguments = clazz.typeParameters.mapIndexed { index, tp ->
-            TypeParameterNode(tp.position, tp.name, typeArguments[index].toTypeNode())
+        val typeParametersAndArguments = if (clazz.typeParameters.isEmpty()) {
+            emptyList()
+        } else {
+            clazz.typeParameters.mapIndexed { index, tp ->
+                TypeParameterNode(tp.position, tp.name, typeArguments[index].toTypeNode())
+            }
         }
-        val typeArgumentByName = typeParametersAndArguments.associate {
-            it.name to it.typeUpperBound!!
+        val typeArgumentByName = if (typeParametersAndArguments.isEmpty()) {
+            emptyMap()
+        } else {
+            typeParametersAndArguments.associate { it.name to it.typeUpperBound!! }
         }
 
-        clazz!!.orderedInitializersAndPropertyDeclarations.forEach {
-            callStack.push(
-                functionFullQualifiedName = "init-property",
-                scopeType = ScopeType.ClassInitializer,
-                callPosition = callPosition
-            )
+        val hasNonPropArgs = nonPropertyArguments != null && nonPropertyArguments!!.isNotEmpty()
+        for (i in clazz.orderedInitializersAndPropertyDeclarations.indices) {
+            val it = clazz.orderedInitializersAndPropertyDeclarations[i]
+            if (hasNonPropArgs) {
+                callStack.push(
+                    functionFullQualifiedName = "init-property",
+                    scopeType = ScopeType.ClassInitializer,
+                    callPosition = callPosition
+                )
+            }
             try {
                 val innerSymbolTable = callStack.currentSymbolTable()
-                nonPropertyArguments.forEach {
-                    innerSymbolTable.declareProperty(callPosition, it.value.first.transformedRefNameInBody!!, it.value.first.parameter.type.resolveGenericParameterTypeArguments(typeArgumentByName), false)
-                    innerSymbolTable.assign(it.value.first.transformedRefNameInBody!!, it.value.second)
+                if (hasNonPropArgs) {
+                    nonPropertyArguments!!.forEach { entry ->
+                        val paramTypeNode = if (typeArgumentByName.isEmpty()) {
+                            entry.value.first.parameter.type
+                        } else {
+                            entry.value.first.parameter.type.resolveGenericParameterTypeArguments(typeArgumentByName)
+                        }
+                        val paramDataType = innerSymbolTable.assertToDataType(paramTypeNode)
+                        innerSymbolTable.declareAndAssignProperty(callPosition, entry.value.first.transformedRefNameInBody!!, paramDataType, false, entry.value.second)
+                    }
                 }
                 when (it) {
                     is PropertyDeclarationNode -> {
-                        properties += it.transformedRefName!!
                         if (it.foldedConstValue != null) {
-                            instance.assign(name = it.transformedRefName!!, value = constFoldedToRuntimeValue(it.foldedConstValue!!))
+                            instance.assignByDeclaredName(this@Interpreter, it.name, constFoldedToRuntimeValue(it.foldedConstValue!!))
                         } else if (it.initialValue != null) {
-                            val propDataType = innerSymbolTable.assertToDataType(it.type.resolveGenericParameterTypeArguments(typeArgumentByName))
-                            val evaluated: Any = if (isValidIntegerLiteralAssignToLong(it.initialValue, propDataType)) {
-                                evalCoercedLongLiteral(it.initialValue) ?: it.initialValue.eval()
+                            val isCoercible = isCoercibleNumericLiteralNode(it.initialValue)
+                            val coerced: RuntimeValue = if (isCoercible) {
+                                val propTypeNode = if (typeArgumentByName.isEmpty()) it.type else it.type.resolveGenericParameterTypeArguments(typeArgumentByName)
+                                val propDataType = innerSymbolTable.assertToDataType(propTypeNode)
+                                val evaluated: Any = if (isValidIntegerLiteralAssignToLong(it.initialValue, propDataType)) {
+                                    evalCoercedLongLiteral(it.initialValue) ?: it.initialValue.eval()
+                                } else {
+                                    it.initialValue.eval()
+                                }
+                                coerceNumericLiteralAtRuntime(it.initialValue, evaluated, propDataType)
                             } else {
-                                it.initialValue.eval()
+                                it.initialValue.eval() as RuntimeValue
                             }
-                            val coerced = coerceNumericLiteralAtRuntime(it.initialValue, evaluated, propDataType)
                             if (it.hasBackingField && it.accessors != null) {
                                 instance.initBackingField(it.name, coerced)
                             } else {
-                                instance.assign(name = it.transformedRefName!!, value = coerced)
+                                instance.assignByDeclaredName(this@Interpreter, it.name, coerced)
                             }
                         }
                     }
 
                     is ClassInstanceInitializerNode -> {
-                        val init = FunctionDeclarationNode(
-                            position = it.position,
-                            name = "init",
-                            declaredReturnType = TypeNode(it.position, "Unit", null, false),
-                            valueParameters = emptyList(),
-                            body = it.block
-                        )
-                        evalFunctionCall(
-                            callNode = FunctionCallNode(
-                                function = init, /* not used */
-                                arguments = emptyList(),
-                                declaredTypeArguments = emptyList(),
-                                position = callPosition,
-                            ),
-                            functionNode = init,
-                            extraScopeParameters = emptyMap(),
-                            extraTypeResolutions = typeParametersAndArguments /* type arguments */,
-                        )
+                        if (typeParametersAndArguments.isEmpty()) {
+                            it.block.eval()
+                        } else {
+                            val init = FunctionDeclarationNode(
+                                position = it.position,
+                                name = "init",
+                                declaredReturnType = TypeNode(it.position, "Unit", null, false),
+                                valueParameters = emptyList(),
+                                body = it.block
+                            )
+                            evalFunctionCallValue(
+                                callNode = FunctionCallNode(
+                                    function = init, /* not used */
+                                    arguments = emptyList(),
+                                    declaredTypeArguments = emptyList(),
+                                    position = callPosition,
+                                ),
+                                functionNode = init,
+                                extraScopeParameters = emptyMap(),
+                                extraTypeResolutions = typeParametersAndArguments /* type arguments */,
+                            )
+                        }
                     }
 
                     else -> Unit
                 }
             } finally {
-                callStack.pop(ScopeType.ClassInitializer)
+                if (hasNonPropArgs) {
+                    callStack.pop(ScopeType.ClassInitializer)
+                }
             }
         }
         return instance
     }
-
-//    fun FunctionCallNode.evalClassMemberFunctionCall(subject: ClassInstance, member: ClassMemberReferenceNode): RuntimeValue {
-//        val function = subject.clazz!!.memberFunctions[member.name] ?: throw EvaluateRuntimeException("Member function `${member.name}` not found")
-//        return evalClassMemberAnyFunctionCall(subject, function)
-//    }
 
     fun FunctionCallNode.evalClassMemberAnyFunctionCall(
         subject: RuntimeValue,
@@ -2744,21 +3501,82 @@ open class Interpreter(
         replaceArguments: Map<Int, RuntimeValue> = emptyMap(),
         extraPropertyHolders: Map<String, RuntimeValueAccessor> = emptyMap(),
     ): RuntimeValue {
+        // Direct tail-recursive member/extension bounce: skip ScopeType.ClassMemberFunction push/pop completely!
+        if (this.isTailRecursiveCall) {
+            return evalFunctionCallValue(
+                callNode = this,
+                functionNode = function,
+                extraScopeParameters = emptyMap(),
+                extraTypeResolutions = emptyList(),
+                replaceArguments = replaceArguments,
+                subject = subject,
+                extraPropertyHolders = extraPropertyHolders,
+            )
+        }
+
+        // Fast path for host/stdlib CustomFunctionDeclarationNode: skip ScopeType.ClassMemberFunction when no default expressions need evaluation.
+        if (function is CustomFunctionDeclarationNode && extraPropertyHolders.isEmpty()) {
+            val varargIndex = function.varargIndex
+            val paramCount = function.valueParameters.size
+            val argCount = arguments.size
+            val mightNeedDefault = function.hasDefaultParameters &&
+                (varargIndex >= 0 || argCount < paramCount || hasNamedOrSpreadArgs)
+            if (!mightNeedDefault && varargIndex < 0 && !hasNamedOrSpreadArgs && argCount == paramCount) {
+                val callArguments = if (argCount == 0) {
+                    EMPTY_RUNTIME_ARGS
+                } else {
+                    Array<RuntimeValue?>(paramCount) { i ->
+                        replaceArguments[i] ?: arguments[i].value.eval() as RuntimeValue
+                    }
+                }
+                val callTypeArgs = this.typeArguments
+                val typeArgsArray = if (callTypeArgs.isEmpty()) EMPTY_TYPE_NODES else callTypeArgs.toTypedArray()
+                return evalCustomFunctionDirect(
+                    callPosition = position,
+                    functionNode = function,
+                    subject = subject,
+                    arguments = callArguments,
+                    typeArguments = typeArgsArray,
+                    varargValues = null,
+                    replaceArguments = replaceArguments,
+                )
+            }
+            if (!function.hasDefaultParameters) {
+                // Vararg or named/spread args, still guaranteed no default expressions!
+                return evalFunctionCallValue(
+                    callNode = this,
+                    functionNode = function,
+                    extraScopeParameters = emptyMap(),
+                    extraTypeResolutions = emptyList(),
+                    replaceArguments = replaceArguments,
+                    subject = subject,
+                )
+            }
+        }
+
         // The arguments are the caller's, evaluated before the call enters the receiver's scope: `box.of(this)` passes the
         // caller's `this`. A lambda is made where it always was, as the functions that call it expect.
-        val values = arguments.indices.filter { arguments[it].value !is LambdaLiteralNode }
-            .associateWith { replaceArguments[it] ?: arguments[it].value.eval() as RuntimeValue }
-        return evalClassMemberAnyFunctionCall(position, subject, function.receiver, function) { typeResolutions ->
-            evalFunctionCall(
-                callNode = this.copy(function = function).also {
-                    it.isTailRecursiveCall = this.isTailRecursiveCall
-                },
+        val evaluatedArray: Array<RuntimeValue?>? = if (arguments.isEmpty()) {
+            null
+        } else {
+            val arr = arrayOfNulls<RuntimeValue>(arguments.size)
+            for (i in arguments.indices) {
+                val arg = arguments[i]
+                if (arg.value !is LambdaLiteralNode) {
+                    arr[i] = replaceArguments[i] ?: arg.value.eval() as RuntimeValue
+                }
+            }
+            arr
+        }
+        return evalClassMemberAnyFunctionCallValue(position, subject, function.receiver, function) { typeResolutions ->
+            evalFunctionCallValue(
+                callNode = this,
                 functionNode = function,
                 extraScopeParameters = emptyMap(),
                 extraTypeResolutions = typeResolutions /* type arguments */,
                 replaceArguments = replaceArguments,
                 subject = subject,
-                evaluated = values,
+                evaluatedArray = evaluatedArray,
                 extraPropertyHolders = extraPropertyHolders,
             )
         }
@@ -2773,12 +3591,32 @@ open class Interpreter(
         extraPropertyHolders: Map<String, RuntimeValueAccessor> = emptyMap(),
         extraSymbols: SymbolTable? = null,
     ): RuntimeValue {
+        if (function is CustomFunctionDeclarationNode && extraSymbols == null && extraPropertyHolders.isEmpty()) {
+            val varargIndex = function.varargIndex
+            var missing = false
+            for (i in function.valueParameters.indices) {
+                if (i != varargIndex && arguments.getOrNull(i) == null) {
+                    missing = true
+                    break
+                }
+            }
+            if (!missing) {
+                return evalCustomFunctionDirect(
+                    callPosition = position,
+                    functionNode = function,
+                    subject = subject,
+                    arguments = arguments,
+                    typeArguments = typeArguments,
+                    varargValues = null,
+                )
+            }
+        }
         // An extension function names its receiver as it declares it, as a call written in the script does.
         val receiverType = (function as? FunctionDeclarationNode)?.receiver
             ?: (function as? LambdaLiteralNode)?.receiverType
             ?: subject.type().toTypeNode()
-        return evalClassMemberAnyFunctionCall(position, subject, receiverType, function) { typeResolutions ->
-            evalFunctionCall(
+        return evalClassMemberAnyFunctionCallValue(position, subject, receiverType, function) { typeResolutions ->
+            evalFunctionCallValue(
                 arguments = arguments,
                 typeArguments = typeArguments,
                 callPosition = position,
@@ -2792,93 +3630,95 @@ open class Interpreter(
         }
     }
 
-    private fun evalClassMemberAnyFunctionCall(position: SourcePosition, subject: RuntimeValue, receiverType: TypeNode?, function: CallableNode, callOperation: (typeResolutions: List<TypeParameterNode>) -> FunctionCallResult): RuntimeValue {
+    private inline fun evalClassMemberAnyFunctionCallValue(
+        position: SourcePosition,
+        subject: RuntimeValue,
+        receiverType: TypeNode?,
+        function: CallableNode,
+        callOperation: (typeResolutions: List<TypeParameterNode>) -> RuntimeValue,
+    ): RuntimeValue {
         callStack.push(functionFullQualifiedName = "class", scopeType = ScopeType.ClassMemberFunction, callPosition = position)
         try {
             val symbolTable = callStack.currentSymbolTable()
             val subjectType = subject.type()
-            val subjectTypeNode = subjectType.toTypeNode()
+            val thisHolder = RuntimeValueHolder(subjectType, false, subject)
             var declaredThisClassNames: MutableSet<String>? = null
             var singleDeclaredThisName: String? = null
             if (subjectType is ObjectType) {
                 val rootClazz = subjectType.clazz
                 if (rootClazz.superClass == null && rootClazz.superInterfaces.isEmpty()) {
                     singleDeclaredThisName = rootClazz.fullQualifiedName
-                    symbolTable.declareProperty(position, "this/$singleDeclaredThisName", subjectTypeNode, false)
-                    symbolTable.assign("this/$singleDeclaredThisName", subject)
+                    symbolTable.putRuntimePropertyHolder("this/$singleDeclaredThisName", thisHolder)
                 } else {
-                    val set = mutableSetOf<String>()
+                    val set = HashSet<String>(4)
                     declaredThisClassNames = set
                     var clazz: ClassDefinition? = rootClazz
                     while (clazz != null) {
                         if (set.add(clazz.fullQualifiedName)) {
-                            symbolTable.declareProperty(position, "this/${clazz.fullQualifiedName}", subjectTypeNode, false)
-                            symbolTable.assign("this/${clazz.fullQualifiedName}", subject)
+                            symbolTable.putRuntimePropertyHolder("this/${clazz.fullQualifiedName}", thisHolder)
                         }
                         clazz = clazz.superClass
                     }
-                    rootClazz.getAllSuperInterfaces().forEach { iface ->
-                        if (set.add(iface.fullQualifiedName)) {
-                            symbolTable.declareProperty(position, "this/${iface.fullQualifiedName}", subjectTypeNode, false)
-                            symbolTable.assign("this/${iface.fullQualifiedName}", subject)
+                    if (rootClazz.superInterfaces.isNotEmpty() || rootClazz.superClass != null) {
+                        val ifaces = rootClazz.getAllSuperInterfaces()
+                        for (i in ifaces.indices) {
+                            val fqn = ifaces[i].fullQualifiedName
+                            if (set.add(fqn)) {
+                                symbolTable.putRuntimePropertyHolder("this/$fqn", thisHolder)
+                            }
                         }
                     }
                 }
             } else {
                 singleDeclaredThisName = subjectType.name
-                symbolTable.declareProperty(position, "this/$singleDeclaredThisName", subjectTypeNode, false)
-                symbolTable.assign("this/$singleDeclaredThisName", subject)
+                symbolTable.putRuntimePropertyHolder("this/$singleDeclaredThisName", thisHolder)
             }
             if (receiverType != null) {
-                val receiverIdentifier = receiverType.resolveGenericParameterTypeToUpperBound(function.typeParameters).descriptiveName()
+                val receiverIdentifier = if (function.typeParameters.isEmpty()) {
+                    receiverType.descriptiveName()
+                } else {
+                    receiverType.resolveGenericParameterTypeToUpperBound(function.typeParameters).descriptiveName()
+                }
                 val alreadyDeclared = if (declaredThisClassNames != null) {
                     receiverIdentifier in declaredThisClassNames
                 } else {
                     receiverIdentifier == singleDeclaredThisName
                 }
                 if (!alreadyDeclared) {
-                    symbolTable.declareProperty(position, "this/$receiverIdentifier", subjectTypeNode, false)
-                    symbolTable.assign("this/$receiverIdentifier", subject)
+                    symbolTable.putRuntimePropertyHolder("this/$receiverIdentifier", thisHolder)
                 }
             }
-            symbolTable.declareProperty(position, "this", subjectTypeNode, false)
-            symbolTable.assign("this", subject)
-//            symbolTable.registerTransformedSymbol(position, IdentifierClassifier.Property, "this", "this")
-            symbolTable.registerTransformedSymbol(position, IdentifierClassifier.Property, "this/${subjectType.name}", "this")
+            symbolTable.putRuntimePropertyHolder("this", thisHolder)
 
             if (subject is ClassInstance) {
                 // a hack to resolve "super". See documentation
-                symbolTable.declareProperty(position, "super", subjectTypeNode, false)
-                symbolTable.assign("super", subject)
-                symbolTable.registerTransformedSymbol(position, IdentifierClassifier.Property, "super", "super")
+                symbolTable.putRuntimePropertyHolder("super", thisHolder)
             }
 
-//            // TODO optimize to only copy needed members
-//            if (subject is ClassInstance) {
-//                subject.memberPropertyValues.forEach {
-//                    symbolTable.putPropertyHolder(subject.clazz!!.memberPropertyNameToTransformedName[it.key]!!, it.value)
-//                }
-//            }
-
-            val instanceGenericTypeResolutions = if (subject is ClassInstance) {
+            val instanceGenericTypeResolutions = if (subject is ClassInstance && subject.clazz!!.typeParameters.isNotEmpty()) {
                 subject.clazz!!.typeParameters.mapIndexed { index, it ->
                     TypeParameterNode(it.position, it.name, subject.typeArguments[index].toTypeNode())
                 }
             } else emptyList()
 
-            val result = callOperation(instanceGenericTypeResolutions)
-
-            return result.result
+            return callOperation(instanceGenericTypeResolutions)
         } finally {
             callStack.pop(ScopeType.ClassMemberFunction)
         }
     }
 
     fun BlockNode.eval(): RuntimeValue {
+        if (!hasDirectDeclarations) {
+            var last: RuntimeValue = UnitValue
+            for (i in statements.indices) {
+                last = statements[i].eval() as? RuntimeValue ?: UnitValue
+            }
+            return last
+        }
         // additional scope because new variables can be declared in blocks of `if`, `while`, etc.
         // also, function parameters can be shadowed
         callStack.push(functionFullQualifiedName = null, scopeType = type, callPosition = position)
-        val result = try {
+        return try {
             var last: RuntimeValue = UnitValue
             for (i in statements.indices) {
                 last = statements[i].eval() as? RuntimeValue ?: UnitValue
@@ -2887,20 +3727,19 @@ open class Interpreter(
         } finally {
             callStack.pop(type)
         }
-        return result
     }
 
     fun ReturnNode.eval() {
         val value = (value?.eval() ?: UnitValue) as RuntimeValue
-        throw NormalReturnException(returnToAddress = returnToAddress, returnToLabel = returnToLabel, value = value)
+        throw acquireReturnException(returnToAddress = returnToAddress, returnToLabel = returnToLabel, value = value)
     }
 
     fun BreakNode.eval() {
-        throw NormalBreakException(returnToLabel)
+        throw if (returnToLabel.isEmpty()) unlabeledBreakSingleton else NormalBreakException(returnToLabel)
     }
 
     fun ContinueNode.eval() {
-        throw NormalContinueException(returnToLabel)
+        throw if (returnToLabel.isEmpty()) unlabeledContinueSingleton else NormalContinueException(returnToLabel)
     }
 
     fun IfNode.eval(): RuntimeValue {
@@ -3233,7 +4072,7 @@ open class Interpreter(
     fun NavigationNode.eval(): RuntimeValue {
         resolvedPackageTarget?.let { return it.eval() as RuntimeValue }
         if (memberType == NavigationNode.MemberType.Companion && companionClassFqn != null) {
-            val compClazz = symbolTable().findClass(companionClassFqn!!)?.first
+            val compClazz = symbolTable().findClassDef(companionClassFqn!!)
                 ?: throw RuntimeException("Companion class `$companionClassFqn` not found")
             return getOrCreateCompanionInstance(compClazz, position)
         }
@@ -3267,17 +4106,17 @@ open class Interpreter(
         val currentSymbolTable = callStack.currentSymbolTable()
         val runtimeRefs = SymbolTable(Int.MAX_VALUE, "lambda-symbol-ref", ScopeType.Closure, currentSymbolTable.rootScope)
         refs.properties.forEach {
-            runtimeRefs.putPropertyHolder(it, false /* TODO review */, currentSymbolTable.getPropertyHolder(it))
+            runtimeRefs.putRuntimePropertyHolder(it, currentSymbolTable.getPropertyHolder(it))
         }
         refs.functions.forEach {
-            runtimeRefs.declareFunction(position, it, currentSymbolTable.findFunction(it)!!.first)
+            runtimeRefs.declareFunction(position, it, currentSymbolTable.findFunctionNode(it)!!)
         }
         refs.extensionFunctions.forEach {
             val extensionFunction = currentSymbolTable.findExtensionFunctionWithReceiver(it)!!
             runtimeRefs.declareExtensionFunction(position, it, extensionFunction.second, extensionFunction.first)
         }
         refs.classes.forEach {
-            runtimeRefs.declareClass(position, currentSymbolTable.findClass(it)!!.first)
+            runtimeRefs.declareClass(position, currentSymbolTable.findClassDef(it)!!)
         }
         refs.typeAlias.forEach {
             val aliasUpper = currentSymbolTable.findTypeAlias(it)?.first ?: return@forEach
@@ -3420,7 +4259,7 @@ open class Interpreter(
         if (value === cur) {
             return cur
         }
-        val runtimeClazz = symbolTable().findClass(value.type().name)?.first
+        val runtimeClazz = symbolTable().findClassDef(value.type().name)
             ?: (value as? ClassInstance)?.clazz
             ?: cur.clazz
         return ThrowableValue(
@@ -3456,9 +4295,11 @@ open class Interpreter(
 
     fun TryNode.eval(): RuntimeValue {
         val inv = activeInvocation
+        var pendingReturn: NormalReturnException? = null
         val result = try {
             mainBlock.eval() as RuntimeValue
         } catch (e: NormalControlFlowException) {
+            if (e is NormalReturnException) pendingReturn = e
             throw e
         } catch (e: ExecutionLimitException) {
             inv?.recordAbort(e)
@@ -3489,7 +4330,15 @@ open class Interpreter(
         } finally {
             // On irrevocable sandbox abort, stop user execution immediately (do not run user `finally`).
             if (inv?.isAborted != true) {
-                finallyBlock?.eval()
+                try {
+                    finallyBlock?.eval()
+                } catch (finEx: Throwable) {
+                    // finally threw a new control-flow or runtime exception replacing any pending return
+                    pendingReturn?.let { releaseReturnException(it) }
+                    throw finEx
+                }
+            } else {
+                pendingReturn?.let { releaseReturnException(it) }
             }
         }
         inv?.checkNotAborted(position)
@@ -3615,10 +4464,11 @@ open class Interpreter(
     fun ForNode.eval(): RuntimeValue {
         val subjectValue = subject.eval() as RuntimeValue
         callStack.push("<for>", ScopeType.For, position)
+        val forScope = callStack.currentSymbolTable()
 
         fun FunctionCallNode.enrichIterableCall(receiverType: DataType): FunctionCallNode {
             val functionName = (function as NavigationNode).member.name
-            val actualFunction = symbolTable().findFunctionOrExtensionFunctionIncludingSuperclassesByDeclaredName(
+            val actualFunction = forScope.findFunctionOrExtensionFunctionIncludingSuperclassesByDeclaredName(
                 receiverType.toTypeNode(), functionName
             ).single()
             val functionReceiverType = actualFunction.receiver!!
@@ -3646,34 +4496,60 @@ open class Interpreter(
             }
 
             return copy(
-                functionRefName = symbolTable().findFunctionOrExtensionFunctionIncludingSuperclassesByDeclaredName(
-                    receiverType.toTypeNode(), functionName
-                ).single().transformedRefName,
+                functionRefName = actualFunction.transformedRefName,
                 inferredTypeArguments = inferredTypeArguments,
             )
         }
 
         val myLabel = label?.label
+        val varCount = variables.size
+        val varNames = Array(varCount) { variables[it].transformedRefName!! }
+        val varTypes = Array(varCount) { forScope.assertToDataType(variables[it].type) }
+        val bodyCaptures = body.containsCapturingConstruct
+        val reusedHolders: Array<RuntimeValueHolder>? = if (!bodyCaptures) {
+            Array(varCount) { i ->
+                RuntimeValueHolder(varTypes[i], isMutable = false, value = null).also { h ->
+                    forScope.putRuntimePropertyHolder(varNames[i], h)
+                }
+            }
+        } else {
+            null
+        }
+
         /** One step of the loop: its variables hold [nextValue] while the body runs; `continue` ends the step. */
         fun iterate(nextValue: RuntimeValue) {
-            variables.forEach {
-                symbolTable().declareProperty(position = position, name = it.transformedRefName!!, type = it.type, isMutable = false)
-                symbolTable().assign(name = it.transformedRefName!!, value = nextValue)
-            }
-            try {
-                evalBlockChecked(body)
-            } catch (e: NormalContinueException) {
-                if (e.label.isNotEmpty() && e.label != myLabel) throw e
-            } finally {
-                variables.forEach {
-                    symbolTable().undeclareProperty(it.transformedRefName!!)
+            val vt = nextValue.type()
+            if (reusedHolders != null) {
+                for (i in 0 until varCount) {
+                    val h = reusedHolders[i]
+                    if (h.type !== vt && !h.type.isCastableFrom(vt) && h.type != vt) {
+                        throw RuntimeException("Expected type ${h.type.descriptiveName} but actual type is ${vt.descriptiveName}")
+                    }
+                    h.value = nextValue
+                }
+                try {
+                    evalBlockChecked(body)
+                } catch (e: NormalContinueException) {
+                    if (e.label.isNotEmpty() && e.label != myLabel) throw e
+                }
+            } else {
+                for (i in 0 until varCount) {
+                    val t = varTypes[i]
+                    if (t !== vt && !t.isCastableFrom(vt) && t != vt) {
+                        throw RuntimeException("Expected type ${t.descriptiveName} but actual type is ${vt.descriptiveName}")
+                    }
+                    forScope.replacePropertyHolder(varNames[i], false, RuntimeValueHolder(t, false, nextValue))
+                }
+                try {
+                    evalBlockChecked(body)
+                } catch (e: NormalContinueException) {
+                    if (e.label.isNotEmpty() && e.label != myLabel) throw e
                 }
             }
         }
 
         try {
-            symbolTable().declareProperty(subject.position, "#subject", subjectValue.type().toTypeNode(), false)
-            symbolTable().assign("#subject", subjectValue)
+            forScope.putRuntimePropertyHolder("#subject", RuntimeValueHolder(subjectValue.type(), false, subjectValue))
 
             // TODO move the call lookups to Semantic Analyzer. Currently impossible because runtime class type member always has higher priority than compile-time type
             val iteratorValue = FunctionCallNode(
@@ -3688,8 +4564,7 @@ open class Interpreter(
                 position = position,
                 callableType = CallableType.ExtensionFunction,
             ).enrichIterableCall(subjectValue.type()).eval()
-            symbolTable().declareProperty(subject.position, "#iterator", iteratorValue.type().toTypeNode(), false)
-            symbolTable().assign("#iterator", iteratorValue)
+            forScope.putRuntimePropertyHolder("#iterator", RuntimeValueHolder(iteratorValue.type(), false, iteratorValue))
             // The built-in iterators (of lists, sets, maps and ranges) are stepped natively: calling their hasNext and
             // next through the interpreter cost a full function call each, about twenty times the loop's own work.
             val builtin = (iteratorValue as? DelegatedValue<*>)?.takeIf {
@@ -3705,7 +4580,7 @@ open class Interpreter(
                     while (iterator.hasNext()) {
                         activeInvocation?.step(position)
                         val next = iterator.next()
-                        iterate(if (isPrimitive) wrapPrimitiveValueAsRuntimeValue(next, elementType!!, symbolTable()) else next as RuntimeValue)
+                        iterate(if (isPrimitive) wrapPrimitiveValueAsRuntimeValue(next, elementType!!, forScope) else next as RuntimeValue)
                     }
                 } catch (e: NormalBreakException) {
                     if (e.label.isNotEmpty() && e.label != myLabel) throw e
@@ -3766,23 +4641,23 @@ open class Interpreter(
 
     fun StringLiteralNode.eval() = StringValue(content)
 
-    fun IntegerNode.eval() = IntValue(literals[position.index]?.toInt() ?: value, symbolTable(), position)
-    fun LongNode.eval() = LongValue(literals[position.index]?.toLong() ?: value, symbolTable(), position)
-    fun FloatNode.eval() = FloatValue(literals[position.index]?.toFloat() ?: value, symbolTable(), position)
-    fun DoubleNode.eval() = DoubleValue(literals[position.index]?.toDouble() ?: value, symbolTable(), position)
+    fun IntegerNode.eval() = IntValue(if (hasLiteralOverrides) literals[position.index]?.toInt() ?: value else value, symbolTable(), position)
+    fun LongNode.eval() = LongValue(if (hasLiteralOverrides) literals[position.index]?.toLong() ?: value else value, symbolTable(), position)
+    fun FloatNode.eval() = FloatValue(if (hasLiteralOverrides) literals[position.index]?.toFloat() ?: value else value, symbolTable(), position)
+    fun DoubleNode.eval() = DoubleValue(if (hasLiteralOverrides) literals[position.index]?.toDouble() ?: value else value, symbolTable(), position)
     fun UIntNode.eval() = UIntValue(value, symbolTable(), position)
     fun ULongNode.eval() = ULongValue(value, symbolTable(), position)
-    fun BooleanNode.eval() = BooleanValue(value)
-    fun CharNode.eval() = CharValue(value)
+    fun BooleanNode.eval() = symbolTable().booleanValue(value)
+    fun CharNode.eval() = symbolTable().charValue(value)
     fun NullNode.eval() = NullValue
     fun ValueNode.eval() = value
 
     fun StringValue(value: String) = StringValue(value, symbolTable())
-    fun IntValue(value: Int) = IntValue(value, symbolTable())
-    fun LongValue(value: Long) = LongValue(value, symbolTable())
+    fun IntValue(value: Int) = symbolTable().intValue(value)
+    fun LongValue(value: Long) = symbolTable().longValue(value)
     fun DoubleValue(value: Double) = DoubleValue(value, symbolTable())
-    fun BooleanValue(value: Boolean) = BooleanValue(value, symbolTable())
-    fun CharValue(value: Char) = CharValue(value, symbolTable())
+    fun BooleanValue(value: Boolean) = symbolTable().booleanValue(value)
+    fun CharValue(value: Char) = symbolTable().charValue(value)
 
     fun ASTNode.declaredType(): DataType = when (this) {
         is NavigationNode -> this.declaredType()
@@ -3793,11 +4668,11 @@ open class Interpreter(
 
 
     fun NavigationNode.declaredType(): DataType {
-        return callStack.currentSymbolTable().typeNodeToPropertyType(type!!, false)!!.type
+        return callStack.currentSymbolTable().assertToDataType(type!!)
     }
 
     fun VariableReferenceNode.declaredType(): DataType {
-        return callStack.currentSymbolTable().typeNodeToPropertyType(type!!, false)!!.type
+        return callStack.currentSymbolTable().assertToDataType(type!!)
     }
 
     fun IndexOpNode.declaredType(): DataType {
@@ -3807,7 +4682,7 @@ open class Interpreter(
     fun eval(): RuntimeValue = eval(cancellationToken = null)
 
     fun eval(cancellationToken: CancellationToken?): RuntimeValue {
-        log.d { "=== Interpreter eval() ===" }
+        logD { "=== Interpreter eval() ===" }
         val policy = executionEnvironment.policy
         if (policy.isRuntimeUnlimited && cancellationToken == null && activeInvocation == null && ActiveInvocationContext.current() == null) {
             activeEvalCount++
@@ -3815,6 +4690,9 @@ open class Interpreter(
                 rootNode.eval() as? RuntimeValue ?: UnitValue
             } finally {
                 activeEvalCount--
+                if (activeEvalCount == 0) {
+                    clearControlFlowPools()
+                }
             }
         }
         val prev = activeInvocation
@@ -3830,9 +4708,19 @@ open class Interpreter(
             throw e
         } finally {
             activeEvalCount--
+            if (activeEvalCount == 0) {
+                clearControlFlowPools()
+            }
             inv.finish(this)
             activeInvocation = prev
         }
+    }
+
+    companion object {
+        private val EMPTY_RUNTIME_ARGS = emptyArray<RuntimeValue?>()
+        private val EMPTY_RUNTIME_VALUES = emptyArray<RuntimeValue>()
+        private val EMPTY_TYPE_NODES = emptyArray<TypeNode>()
+        private val EMPTY_DATA_TYPES = emptyArray<DataType>()
     }
 
 }

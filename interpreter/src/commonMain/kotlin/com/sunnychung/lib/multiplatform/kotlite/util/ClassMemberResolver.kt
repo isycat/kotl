@@ -22,15 +22,22 @@ class ClassMemberResolver private constructor(symbolTable: SymbolTable, private 
          * If `createOnlyIfClassExists` == false, always returns a resolver.
          */
         fun create(symbolTable: SymbolTable, clazz: ClassDefinition, typeArguments: List<TypeNode>?, createOnlyIfClassExists: Boolean = false): ClassMemberResolver? {
-            val found = if (createOnlyIfClassExists || typeArguments == null) symbolTable.findClass(clazz.fullQualifiedName) else null
+            val isUnparameterized = typeArguments == null || (typeArguments.isEmpty() && clazz.typeParameters.isEmpty())
+            val found = if (createOnlyIfClassExists || isUnparameterized) symbolTable.findClass(clazz.fullQualifiedName) else null
             if (createOnlyIfClassExists && found == null) {
                 return null
             }
             // A built-in class's members resolve alike everywhere: one resolver serves every lookup.
-            if (typeArguments == null && found != null && found.first === clazz && found.second.scopeLevel == 0) {
+            if (isUnparameterized && found != null && found.first === clazz && found.second.scopeLevel == 0) {
                 return symbolTable.builtinResolver(clazz) { ClassMemberResolver(symbolTable, clazz, null) }
             }
-            return ClassMemberResolver(symbolTable, clazz, typeArguments)
+            if (clazz.isInInterpreter) {
+                val keyArgs = if (isUnparameterized) emptyList() else typeArguments!!
+                return symbolTable.parameterizedResolver(clazz, keyArgs) {
+                    ClassMemberResolver(symbolTable, clazz, if (isUnparameterized) null else typeArguments)
+                }
+            }
+            return ClassMemberResolver(symbolTable, clazz, if (isUnparameterized) null else typeArguments)
         }
     }
 
@@ -233,14 +240,34 @@ class ClassMemberResolver private constructor(symbolTable: SymbolTable, private 
     private fun Pair<FunctionDeclarationNode, String>?.resolveTypes(): FunctionAndTypes? {
         val (function, encloseTypeName) = this ?: return null
 
-        val resolutionTable = genericResolutionsByTypeName[encloseTypeName]!!
-            .toMutableMap()
-            .apply {
-                function.typeParameters.forEach {
-                    remove(it.name)
+        val baseResolutions = genericResolutionsByTypeName[encloseTypeName]!!
+        if (baseResolutions.isEmpty()) {
+            return FunctionAndTypes(
+                function = function,
+                resolvedValueParameterTypes = function.valueParameters,
+                resolvedReturnType = function.returnType,
+                enclosingTypeName = encloseTypeName,
+            )
+        }
+        val resolutionTable = if (function.typeParameters.isEmpty()) {
+            baseResolutions
+        } else {
+            baseResolutions
+                .toMutableMap()
+                .apply {
+                    function.typeParameters.forEach {
+                        remove(it.name)
+                    }
                 }
-            }
-            .toMap()
+        }
+        if (resolutionTable.isEmpty()) {
+            return FunctionAndTypes(
+                function = function,
+                resolvedValueParameterTypes = function.valueParameters,
+                resolvedReturnType = function.returnType,
+                enclosingTypeName = encloseTypeName,
+            )
+        }
 
         val type = function.returnType.let { type ->
             type.resolveGenericParameterTypeArguments(resolutionTable)
@@ -256,7 +283,16 @@ class ClassMemberResolver private constructor(symbolTable: SymbolTable, private 
         )
     }
 
+    private var memberFnCache: HashMap<String, FunctionAndTypes?>? = null
+
     fun findMemberFunctionWithTypeByTransformedName(memberName: String): FunctionAndTypes? {
+        if (clazz.isInInterpreter) {
+            val cache = memberFnCache ?: HashMap<String, FunctionAndTypes?>(4).also { memberFnCache = it }
+            if (cache.containsKey(memberName)) return cache[memberName]
+            val result = clazz.findMemberFunctionWithEnclosingTypeNameByTransformedName(memberName).resolveTypes()
+            cache[memberName] = result
+            return result
+        }
         return clazz.findMemberFunctionWithEnclosingTypeNameByTransformedName(memberName)
             .resolveTypes()
     }

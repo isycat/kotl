@@ -4,8 +4,15 @@ import com.sunnychung.lib.multiplatform.kotlite.model.DataType
 import com.sunnychung.lib.multiplatform.kotlite.model.RuntimeValue
 
 class TailRecBounceException(
-    val targetRefName: String,
-    val arguments: Array<RuntimeValue?>,
-    val subject: RuntimeValue?,
-    val typeArguments: Array<DataType> = emptyArray(),
-) : NormalControlFlowException("TailRecBounce")
+    var targetRefName: String = "",
+    var arguments: Array<RuntimeValue?> = emptyArray(),
+    var subject: RuntimeValue? = null,
+    var typeArguments: Array<DataType> = emptyArray(),
+) : NormalControlFlowException("TailRecBounce") {
+    internal fun clearRefs() {
+        targetRefName = ""
+        arguments = emptyArray()
+        subject = null
+        typeArguments = emptyArray()
+    }
+}

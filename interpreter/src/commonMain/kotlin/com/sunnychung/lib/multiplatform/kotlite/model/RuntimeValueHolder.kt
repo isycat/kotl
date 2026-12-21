@@ -31,8 +31,9 @@ class RuntimeValueHolder(
         if (!isMutable && this.value != null) {
             throw RuntimeException("val cannot be reassigned")
         }
-        if (!type.isCastableFrom(value.type()) && type != value.type()) {
-            throw RuntimeException("Type ${value.type().descriptiveName} cannot be casted to ${type.descriptiveName}")
+        val valueType = value.type()
+        if (type !== valueType && !type.isCastableFrom(valueType) && type != valueType) {
+            throw RuntimeException("Type ${valueType.descriptiveName} cannot be casted to ${type.descriptiveName}")
         }
         this.value = value
     }

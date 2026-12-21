@@ -2,13 +2,14 @@ package com.sunnychung.lib.multiplatform.kotlite.model
 
 import com.sunnychung.lib.multiplatform.kotlite.Parser
 import com.sunnychung.lib.multiplatform.kotlite.error.DuplicateIdentifierException
+import com.sunnychung.lib.multiplatform.kotlite.error.IdentifierClassifier
 import com.sunnychung.lib.multiplatform.kotlite.error.SemanticException
 import com.sunnychung.lib.multiplatform.kotlite.error.UnknownTypeException
-import com.sunnychung.lib.multiplatform.kotlite.error.IdentifierClassifier
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeArguments
 import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeToUpperBound
 import com.sunnychung.lib.multiplatform.kotlite.lexer.Lexer
-import com.sunnychung.lib.multiplatform.kotlite.log
+import com.sunnychung.lib.multiplatform.kotlite.logD
+import com.sunnychung.lib.multiplatform.kotlite.logV
 import com.sunnychung.lib.multiplatform.kotlite.util.ClassMemberResolver
 
 data class UserTypeAliasDefinition(
@@ -44,6 +45,79 @@ internal fun spreadElementType(arrayType: DataType, symbolTable: SymbolTable): D
     }
 }
 
+internal data class ResolverCacheKey(
+    val clazz: ClassDefinition,
+    val typeArguments: List<TypeNode>,
+)
+
+internal data class RuntimeTypeCacheKey(
+    val clazz: ClassDefinition,
+    val typeArguments: List<DataType>,
+)
+
+/**
+ * State shared across an entire scope tree and allocated ONLY once for the level-0 root scope.
+ * Keeps child scopes (every function call, block, loop, and closure) tiny and fast to allocate.
+ */
+internal class RootScopeState {
+    var primitivesInitialized: Boolean = false
+    lateinit var intType: PrimitiveType
+    lateinit var longType: PrimitiveType
+    lateinit var doubleType: PrimitiveType
+    lateinit var booleanType: PrimitiveType
+    lateinit var stringType: PrimitiveType
+    lateinit var charType: PrimitiveType
+    lateinit var byteType: PrimitiveType
+    lateinit var shortType: PrimitiveType
+    lateinit var floatType: PrimitiveType
+    lateinit var uByteType: PrimitiveType
+    lateinit var uShortType: PrimitiveType
+    lateinit var uIntType: PrimitiveType
+    lateinit var uLongType: PrimitiveType
+    lateinit var nullableIntType: PrimitiveType
+    lateinit var nullableLongType: PrimitiveType
+    lateinit var nullableDoubleType: PrimitiveType
+    lateinit var nullableBooleanType: PrimitiveType
+    lateinit var nullableStringType: PrimitiveType
+    lateinit var nullableCharType: PrimitiveType
+    lateinit var nullableByteType: PrimitiveType
+    lateinit var nullableShortType: PrimitiveType
+    lateinit var nullableFloatType: PrimitiveType
+    lateinit var nullableUByteType: PrimitiveType
+    lateinit var nullableUShortType: PrimitiveType
+    lateinit var nullableUIntType: PrimitiveType
+    lateinit var nullableULongType: PrimitiveType
+
+    /**
+     * Types made of built-in classes alone, resolved, by how they are written, with the classes their names found:
+     * `List<Int>` resolves alike wherever it is written, and resolving builds the class's whole hierarchy.
+     */
+    val resolvedBuiltinTypes = HashMap<String, Pair<List<ClassDefinition>, DataType>>()
+    var isTypeCacheOpen: Boolean = false
+    val builtinResolvers = HashMap<ClassDefinition, ClassMemberResolver>()
+    val parameterizedResolvers = HashMap<ResolverCacheKey, ClassMemberResolver>()
+    val runtimeMemberResolvers = HashMap<RuntimeTypeCacheKey, ClassMemberResolver>()
+    val runtimeObjectTypes = HashMap<RuntimeTypeCacheKey, ObjectType>()
+
+    var hasAnyTypeAliasDeclared: Boolean = false
+    var hasAnyUserTypeAliasDeclared: Boolean = false
+
+    // Lazy pools for computed primitive values (NEVER used when literal != null or definition != null)
+    var trueValue: BooleanValue? = null
+    var falseValue: BooleanValue? = null
+    var intPool: Array<IntValue?>? = null
+    var longPool: Array<LongValue?>? = null
+    var charPool: Array<CharValue?>? = null
+
+    fun clearPerRunCaches(rootScope: SymbolTable) {
+        parameterizedResolvers.clear()
+        runtimeMemberResolvers.clear()
+        runtimeObjectTypes.clear()
+        hasAnyTypeAliasDeclared = rootScope.hasDirectTypeAlias()
+        hasAnyUserTypeAliasDeclared = rootScope.userTypeAliases?.isNotEmpty() == true
+    }
+}
+
 open class SymbolTable(
     val scopeLevel: Int,
     val scopeName: String,
@@ -60,25 +134,72 @@ open class SymbolTable(
         }
     }
 
-    private val propertyDeclarations = mutableMapOf<String, PropertyType>()
-    internal val propertyValues = mutableMapOf<String, RuntimeValueAccessor>()
-    internal val propertyOwners = mutableMapOf<String, PropertyOwnerInfo>() // only use in SemanticAnalyzer
-    internal val functionOwners = mutableMapOf<String, String>() // only use in SemanticAnalyzer
-    internal val transformedSymbols = mutableMapOf<Pair<IdentifierClassifier, String>, String>() // only use in SemanticAnalyzer. transformed name -> original name
-    internal val transformedSymbolsByDeclaredName = mutableMapOf<Pair<IdentifierClassifier, String>, String>() // only use in SemanticAnalyzer. original name -> transformed name
+    private var _propertyDeclarations: MutableMap<String, PropertyType>? = null
+    private var _propertyValues: MutableMap<String, RuntimeValueAccessor>? = null
+    private var _propertyOwners: MutableMap<String, PropertyOwnerInfo>? = null // only use in SemanticAnalyzer
+    private var _functionOwners: MutableMap<String, String>? = null // only use in SemanticAnalyzer
+    private var _transformedSymbols: MutableMap<Pair<IdentifierClassifier, String>, String>? = null // only use in SemanticAnalyzer. transformed name -> original name
+    private var _transformedSymbolsByDeclaredName: MutableMap<Pair<IdentifierClassifier, String>, String>? = null // only use in SemanticAnalyzer. original name -> transformed name
 
-    protected val functionDeclarations = mutableMapOf<String, FunctionDeclarationNode>()
-    protected val extensionFunctionDeclarations = mutableMapOf<String, Pair<DataType, FunctionDeclarationNode>>()
-    protected val extensionProperties = mutableMapOf<String, ExtensionProperty>()
+    protected var functionDeclarations: MutableMap<String, FunctionDeclarationNode>? = null
+    protected var extensionFunctionDeclarations: MutableMap<String, Pair<DataType, FunctionDeclarationNode>>? = null
+    protected var extensionProperties: MutableMap<String, ExtensionProperty>? = null
 
-    private val classDeclarations = mutableMapOf<String, ClassDefinition>()
-    private val typeAlias = mutableMapOf<String, DataType>()
-    private val typeAliasResolution = mutableMapOf<String, DataType>()
+    private var _classDeclarations: MutableMap<String, ClassDefinition>? = null
+    private var _typeAlias: MutableMap<String, DataType>? = null
+    private var _typeAliasResolution: MutableMap<String, DataType>? = null
     internal var userTypeAliases: MutableMap<String, UserTypeAliasDefinition>? = null
         private set
 
+    internal val propertyValues: Map<String, RuntimeValueAccessor>
+        get() = _propertyValues ?: emptyMap()
+
+    internal val transformedSymbolsByDeclaredName: Map<Pair<IdentifierClassifier, String>, String>
+        get() = _transformedSymbolsByDeclaredName ?: emptyMap()
+
+    protected open val hasCustomClassLookup: Boolean get() = false
+    protected open val hasCustomAliasLookup: Boolean get() = false
+
+    private fun ensurePropertyDeclarations(): MutableMap<String, PropertyType> =
+        _propertyDeclarations ?: HashMap<String, PropertyType>(4).also { _propertyDeclarations = it }
+
+    private fun ensurePropertyValues(): MutableMap<String, RuntimeValueAccessor> =
+        _propertyValues ?: HashMap<String, RuntimeValueAccessor>(4).also { _propertyValues = it }
+
+    private fun ensurePropertyOwners(): MutableMap<String, PropertyOwnerInfo> =
+        _propertyOwners ?: HashMap<String, PropertyOwnerInfo>(4).also { _propertyOwners = it }
+
+    private fun ensureFunctionOwners(): MutableMap<String, String> =
+        _functionOwners ?: HashMap<String, String>(4).also { _functionOwners = it }
+
+    private fun ensureTransformedSymbols(): MutableMap<Pair<IdentifierClassifier, String>, String> =
+        _transformedSymbols ?: HashMap<Pair<IdentifierClassifier, String>, String>(4).also { _transformedSymbols = it }
+
+    private fun ensureTransformedSymbolsByDeclaredName(): MutableMap<Pair<IdentifierClassifier, String>, String> =
+        _transformedSymbolsByDeclaredName ?: HashMap<Pair<IdentifierClassifier, String>, String>(4).also { _transformedSymbolsByDeclaredName = it }
+
+    private fun ensureFunctionDeclarations(): MutableMap<String, FunctionDeclarationNode> =
+        functionDeclarations ?: HashMap<String, FunctionDeclarationNode>(4).also { functionDeclarations = it }
+
+    private fun ensureExtensionFunctionDeclarations(): MutableMap<String, Pair<DataType, FunctionDeclarationNode>> =
+        extensionFunctionDeclarations ?: HashMap<String, Pair<DataType, FunctionDeclarationNode>>(4).also { extensionFunctionDeclarations = it }
+
+    private fun ensureExtensionProperties(): MutableMap<String, ExtensionProperty> =
+        extensionProperties ?: HashMap<String, ExtensionProperty>(4).also { extensionProperties = it }
+
+    private fun ensureClassDeclarations(): MutableMap<String, ClassDefinition> =
+        _classDeclarations ?: HashMap<String, ClassDefinition>(4).also { _classDeclarations = it }
+
+    private fun ensureTypeAlias(): MutableMap<String, DataType> =
+        _typeAlias ?: HashMap<String, DataType>(4).also { _typeAlias = it }
+
+    private fun ensureTypeAliasResolution(): MutableMap<String, DataType> =
+        _typeAliasResolution ?: HashMap<String, DataType>(4).also { _typeAliasResolution = it }
+
     private fun ensureUserTypeAliases(): MutableMap<String, UserTypeAliasDefinition> =
-        userTypeAliases ?: mutableMapOf<String, UserTypeAliasDefinition>().also { userTypeAliases = it }
+        userTypeAliases ?: HashMap<String, UserTypeAliasDefinition>(4).also { userTypeAliases = it }
+
+    internal fun hasDirectTypeAlias(): Boolean = _typeAlias?.isNotEmpty() == true
 
     /**
      * Declares here everything [other] declares, sharing the declared things themselves: how a library's built-ins,
@@ -86,85 +207,114 @@ open class SymbolTable(
      * class must be added here too.
      */
     internal fun declareAllOf(other: SymbolTable) {
-        propertyDeclarations.putAll(other.propertyDeclarations)
-        propertyValues.putAll(other.propertyValues)
-        propertyOwners.putAll(other.propertyOwners)
-        functionOwners.putAll(other.functionOwners)
-        transformedSymbols.putAll(other.transformedSymbols)
-        transformedSymbolsByDeclaredName.putAll(other.transformedSymbolsByDeclaredName)
-        functionDeclarations.putAll(other.functionDeclarations)
-        extensionFunctionDeclarations.putAll(other.extensionFunctionDeclarations)
-        extensionProperties.putAll(other.extensionProperties)
-        classDeclarations.putAll(other.classDeclarations)
-        typeAlias.putAll(other.typeAlias)
-        typeAliasResolution.putAll(other.typeAliasResolution)
-        other.userTypeAliases?.let { if (it.isNotEmpty()) ensureUserTypeAliases().putAll(it) }
+        other._propertyDeclarations?.let { if (it.isNotEmpty()) ensurePropertyDeclarations().putAll(it) }
+        other._propertyValues?.let { if (it.isNotEmpty()) ensurePropertyValues().putAll(it) }
+        other._propertyOwners?.let { if (it.isNotEmpty()) ensurePropertyOwners().putAll(it) }
+        other._functionOwners?.let { if (it.isNotEmpty()) ensureFunctionOwners().putAll(it) }
+        other._transformedSymbols?.let { if (it.isNotEmpty()) ensureTransformedSymbols().putAll(it) }
+        other._transformedSymbolsByDeclaredName?.let { if (it.isNotEmpty()) ensureTransformedSymbolsByDeclaredName().putAll(it) }
+        other.functionDeclarations?.let { if (it.isNotEmpty()) ensureFunctionDeclarations().putAll(it) }
+        other.extensionFunctionDeclarations?.let { if (it.isNotEmpty()) ensureExtensionFunctionDeclarations().putAll(it) }
+        other.extensionProperties?.let { if (it.isNotEmpty()) ensureExtensionProperties().putAll(it) }
+        other._classDeclarations?.let { if (it.isNotEmpty()) ensureClassDeclarations().putAll(it) }
+        other._typeAlias?.let {
+            if (it.isNotEmpty()) {
+                ensureTypeAlias().putAll(it)
+                rootState?.hasAnyTypeAliasDeclared = true
+            }
+        }
+        other._typeAliasResolution?.let { if (it.isNotEmpty()) ensureTypeAliasResolution().putAll(it) }
+        other.userTypeAliases?.let {
+            if (it.isNotEmpty()) {
+                ensureUserTypeAliases().putAll(it)
+                rootState?.hasAnyUserTypeAliasDeclared = true
+            }
+        }
     }
 
     internal lateinit var rootScope: SymbolTable
+    internal var rootState: RootScopeState? = if (scopeLevel == 0) RootScopeState() else null
+        private set
 
     private fun hasRootScope() = ::rootScope.isInitialized
-    val AnyType get() = AnyType()
-    private lateinit var ownIntType: PrimitiveType
-    val IntType: PrimitiveType get() = rootScope.ownIntType
-    private lateinit var ownLongType: PrimitiveType
-    val LongType: PrimitiveType get() = rootScope.ownLongType
-    private lateinit var ownDoubleType: PrimitiveType
-    val DoubleType: PrimitiveType get() = rootScope.ownDoubleType
-    private lateinit var ownBooleanType: PrimitiveType
-    val BooleanType: PrimitiveType get() = rootScope.ownBooleanType
-    private lateinit var ownStringType: PrimitiveType
-    val StringType: PrimitiveType get() = rootScope.ownStringType
-    private lateinit var ownCharType: PrimitiveType
-    val CharType: PrimitiveType get() = rootScope.ownCharType
-    private lateinit var ownByteType: PrimitiveType
-    val ByteType: PrimitiveType get() = rootScope.ownByteType
-    private lateinit var ownShortType: PrimitiveType
-    val ShortType: PrimitiveType get() = rootScope.ownShortType
-    private lateinit var ownFloatType: PrimitiveType
-    val FloatType: PrimitiveType get() = rootScope.ownFloatType
-    private lateinit var ownUByteType: PrimitiveType
-    val UByteType: PrimitiveType get() = rootScope.ownUByteType
-    private lateinit var ownUShortType: PrimitiveType
-    val UShortType: PrimitiveType get() = rootScope.ownUShortType
-    private lateinit var ownUIntType: PrimitiveType
-    val UIntType: PrimitiveType get() = rootScope.ownUIntType
-    private lateinit var ownULongType: PrimitiveType
-    val ULongType: PrimitiveType get() = rootScope.ownULongType
-    private lateinit var ownNullableIntType: PrimitiveType
-    val NullableIntType: PrimitiveType get() = rootScope.ownNullableIntType
-    private lateinit var ownNullableLongType: PrimitiveType
-    val NullableLongType: PrimitiveType get() = rootScope.ownNullableLongType
-    private lateinit var ownNullableDoubleType: PrimitiveType
-    val NullableDoubleType: PrimitiveType get() = rootScope.ownNullableDoubleType
-    private lateinit var ownNullableBooleanType: PrimitiveType
-    val NullableBooleanType: PrimitiveType get() = rootScope.ownNullableBooleanType
-    private lateinit var ownNullableStringType: PrimitiveType
-    val NullableStringType: PrimitiveType get() = rootScope.ownNullableStringType
-    private lateinit var ownNullableCharType: PrimitiveType
-    val NullableCharType: PrimitiveType get() = rootScope.ownNullableCharType
-    private lateinit var ownNullableByteType: PrimitiveType
-    val NullableByteType: PrimitiveType get() = rootScope.ownNullableByteType
-    private lateinit var ownNullableShortType: PrimitiveType
-    val NullableShortType: PrimitiveType get() = rootScope.ownNullableShortType
-    private lateinit var ownNullableFloatType: PrimitiveType
-    val NullableFloatType: PrimitiveType get() = rootScope.ownNullableFloatType
-    private lateinit var ownNullableUByteType: PrimitiveType
-    val NullableUByteType: PrimitiveType get() = rootScope.ownNullableUByteType
-    private lateinit var ownNullableUShortType: PrimitiveType
-    val NullableUShortType: PrimitiveType get() = rootScope.ownNullableUShortType
-    private lateinit var ownNullableUIntType: PrimitiveType
-    val NullableUIntType: PrimitiveType get() = rootScope.ownNullableUIntType
-    private lateinit var ownNullableULongType: PrimitiveType
-    val NullableULongType: PrimitiveType get() = rootScope.ownNullableULongType
+    val AnyType get() = ANY_TYPE
+    val IntType: PrimitiveType get() = rootState!!.intType
+    val LongType: PrimitiveType get() = rootState!!.longType
+    val DoubleType: PrimitiveType get() = rootState!!.doubleType
+    val BooleanType: PrimitiveType get() = rootState!!.booleanType
+    val StringType: PrimitiveType get() = rootState!!.stringType
+    val CharType: PrimitiveType get() = rootState!!.charType
+    val ByteType: PrimitiveType get() = rootState!!.byteType
+    val ShortType: PrimitiveType get() = rootState!!.shortType
+    val FloatType: PrimitiveType get() = rootState!!.floatType
+    val UByteType: PrimitiveType get() = rootState!!.uByteType
+    val UShortType: PrimitiveType get() = rootState!!.uShortType
+    val UIntType: PrimitiveType get() = rootState!!.uIntType
+    val ULongType: PrimitiveType get() = rootState!!.uLongType
+    val NullableIntType: PrimitiveType get() = rootState!!.nullableIntType
+    val NullableLongType: PrimitiveType get() = rootState!!.nullableLongType
+    val NullableDoubleType: PrimitiveType get() = rootState!!.nullableDoubleType
+    val NullableBooleanType: PrimitiveType get() = rootState!!.nullableBooleanType
+    val NullableStringType: PrimitiveType get() = rootState!!.nullableStringType
+    val NullableCharType: PrimitiveType get() = rootState!!.nullableCharType
+    val NullableByteType: PrimitiveType get() = rootState!!.nullableByteType
+    val NullableShortType: PrimitiveType get() = rootState!!.nullableShortType
+    val NullableFloatType: PrimitiveType get() = rootState!!.nullableFloatType
+    val NullableUByteType: PrimitiveType get() = rootState!!.nullableUByteType
+    val NullableUShortType: PrimitiveType get() = rootState!!.nullableUShortType
+    val NullableUIntType: PrimitiveType get() = rootState!!.nullableUIntType
+    val NullableULongType: PrimitiveType get() = rootState!!.nullableULongType
+
+    /** Returns a pooled [BooleanValue] for this root scope. */
+    internal fun booleanValue(value: Boolean): BooleanValue {
+        val rs = rootState!!
+        return if (value) {
+            rs.trueValue ?: BooleanValue(true, rootScope).also { rs.trueValue = it }
+        } else {
+            rs.falseValue ?: BooleanValue(false, rootScope).also { rs.falseValue = it }
+        }
+    }
+
+    /** Returns a pooled computed [IntValue] (`literal == null`) for `-128..1023`, or a fresh instance otherwise. */
+    internal fun intValue(value: Int): IntValue {
+        if (value in -128..1023) {
+            val rs = rootState!!
+            val pool = rs.intPool ?: arrayOfNulls<IntValue>(1152).also { rs.intPool = it }
+            val idx = value + 128
+            return pool[idx] ?: IntValue(value, rootScope).also { pool[idx] = it }
+        }
+        return IntValue(value, rootScope)
+    }
+
+    /** Returns a pooled computed [LongValue] (`literal == null`) for `-16..255`, or a fresh instance otherwise. */
+    internal fun longValue(value: Long): LongValue {
+        if (value in -16L..255L) {
+            val rs = rootState!!
+            val pool = rs.longPool ?: arrayOfNulls<LongValue>(272).also { rs.longPool = it }
+            val idx = (value + 16L).toInt()
+            return pool[idx] ?: LongValue(value, rootScope).also { pool[idx] = it }
+        }
+        return LongValue(value, rootScope)
+    }
+
+    /** Returns a pooled [CharValue] for ASCII `0..127`, or a fresh instance otherwise. */
+    internal fun charValue(value: Char): CharValue {
+        val code = value.code
+        if (code in 0..127) {
+            val rs = rootState!!
+            val pool = rs.charPool ?: arrayOfNulls<CharValue>(128).also { rs.charPool = it }
+            return pool[code] ?: CharValue(value, rootScope).also { pool[code] = it }
+        }
+        return CharValue(value, rootScope)
+    }
 
     protected fun initPrimitiveTypes() {
         fun getPrimitiveClass(typeName: PrimitiveTypeName, isNullable: Boolean): ClassDefinition {
-            return rootScope.findClass("${typeName.name}${if (isNullable) "?" else ""}", isThisScopeOnly = true)?.first
+            return rootScope.findClassDef("${typeName.name}${if (isNullable) "?" else ""}", isThisScopeOnly = true)
                 ?: throw RuntimeException("Cannot find class ${typeName.name}")
         }
 
-        fun getPrimitiveType(typeName: PrimitiveTypeName, isNullable: Boolean) : PrimitiveType {
+        fun getPrimitiveType(typeName: PrimitiveTypeName, isNullable: Boolean): PrimitiveType {
             val nonNullableClass = getPrimitiveClass(typeName, isNullable = false)
             val nullableClass = getPrimitiveClass(typeName, isNullable = true)
             return PrimitiveType(
@@ -181,43 +331,45 @@ open class SymbolTable(
         }
 
         if (scopeLevel == 0) {
-            ownIntType = getPrimitiveType(PrimitiveTypeName.Int, isNullable = false)
-            ownLongType = getPrimitiveType(PrimitiveTypeName.Long, isNullable = false)
-            ownDoubleType = getPrimitiveType(PrimitiveTypeName.Double, isNullable = false)
-            ownBooleanType = getPrimitiveType(PrimitiveTypeName.Boolean, isNullable = false)
-            ownStringType = getPrimitiveType(PrimitiveTypeName.String, isNullable = false)
-            ownCharType = getPrimitiveType(PrimitiveTypeName.Char, isNullable = false)
-            ownByteType = getPrimitiveType(PrimitiveTypeName.Byte, isNullable = false)
-            ownShortType = getPrimitiveType(PrimitiveTypeName.Short, isNullable = false)
-            ownFloatType = getPrimitiveType(PrimitiveTypeName.Float, isNullable = false)
-            ownUByteType = getPrimitiveType(PrimitiveTypeName.UByte, isNullable = false)
-            ownUShortType = getPrimitiveType(PrimitiveTypeName.UShort, isNullable = false)
-            ownUIntType = getPrimitiveType(PrimitiveTypeName.UInt, isNullable = false)
-            ownULongType = getPrimitiveType(PrimitiveTypeName.ULong, isNullable = false)
-            ownNullableIntType = getPrimitiveType(PrimitiveTypeName.Int, isNullable = true)
-            ownNullableLongType = getPrimitiveType(PrimitiveTypeName.Long, isNullable = true)
-            ownNullableDoubleType = getPrimitiveType(PrimitiveTypeName.Double, isNullable = true)
-            ownNullableBooleanType = getPrimitiveType(PrimitiveTypeName.Boolean, isNullable = true)
-            ownNullableStringType = getPrimitiveType(PrimitiveTypeName.String, isNullable = true)
-            ownNullableCharType = getPrimitiveType(PrimitiveTypeName.Char, isNullable = true)
-            ownNullableByteType = getPrimitiveType(PrimitiveTypeName.Byte, isNullable = true)
-            ownNullableShortType = getPrimitiveType(PrimitiveTypeName.Short, isNullable = true)
-            ownNullableFloatType = getPrimitiveType(PrimitiveTypeName.Float, isNullable = true)
-            ownNullableUByteType = getPrimitiveType(PrimitiveTypeName.UByte, isNullable = true)
-            ownNullableUShortType = getPrimitiveType(PrimitiveTypeName.UShort, isNullable = true)
-            ownNullableUIntType = getPrimitiveType(PrimitiveTypeName.UInt, isNullable = true)
-            ownNullableULongType = getPrimitiveType(PrimitiveTypeName.ULong, isNullable = true)
+            val rs = rootState!!
+            rs.intType = getPrimitiveType(PrimitiveTypeName.Int, isNullable = false)
+            rs.longType = getPrimitiveType(PrimitiveTypeName.Long, isNullable = false)
+            rs.doubleType = getPrimitiveType(PrimitiveTypeName.Double, isNullable = false)
+            rs.booleanType = getPrimitiveType(PrimitiveTypeName.Boolean, isNullable = false)
+            rs.stringType = getPrimitiveType(PrimitiveTypeName.String, isNullable = false)
+            rs.charType = getPrimitiveType(PrimitiveTypeName.Char, isNullable = false)
+            rs.byteType = getPrimitiveType(PrimitiveTypeName.Byte, isNullable = false)
+            rs.shortType = getPrimitiveType(PrimitiveTypeName.Short, isNullable = false)
+            rs.floatType = getPrimitiveType(PrimitiveTypeName.Float, isNullable = false)
+            rs.uByteType = getPrimitiveType(PrimitiveTypeName.UByte, isNullable = false)
+            rs.uShortType = getPrimitiveType(PrimitiveTypeName.UShort, isNullable = false)
+            rs.uIntType = getPrimitiveType(PrimitiveTypeName.UInt, isNullable = false)
+            rs.uLongType = getPrimitiveType(PrimitiveTypeName.ULong, isNullable = false)
+            rs.nullableIntType = getPrimitiveType(PrimitiveTypeName.Int, isNullable = true)
+            rs.nullableLongType = getPrimitiveType(PrimitiveTypeName.Long, isNullable = true)
+            rs.nullableDoubleType = getPrimitiveType(PrimitiveTypeName.Double, isNullable = true)
+            rs.nullableBooleanType = getPrimitiveType(PrimitiveTypeName.Boolean, isNullable = true)
+            rs.nullableStringType = getPrimitiveType(PrimitiveTypeName.String, isNullable = true)
+            rs.nullableCharType = getPrimitiveType(PrimitiveTypeName.Char, isNullable = true)
+            rs.nullableByteType = getPrimitiveType(PrimitiveTypeName.Byte, isNullable = true)
+            rs.nullableShortType = getPrimitiveType(PrimitiveTypeName.Short, isNullable = true)
+            rs.nullableFloatType = getPrimitiveType(PrimitiveTypeName.Float, isNullable = true)
+            rs.nullableUByteType = getPrimitiveType(PrimitiveTypeName.UByte, isNullable = true)
+            rs.nullableUShortType = getPrimitiveType(PrimitiveTypeName.UShort, isNullable = true)
+            rs.nullableUIntType = getPrimitiveType(PrimitiveTypeName.UInt, isNullable = true)
+            rs.nullableULongType = getPrimitiveType(PrimitiveTypeName.ULong, isNullable = true)
+            rs.primitivesInitialized = true
         }
     }
 
     init {
-        if (parentScope != null || scopeLevel == 0) {
+        if (scopeLevel == 0) {
+            rootScope = this
+        } else if (parentScope != null) {
             // The root of a table is its parent's root, known already; finding it walked the whole chain.
-            rootScope = parentScope?.takeIf { scopeLevel != 0 && it.hasRootScope() }?.rootScope ?: findScope(0)
-
-            if (isInitOnCreate && scopeLevel > 1) { // user scopes
-                init()
-            }
+            val p = parentScope!!
+            rootScope = if (p.hasRootScope()) p.rootScope else findScope(0)
+            rootState = rootScope.rootState
         }
     }
 
@@ -230,33 +382,99 @@ open class SymbolTable(
             throw DuplicateIdentifierException(position = position, name = name, classifier = IdentifierClassifier.Property)
         }
 
-        log.d { "declareProperty($position, $name, ${type.descriptiveName()}, $isMutable)" }
-        propertyDeclarations[name] = typeNodeToPropertyType(type = type, isMutable = isMutable)
+        logD { "declareProperty($position, $name, ${type.descriptiveName()}, $isMutable)" }
+        val dataType = typeNodeToDataType(type)
             ?: throw SemanticException(position, "Unknown type ${type.name}")
+        ensurePropertyDeclarations()[name] = PropertyType(type = dataType, isMutable = isMutable)
+    }
+
+    internal fun declareProperty(position: SourcePosition, name: String, dataType: DataType, isMutable: Boolean) {
+        if (_propertyDeclarations?.containsKey(name) == true) {
+            throw DuplicateIdentifierException(position = position, name = name, classifier = IdentifierClassifier.Property)
+        }
+        ensurePropertyDeclarations()[name] = PropertyType(type = dataType, isMutable = isMutable)
+    }
+
+    internal fun declareAndAssignProperty(
+        position: SourcePosition,
+        name: String,
+        dataType: DataType,
+        isMutable: Boolean,
+        value: RuntimeValue,
+    ): RuntimeValueHolder {
+        val valMap = ensurePropertyValues()
+        if (valMap.containsKey(name) || _propertyDeclarations?.containsKey(name) == true) {
+            throw DuplicateIdentifierException(position = position, name = name, classifier = IdentifierClassifier.Property)
+        }
+        val valueType = value.type()
+        if (dataType !== valueType && !dataType.isCastableFrom(valueType) && dataType != valueType) {
+            throw RuntimeException("Expected type ${dataType.descriptiveName} but actual type is ${valueType.descriptiveName}")
+        }
+        val holder = RuntimeValueHolder(dataType, isMutable, value)
+        valMap[name] = holder
+        return holder
     }
 
     open fun findTypeAlias(name: String): Pair<DataType, SymbolTable>? {
-        return typeAlias[name]?.let { it to this } ?: parentScope?.findTypeAlias(name)
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            if (scope !== this && scope.hasCustomAliasLookup) {
+                return scope.findTypeAlias(name)
+            }
+            scope._typeAlias?.get(name)?.let { return it to scope }
+            scope = scope.parentScope
+        }
+        return null
     }
 
     open fun findUserTypeAlias(name: String, isThisScopeOnly: Boolean = false): Pair<UserTypeAliasDefinition, SymbolTable>? {
-        return userTypeAliases?.get(name)?.let { it to this }
-            ?: Unit.takeIf { !isThisScopeOnly }?.let { parentScope?.findUserTypeAlias(name, isThisScopeOnly) }
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            if (scope !== this && scope.hasCustomAliasLookup) {
+                return scope.findUserTypeAlias(name, isThisScopeOnly)
+            }
+            scope.userTypeAliases?.get(name)?.let { return it to scope }
+            if (isThisScopeOnly) return null
+            scope = scope.parentScope
+        }
+        return null
+    }
+
+    private fun hasAnyAliasForName(name: String): Boolean {
+        val rs = rootState
+        if (!hasCustomAliasLookup && rs != null && !rs.hasAnyTypeAliasDeclared && !rs.hasAnyUserTypeAliasDeclared) {
+            return false
+        }
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            if (scope.hasCustomAliasLookup) {
+                if (scope.findTypeAlias(name) != null || scope.findUserTypeAlias(name, isThisScopeOnly = true) != null) {
+                    return true
+                }
+            } else {
+                if (scope._typeAlias?.containsKey(name) == true) return true
+                if (scope.userTypeAliases?.containsKey(name) == true) return true
+            }
+            scope = scope.parentScope
+        }
+        return false
     }
 
     fun declareUserTypeAlias(position: SourcePosition, alias: UserTypeAliasDefinition) {
         val map = ensureUserTypeAliases()
-        if (map.containsKey(alias.name) || classDeclarations.containsKey(alias.name)) {
+        if (map.containsKey(alias.name) || _classDeclarations?.containsKey(alias.name) == true) {
             throw DuplicateIdentifierException(position, alias.name, IdentifierClassifier.TypeAlias)
         }
         map[alias.name] = alias
         if (alias.fullQualifiedName != alias.name) {
             map[alias.fullQualifiedName] = alias
         }
+        rootState?.hasAnyUserTypeAliasDeclared = true
     }
 
     internal fun putUserTypeAlias(localName: String, alias: UserTypeAliasDefinition) {
         ensureUserTypeAliases()[localName] = alias
+        rootState?.hasAnyUserTypeAliasDeclared = true
     }
 
     /**
@@ -268,6 +486,9 @@ open class SymbolTable(
         seen: MutableSet<String> = mutableSetOf(),
         protectedTypeParams: Set<String> = emptySet(),
     ): TypeNode {
+        if (!hasCustomAliasLookup && rootState?.hasAnyUserTypeAliasDeclared == false) {
+            return type
+        }
         if (type is FunctionTypeNode) {
             val newRecv = type.receiverType?.let { expandUserTypeAlias(it, seen, protectedTypeParams) }
             val newParams = type.parameterTypes?.map { expandUserTypeAlias(it, seen, protectedTypeParams) }
@@ -355,86 +576,122 @@ open class SymbolTable(
     }
 
     fun declareTypeAlias(position: SourcePosition, name: String, typeUpperBound: TypeNode?, referenceSymbolTable: SymbolTable = this) {
-        if (typeAlias.containsKey(name) || typeAlias.containsKey("$name?")) {
+        val map = ensureTypeAlias()
+        if (map.containsKey(name) || map.containsKey("$name?")) {
             throw DuplicateIdentifierException(position, name, IdentifierClassifier.TypeAlias)
         }
         val typeUpperBound = typeUpperBound ?: TypeNode(SourcePosition.NONE, "Any", null, true)
-        typeAlias[name] = SymbolTableTypeVisitCache(name).let { cache ->
+        map[name] = SymbolTableTypeVisitCache(name).let { cache ->
             referenceSymbolTable.typeNodeToDataType(typeUpperBound, visitCache = cache)!!
                 .also { result -> cache.postVisit(name, result) }
         }
-        typeAlias["$name?"] = SymbolTableTypeVisitCache("$name?").let { cache ->
+        map["$name?"] = SymbolTableTypeVisitCache("$name?").let { cache ->
             referenceSymbolTable.typeNodeToDataType(typeUpperBound.copy(isNullable = true), visitCache = cache)!!
                 .also { result -> cache.postVisit("$name?", result) }
         }
+        rootState?.hasAnyTypeAliasDeclared = true
     }
 
     fun declareTypeAliasResolution(position: SourcePosition, name: String, type: TypeNode, referenceSymbolTable: SymbolTable = this) {
         if (findTypeAlias(name) == null || findTypeAlias("$name?") == null) {
             throw RuntimeException("Type alias $name not found")
         }
-        if (typeAliasResolution.containsKey(name) || typeAliasResolution.containsKey("$name?")) {
+        val map = ensureTypeAliasResolution()
+        if (map.containsKey(name) || map.containsKey("$name?")) {
             throw DuplicateIdentifierException(position, name, IdentifierClassifier.TypeResolution)
         }
-        log.d { "declareTypeAliasResolution1($position, $name, ${type.descriptiveName()})" }
-        typeAliasResolution[name] = referenceSymbolTable.assertToDataType(type)
-        typeAliasResolution["$name?"] = referenceSymbolTable.assertToDataType(type.copy(isNullable = true))
+        logD { "declareTypeAliasResolution1($position, $name, ${type.descriptiveName()})" }
+        map[name] = referenceSymbolTable.assertToDataType(type)
+        map["$name?"] = referenceSymbolTable.assertToDataType(type.copy(isNullable = true))
     }
 
     fun declareTypeAliasResolution(position: SourcePosition, name: String, type: DataType) {
         if (findTypeAlias(name) == null || findTypeAlias("$name?") == null) {
             throw RuntimeException("Type alias $name not found")
         }
-        if (typeAliasResolution.containsKey(name) || typeAliasResolution.containsKey("$name?")) {
+        val map = ensureTypeAliasResolution()
+        if (map.containsKey(name) || map.containsKey("$name?")) {
             throw DuplicateIdentifierException(position, name, IdentifierClassifier.TypeResolution)
         }
-        log.d { "declareTypeAliasResolution2($position, $name, ${type.descriptiveName})" }
-        typeAliasResolution[name] = type
-        typeAliasResolution["$name?"] = type.copyOf(isNullable = true)
+        logD { "declareTypeAliasResolution2($position, $name, ${type.descriptiveName})" }
+        map[name] = type
+        map["$name?"] = type.copyOf(isNullable = true)
     }
 
     internal fun replaceTypeAliasResolution(name: String, type: DataType) {
-        typeAliasResolution[name] = type
-        typeAliasResolution["$name?"] = type.copyOf(isNullable = true)
+        val map = ensureTypeAliasResolution()
+        map[name] = type
+        map["$name?"] = type.copyOf(isNullable = true)
     }
 
     fun findTypeAliasResolution(name: String): DataType? {
-        return typeAliasResolution[name] ?: parentScope?.findTypeAliasResolution(name)
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            scope._typeAliasResolution?.get(name)?.let { return it }
+            scope = scope.parentScope
+        }
+        return null
     }
 
-    fun assertToDataType(type: TypeNode, visitCache: SymbolTableTypeVisitCache = SymbolTableTypeVisitCache()): DataType {
-        val isCacheCreator = visitCache.isEmpty
+    fun assertToDataType(type: TypeNode, visitCache: SymbolTableTypeVisitCache? = null): DataType {
+        val isCacheCreator = visitCache != null && visitCache.isEmpty
 
         return typeNodeToDataType(type, visitCache)
             ?.also {
                 if (isCacheCreator) {
-                    visitCache.throwErrorIfThereIsUnprocessedRepeatedType()
+                    visitCache!!.throwErrorIfThereIsUnprocessedRepeatedType()
                 }
             }
             ?: throw UnknownTypeException(type.descriptiveName())
     }
 
-    /**
-     * Types made of built-in classes alone, resolved, by how they are written, with the classes their names found:
-     * `List<Int>` resolves alike wherever it is written, and resolving builds the class's whole hierarchy. Kept in the
-     * root scope, opened by [openTypeCache] once the built-ins are complete; a hit is used only where the names find
-     * the same classes.
-     */
-    private val resolvedBuiltinTypes = HashMap<String, Pair<List<ClassDefinition>, DataType>>()
-
-    private var isTypeCacheOpen = false
-
-    private val builtinResolvers = HashMap<ClassDefinition, ClassMemberResolver>()
-
     /** The resolver of built-in [clazz]'s members, made once per root scope once the type cache is open. */
     internal fun builtinResolver(clazz: ClassDefinition, make: () -> ClassMemberResolver): ClassMemberResolver {
-        if (!hasRootScope() || !rootScope.isTypeCacheOpen) return make()
-        return rootScope.builtinResolvers.getOrPut(clazz, make)
+        val rs = rootState ?: return make()
+        if (!rs.isTypeCacheOpen) return make()
+        return rs.builtinResolvers.getOrPut(clazz, make)
+    }
+
+    /** Cached resolver for `(clazz, typeArguments)` on the root scope once the type cache is open. */
+    internal fun parameterizedResolver(
+        clazz: ClassDefinition,
+        typeArguments: List<TypeNode>,
+        make: () -> ClassMemberResolver,
+    ): ClassMemberResolver {
+        val rs = rootState ?: return make()
+        if (!rs.isTypeCacheOpen) return make()
+        return rs.parameterizedResolvers.getOrPut(ResolverCacheKey(clazz, typeArguments), make)
+    }
+
+    /** Runtime resolver cached by concrete `(clazz, DataType arguments)` on the root scope; cleared on reset. */
+    internal fun runtimeMemberResolver(
+        clazz: ClassDefinition,
+        typeArguments: List<DataType>,
+        make: () -> ClassMemberResolver,
+    ): ClassMemberResolver {
+        val rs = rootState ?: return make()
+        if (!rs.isTypeCacheOpen) return make()
+        return rs.runtimeMemberResolvers.getOrPut(RuntimeTypeCacheKey(clazz, typeArguments), make)
+    }
+
+    /** Runtime [ObjectType] cached by concrete `(clazz, DataType arguments)` on the root scope; cleared on reset. */
+    internal fun runtimeObjectType(
+        clazz: ClassDefinition,
+        typeArguments: List<DataType>,
+        make: () -> ObjectType,
+    ): ObjectType {
+        val rs = rootState ?: return make()
+        if (!rs.isTypeCacheOpen) return make()
+        return rs.runtimeObjectTypes.getOrPut(RuntimeTypeCacheKey(clazz, typeArguments), make)
+    }
+
+    internal fun clearPerRunCaches() {
+        rootState?.clearPerRunCaches(rootScope)
     }
 
     /** Lets this root scope keep resolved built-in types: its built-in classes are complete. */
     internal fun openTypeCache() {
-        isTypeCacheOpen = true
+        rootState?.isTypeCacheOpen = true
     }
 
     /** The classes [type]'s names find, in order, where every one is a built-in class and none a type parameter. */
@@ -442,23 +699,68 @@ open class SymbolTable(
         if (type is FunctionTypeNode) return false
         if (type.name == "*") return true
         val lookupName = type.transformedRefName ?: type.name
-        if (findTypeAlias(lookupName) != null || findTypeAlias("$lookupName?") != null) return false
-        if (findUserTypeAlias(lookupName) != null) return false
+        if (hasAnyAliasForName(lookupName)) return false
+        if (type.transformedRefName != null && hasAnyAliasForName(type.name)) return false
         val (clazz, scope) = findClass(lookupName) ?: return false
         if (scope.scopeLevel != 0) return false
         into += clazz
-        return type.arguments.orEmpty().all { builtinClassesOf(it, into) }
+        val args = type.arguments ?: return true
+        for (i in args.indices) {
+            if (!builtinClassesOf(args[i], into)) return false
+        }
+        return true
     }
 
-    fun typeNodeToDataType(type: TypeNode, visitCache: SymbolTableTypeVisitCache = SymbolTableTypeVisitCache()): DataType? {
-        if (!visitCache.isEmpty || !hasRootScope() || !rootScope.isTypeCacheOpen) return resolveTypeNode(type, visitCache)
+    fun typeNodeToDataType(type: TypeNode, visitCache: SymbolTableTypeVisitCache? = null): DataType? {
+        val cacheEmpty = visitCache == null || visitCache.isEmpty
+        val rs = rootState
+        if (cacheEmpty && type !is FunctionTypeNode && type.arguments == null) {
+            if (rs != null && rs.primitivesInitialized && type.transformedRefName == null) {
+                val prim = type.toPrimitiveDataType(this)
+                if (prim != null && !hasAnyAliasForName(type.name)) {
+                    return prim
+                }
+            }
+            if (rs != null && rs.isTypeCacheOpen && type.name != "*" && type.name != "<Repeated>") {
+                val lookupName = type.transformedRefName ?: type.name
+                if (!hasAnyAliasForName(lookupName) && (type.transformedRefName == null || !hasAnyAliasForName(type.name))) {
+                    val clazz = findClassDef(lookupName)
+                    if (clazz != null && clazz.typeParameters.isEmpty()) {
+                        val cached = if (type.isNullable) clazz.cachedNullableType else clazz.cachedNonNullableType
+                        if (cached != null) return cached
+                        if (clazz.isInInterpreter) {
+                            val resolved = resolveObjectType(clazz, null, type.isNullable, visitCache = null)
+                            if (type.isNullable) {
+                                clazz.cachedNullableType = resolved
+                            } else {
+                                clazz.cachedNonNullableType = resolved
+                            }
+                            return resolved
+                        }
+                    }
+                }
+            }
+        }
+        if (!cacheEmpty || rs == null || !rs.isTypeCacheOpen) {
+            return resolveTypeNodeWithAutoCache(type, visitCache)
+        }
         val classes = ArrayList<ClassDefinition>(2)
-        if (!builtinClassesOf(type, classes)) return resolveTypeNode(type, visitCache)
+        if (!builtinClassesOf(type, classes)) return resolveTypeNodeWithAutoCache(type, visitCache)
         val key = type.descriptiveName()
-        rootScope.resolvedBuiltinTypes[key]?.let { (found, resolved) ->
+        rs.resolvedBuiltinTypes[key]?.let { (found, resolved) ->
             if (found.size == classes.size && found.indices.all { found[it] === classes[it] }) return resolved
         }
-        return resolveTypeNode(type, visitCache)?.also { rootScope.resolvedBuiltinTypes[key] = classes to it }
+        return resolveTypeNodeWithAutoCache(type, visitCache)?.also { rs.resolvedBuiltinTypes[key] = classes to it }
+    }
+
+    private fun resolveTypeNodeWithAutoCache(type: TypeNode, visitCache: SymbolTableTypeVisitCache?): DataType? {
+        if (visitCache != null) {
+            return resolveTypeNode(type, visitCache)
+        }
+        val created = SymbolTableTypeVisitCache()
+        return resolveTypeNode(type, created)?.also {
+            created.throwErrorIfThereIsUnprocessedRepeatedType()
+        }
     }
 
     private fun resolveTypeNode(type: TypeNode, visitCache: SymbolTableTypeVisitCache): DataType? {
@@ -467,7 +769,6 @@ open class SymbolTable(
         }
 
         if (type.name == "<Repeated>") {
-//            return assertToDataType(type.arguments!!.first(), visitCache)
             return RepeatedType(type.arguments!!.first().name, type.arguments!!.first().name.endsWith("?"))
         }
 
@@ -477,11 +778,14 @@ open class SymbolTable(
             }
         }
 
-        val alias = findTypeAlias("${type.name}${if (type.isNullable) "?" else ""}")
-        if (alias != null) {
-            return (findTypeAliasResolution("${type.name}${if (type.isNullable) "?" else ""}")
-                ?: TypeParameterType(type.name, type.isNullable, alias.first)).also {
-                visitCache.postVisit(type, it)
+        if (hasCustomAliasLookup || rootState?.hasAnyTypeAliasDeclared != false) {
+            val aliasKey = if (type.isNullable) "${type.name}?" else type.name
+            val alias = findTypeAlias(aliasKey)
+            if (alias != null) {
+                return (findTypeAliasResolution(aliasKey)
+                    ?: TypeParameterType(type.name, type.isNullable, alias.first)).also {
+                    visitCache.postVisit(type, it)
+                }
             }
         }
         val expandedType = expandUserTypeAlias(type)
@@ -499,7 +803,7 @@ open class SymbolTable(
         type.toPrimitiveDataType(rootScope)?.let { return it }
 
         val lookupName = type.transformedRefName ?: type.name
-        val clazz = findClass(lookupName)?.first ?: return null
+        val clazz = findClassDef(lookupName) ?: return null
         if (type.transformedRefName == null && clazz.fullQualifiedName != type.name) {
             type.transformedRefName = clazz.fullQualifiedName
         }
@@ -508,86 +812,85 @@ open class SymbolTable(
         if (clazz.typeParameters.size != (type.arguments?.size ?: 0)) {
             throw RuntimeException("Number of type arguments (${type.arguments?.size ?: 0}) does not match with number of type parameters ${clazz.typeParameters.size} of class ${clazz.fullQualifiedName}")
         }
-        val typeArgumentMap = clazz.typeParameters.withIndex().associate { it.value.name to type.arguments!![it.index] }
-        type.arguments?.forEachIndexed { index, it ->
-            if (it.name == TypeNode.IGNORE.name || it.name == "*") {
-                return@forEachIndexed
-            }
+        val typeArgs = type.arguments
+        if (typeArgs != null && typeArgs.isNotEmpty()) {
+            val typeArgumentMap = clazz.typeParameters.withIndex().associate { it.value.name to typeArgs[it.index] }
+            typeArgs.forEachIndexed { index, it ->
+                if (it.name == TypeNode.IGNORE.name || it.name == "*") {
+                    return@forEachIndexed
+                }
 
-            val declVar = clazz.typeParameters[index].variance
-            if (it.variance != TypeVariance.INVARIANT && declVar != TypeVariance.INVARIANT && it.variance != declVar) {
-                throw SemanticException(
-                    it.position,
-                    "Projection `${it.variance.name.lowercase()}` conflicts with declaration-site `${declVar.name.lowercase()}` variance of type parameter `${clazz.typeParameters[index].name}` in `${clazz.fullQualifiedName}`",
-                )
-            }
+                val declVar = clazz.typeParameters[index].variance
+                if (it.variance != TypeVariance.INVARIANT && declVar != TypeVariance.INVARIANT && it.variance != declVar) {
+                    throw SemanticException(
+                        it.position,
+                        "Projection `${it.variance.name.lowercase()}` conflicts with declaration-site `${declVar.name.lowercase()}` variance of type parameter `${clazz.typeParameters[index].name}` in `${clazz.fullQualifiedName}`",
+                    )
+                }
 
-            // TODO refactor this repeated logic
-            val upperBound = clazz.typeParameters[index].typeUpperBound?.resolveGenericParameterTypeArguments(typeArgumentMap) ?: TypeNode(SourcePosition.NONE, "Any", null, true)
-            if (!(typeNodeToDataType(upperBound, visitCache.copy()) ?: return null).isAssignableFrom(typeNodeToDataType(it, visitCache.copy()) ?: return null)) {
-                throw RuntimeException("Type argument ${it.descriptiveName()} is out of bound (${upperBound.descriptiveName()})")
+                val upperBound = clazz.typeParameters[index].typeUpperBound?.resolveGenericParameterTypeArguments(typeArgumentMap) ?: TypeNode(SourcePosition.NONE, "Any", null, true)
+                if (!(typeNodeToDataType(upperBound, visitCache.copy()) ?: return null).isAssignableFrom(typeNodeToDataType(it, visitCache.copy()) ?: return null)) {
+                    throw RuntimeException("Type argument ${it.descriptiveName()} is out of bound (${upperBound.descriptiveName()})")
+                }
             }
         }
 
         val inputType = type
-        val type = resolveObjectType(clazz, type.arguments, type.isNullable, visitCache = visitCache)
-        if (type!!.clazz != clazz) {
+        val resolved = resolveObjectType(clazz, typeArgs, type.isNullable, visitCache = visitCache)
+        if (resolved.clazz != clazz) {
             throw RuntimeException("genericResolver.genericResolutions is wrong")
         }
 
-        return type.also { visitCache.postVisit(inputType, it) }
-//        return ObjectType(
-//            clazz = clazz,
-//            arguments = type.arguments?.map { assertToDataType(it) } ?: emptyList(),
-//            isNullable = type.isNullable
-//        )
+        return resolved.also { visitCache.postVisit(inputType, it) }
     }
 
-    fun resolveObjectType(clazz: ClassDefinition, typeArguments: List<TypeNode>?, isNullable: Boolean, upToIndex: Int = -1, visitCache: SymbolTableTypeVisitCache = SymbolTableTypeVisitCache()): ObjectType {
-        val genericResolver = ClassMemberResolver.create(this, clazz, typeArguments ?: emptyList())!!
-//        var superType: ObjectType? = null
-//        genericResolver.genericResolutions.forEachIndexed { index, resolutions ->
-//            if (upToIndex >= 0 && index > upToIndex) return superType
-//            val clazz = resolutions.first
-//            superType = ObjectType(
-//                clazz = clazz,
-//                arguments = clazz.typeParameters.map { tp ->
-//                    val argument = resolutions.second[tp.name]!!
-//                    assertToDataType(argument)
-//                },
-//                isNullable = isNullable,
-//                superType = superType
-//            )
-//        }
-//        return superType
+    fun resolveObjectType(
+        clazz: ClassDefinition,
+        typeArguments: List<TypeNode>?,
+        isNullable: Boolean,
+        upToIndex: Int = -1,
+        visitCache: SymbolTableTypeVisitCache? = null,
+    ): ObjectType {
+        val rs = rootState
+        if (typeArguments.isNullOrEmpty() && clazz.typeParameters.isEmpty() && (visitCache == null || visitCache.isEmpty) && rs != null && rs.isTypeCacheOpen && clazz.isInInterpreter) {
+            val cached = if (isNullable) clazz.cachedNullableType else clazz.cachedNonNullableType
+            if (cached != null) return cached
+        }
+        val effectiveArgs = if (typeArguments.isNullOrEmpty() && clazz.typeParameters.isEmpty()) null else typeArguments ?: emptyList()
+        val genericResolver = ClassMemberResolver.create(this, clazz, effectiveArgs)!!
+        val effectiveCache = visitCache ?: SymbolTableTypeVisitCache()
 
-//        val visitedTypes = mutableSetOf<String>()
-
-        fun resolve(type: ClassDefinition, visitCache: SymbolTableTypeVisitCache): ObjectType {
+        fun resolve(type: ClassDefinition, cache: SymbolTableTypeVisitCache): ObjectType {
             val resolution = genericResolver.genericResolutionsByTypeName[type.fullQualifiedName]!!
-            visitCache.preVisit(type)
-//            log.v { "resolve visit ${type.name}" }
-//            log.v { "resolve visited = ${visitedTypes}" }
-            val argVariances = type.typeParameters.map { tp ->
-                resolution[tp.name]?.variance ?: TypeVariance.INVARIANT
+            cache.preVisit(type)
+            val argVariances = if (type.typeParameters.isEmpty()) {
+                emptyList()
+            } else {
+                type.typeParameters.map { tp ->
+                    resolution[tp.name]?.variance ?: TypeVariance.INVARIANT
+                }
             }
-            return ObjectType(
-                clazz = type,
-                arguments = type.typeParameters.map { tp ->
+            val resolvedArgs = if (type.typeParameters.isEmpty()) {
+                emptyList()
+            } else {
+                type.typeParameters.map { tp ->
                     val argument = resolution[tp.name]!!
-                    assertToDataType(argument, visitCache.copy())
-                },
-                isNullable = isNullable,
-                superTypes = (listOfNotNull(type.superClass) + type.superInterfaces)
+                    assertToDataType(argument, cache.copy())
+                }
+            }
+            val resolvedSuperTypes: List<ObjectType> = if (type.superClass == null && type.superInterfaces.isEmpty()) {
+                emptyList()
+            } else {
+                (listOfNotNull(type.superClass) + type.superInterfaces)
                     .flatMap {
-                        if (visitCache.isVisited(it)) {
+                        if (cache.isVisited(it)) {
                             return@flatMap emptyList()
                         }
-                        log.v { "resolve ${it.fullQualifiedName} from ${type.fullQualifiedName}" }
-                        val superType = resolve(it, visitCache.copy())
-                        log.v { "superType ${superType.descriptiveName} with super types ${superType.superTypes}" }
+                        logV { "resolve ${it.fullQualifiedName} from ${type.fullQualifiedName}" }
+                        val superType = resolve(it, cache.copy())
+                        logV { "superType ${superType.descriptiveName} with super types ${superType.superTypes}" }
                         listOf(superType) + superType.superTypes
-                     }
+                    }
                     .groupBy { it.name }
                     .mapValues {
                         it.value.indices.forEach { i ->
@@ -599,18 +902,31 @@ open class SymbolTable(
                         }
                         it.value.first()
                     }
-                    .values.toList(),
+                    .values.toList()
+            }
+            return ObjectType(
+                clazz = type,
+                arguments = resolvedArgs,
+                isNullable = isNullable,
+                superTypes = resolvedSuperTypes,
                 argumentVariances = if (argVariances.any { it != TypeVariance.INVARIANT }) argVariances else emptyList(),
             ).also {
-                visitCache.postVisit(type, it)
+                cache.postVisit(type, it)
             }
         }
 
-        val isCacheCreator = visitCache.isEmpty
+        val isCacheCreator = visitCache == null || effectiveCache.isEmpty
 
-        return resolve(clazz, visitCache).also {
+        return resolve(clazz, effectiveCache).also { result ->
             if (isCacheCreator) {
-                visitCache.throwErrorIfThereIsUnprocessedRepeatedType()
+                effectiveCache.throwErrorIfThereIsUnprocessedRepeatedType()
+            }
+            if (typeArguments.isNullOrEmpty() && clazz.typeParameters.isEmpty() && rs != null && rs.isTypeCacheOpen && clazz.isInInterpreter) {
+                if (isNullable) {
+                    clazz.cachedNullableType = result
+                } else {
+                    clazz.cachedNonNullableType = result
+                }
             }
         }
     }
@@ -624,8 +940,8 @@ open class SymbolTable(
         if (!hasProperty(name = name, true)) {
             throw RuntimeException("No such property `$name`")
         }
-        propertyDeclarations.remove(name)
-        propertyValues.remove(name)
+        _propertyDeclarations?.remove(name)
+        _propertyValues?.remove(name)
     }
 
     fun undeclarePropertyByDeclaredName(declaredName: String) {
@@ -636,15 +952,15 @@ open class SymbolTable(
      * Only use in SemanticAnalyzer
      */
     fun declarePropertyOwner(name: String, owner: String, extensionPropertyRef: String? = null) {
-        log.d { "declarePropertyOwner($name, $owner, $extensionPropertyRef)" }
-        propertyOwners[name] = PropertyOwnerInfo(ownerRefName = owner, extensionPropertyRef = extensionPropertyRef)
+        logD { "declarePropertyOwner($name, $owner, $extensionPropertyRef)" }
+        ensurePropertyOwners()[name] = PropertyOwnerInfo(ownerRefName = owner, extensionPropertyRef = extensionPropertyRef)
     }
 
     /**
      * Only use in SemanticAnalyzer
      */
     fun declareFunctionOwner(name: String, function: FunctionDeclarationNode, owner: String) {
-        functionOwners[functionNameTransform(name, function)] = owner
+        ensureFunctionOwners()[functionNameTransform(name, function)] = owner
     }
 
     /**
@@ -653,48 +969,72 @@ open class SymbolTable(
      * @param name use transformed name
      */
     fun findPropertyOwner(name: String): PropertyOwnerInfo? {
-        if (propertyOwners.containsKey(name)) {
-            return propertyOwners[name]
-        } else {
-            return parentScope?.findPropertyOwner(name)
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            val map = scope._propertyOwners
+            if (map != null && map.containsKey(name)) {
+                return map[name]
+            }
+            scope = scope.parentScope
         }
+        return null
     }
 
     /**
      * Only use in SemanticAnalyzer
      */
     fun findFunctionOwner(name: String): String? {
-        if (functionOwners.containsKey(name)) {
-            return functionOwners[name]
-        } else {
-            return parentScope?.findFunctionOwner(name)
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            val map = scope._functionOwners
+            if (map != null && map.containsKey(name)) {
+                return map[name]
+            }
+            scope = scope.parentScope
         }
+        return null
     }
 
     fun assign(name: String, value: RuntimeValue): Boolean {
-        if (propertyDeclarations.containsKey(name)) {
-            val type = propertyDeclarations[name]!!
-//            if (!type.isMutable && propertyValues.containsKey(name)) {
-//                throw RuntimeException("val cannot be reassigned")
-//            }
-            if (!type.type.isCastableFrom(value.type()) && type.type != value.type()) {
-                throw RuntimeException("Expected type ${type.type.descriptiveName} but actual type is ${value.type().descriptiveName}")
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            val existing = scope._propertyValues?.get(name)
+            if (existing != null) {
+                if (existing is RuntimeValueHolder) {
+                    existing.assign(value = value)
+                } else {
+                    val valueType = value.type()
+                    val propType = existing.type
+                    if (propType !== valueType && !propType.isCastableFrom(valueType) && propType != valueType) {
+                        throw RuntimeException("Expected type ${propType.descriptiveName} but actual type is ${valueType.descriptiveName}")
+                    }
+                    existing.assign(value = value)
+                }
+                return true
             }
-            propertyValues.getOrPut(name) { RuntimeValueHolder(type.type, type.isMutable, null) }.assign(value = value)
-            return true
-        } else if (parentScope?.assign(name, value) == true) {
-            return true
-        } else {
-            throw RuntimeException("The variable `$name` has not been declared")
+            val propType = scope._propertyDeclarations?.get(name)
+            if (propType != null) {
+                val valueType = value.type()
+                if (propType.type !== valueType && !propType.type.isCastableFrom(valueType) && propType.type != valueType) {
+                    throw RuntimeException("Expected type ${propType.type.descriptiveName} but actual type is ${valueType.descriptiveName}")
+                }
+                val holder = RuntimeValueHolder(propType.type, propType.isMutable, value)
+                scope.ensurePropertyValues()[name] = holder
+                return true
+            }
+            scope = scope.parentScope
         }
+        throw RuntimeException("The variable `$name` has not been declared")
     }
 
     fun hasAssignedInThisScope(name: String): Boolean {
-        return propertyValues[name] != null
+        return _propertyValues?.get(name) != null
     }
 
     open fun getPropertyTypeOrNull(name: String, isThisScopeOnly: Boolean = false): Pair<PropertyType, SymbolTable>? {
-        return (propertyDeclarations[name]?.let { it to this }
+        val local = _propertyDeclarations?.get(name)
+            ?: _propertyValues?.get(name)?.let { PropertyType(it.type, (it as? RuntimeValueHolder)?.isMutable ?: true) }
+        return (local?.let { it to this }
             ?: Unit.takeIf { !isThisScopeOnly }?.let { parentScope?.getPropertyTypeOrNull(name) })
             ?.let { result ->
                 if (result.first.type is TypeParameterType) {
@@ -712,41 +1052,71 @@ open class SymbolTable(
     }
 
     fun read(name: String, isThisScopeOnly: Boolean = false): RuntimeValue {
-        if (propertyValues[name] == null && propertyDeclarations.containsKey(name)) {
-            // `var w: Int` read before it is given a value: a failure of the script, where it reads it.
-            throw IllegalStateException("`${name.substringBefore('/')}` has no value yet: give it one before reading it")
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            val holder = scope._propertyValues?.get(name)
+            if (holder != null) {
+                return holder.read()
+            }
+            if (scope._propertyDeclarations?.containsKey(name) == true) {
+                // `var w: Int` read before it is given a value: a failure of the script, where it reads it.
+                throw IllegalStateException("`${name.substringBefore('/')}` has no value yet: give it one before reading it")
+            }
+            if (isThisScopeOnly) break
+            scope = scope.parentScope
         }
-        return propertyValues[name]?.read()
-            ?: Unit.takeIf { !isThisScopeOnly }?.let { parentScope?.read(name) }
-            ?: throw RuntimeException("The variable `$name` has not been declared")
+        throw RuntimeException("The variable `$name` has not been declared")
     }
 
     fun putPropertyHolder(name: String, isMutable: Boolean, holder: RuntimeValueAccessor) {
-        if (propertyValues.containsKey(name)) {
+        val valMap = ensurePropertyValues()
+        if (valMap.containsKey(name)) {
             throw RuntimeException("Property `$name` has already been defined")
         }
-        propertyDeclarations[name] = PropertyType(holder.type, isMutable)
-        propertyValues[name] = holder
+        ensurePropertyDeclarations()[name] = PropertyType(holder.type, isMutable)
+        valMap[name] = holder
+    }
+
+    internal fun putRuntimePropertyHolder(name: String, holder: RuntimeValueAccessor) {
+        val valMap = ensurePropertyValues()
+        if (valMap.containsKey(name) || _propertyDeclarations?.containsKey(name) == true) {
+            throw RuntimeException("Property `$name` has already been defined")
+        }
+        valMap[name] = holder
     }
 
     internal fun replacePropertyHolder(name: String, isMutable: Boolean, holder: RuntimeValueAccessor) {
-        propertyDeclarations[name] = PropertyType(holder.type, isMutable)
-        propertyValues[name] = holder
+        ensurePropertyValues()[name] = holder
     }
 
     fun getPropertyHolder(name: String, isThisScopeOnly: Boolean = false): RuntimeValueAccessor {
-        return propertyValues[name]
-            ?: Unit.takeIf { !isThisScopeOnly }?.let { parentScope?.getPropertyHolder(name) }
-            ?: throw RuntimeException("The variable `$name` has not been declared")
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            scope._propertyValues?.get(name)?.let { return it }
+            if (isThisScopeOnly) break
+            scope = scope.parentScope
+        }
+        throw RuntimeException("The variable `$name` has not been declared")
+    }
+
+    internal fun getPropertyHolderOrNull(name: String, isThisScopeOnly: Boolean = false): RuntimeValueAccessor? {
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            scope._propertyValues?.get(name)?.let { return it }
+            if (isThisScopeOnly) return null
+            scope = scope.parentScope
+        }
+        return null
     }
 
     /** The names a script can write here: of the properties, functions and classes declared in this scope or around it. */
     fun declaredNames(): Set<String> = buildSet {
         var scope: SymbolTable? = this@SymbolTable
         while (scope != null) {
-            scope.propertyDeclarations.keys.mapTo(this) { it.substringBefore('/') }
-            scope.functionDeclarations.values.mapTo(this) { it.name }
-            scope.classDeclarations.keys.mapTo(this) { it.substringAfterLast('.') }
+            scope._propertyDeclarations?.keys?.mapTo(this) { it.substringBefore('/') }
+            scope._propertyValues?.keys?.mapTo(this) { it.substringBefore('/') }
+            scope.functionDeclarations?.values?.mapTo(this) { it.name }
+            scope._classDeclarations?.keys?.mapTo(this) { it.substringAfterLast('.') }
             scope = scope.parentScope
         }
     }
@@ -755,8 +1125,8 @@ open class SymbolTable(
     fun typeNames(): Set<String> = buildSet {
         var scope: SymbolTable? = this@SymbolTable
         while (scope != null) {
-            scope.classDeclarations.keys.mapTo(this) { it.substringAfterLast('.') }
-            scope.typeAlias.keys.filterTo(this) { !it.endsWith("?") }
+            scope._classDeclarations?.keys?.mapTo(this) { it.substringAfterLast('.') }
+            scope._typeAlias?.keys?.filterTo(this) { !it.endsWith("?") }
             scope.userTypeAliases?.keys?.mapTo(this) { it.substringAfterLast('.') }
             scope = scope.parentScope
         }
@@ -776,20 +1146,20 @@ open class SymbolTable(
         }
         var scope: SymbolTable? = this@SymbolTable
         while (scope != null) {
-            scope.extensionFunctionDeclarations.values
-                .filter { (receiver, _) -> runCatching { receiver.isConvertibleFrom(type) }.getOrDefault(false) }
-                .mapTo(this) { it.second.name }
-            scope.extensionProperties.values
-                .filter { property ->
+            scope.extensionFunctionDeclarations?.values
+                ?.filter { (receiver, _) -> runCatching { receiver.isConvertibleFrom(type) }.getOrDefault(false) }
+                ?.mapTo(this) { it.second.name }
+            scope.extensionProperties?.values
+                ?.filter { property ->
                     runCatching { property.receiverType?.let { typeNodeToDataType(it) }?.isConvertibleFrom(type) == true }.getOrDefault(false)
                 }
-                .mapTo(this) { it.declaredName }
+                ?.mapTo(this) { it.declaredName }
             scope = scope.parentScope
         }
     }
 
     open fun hasProperty(name: String, isThisScopeOnly: Boolean = false): Boolean {
-        val thisScopeResult = propertyDeclarations.containsKey(name)
+        val thisScopeResult = (_propertyValues?.containsKey(name) == true) || (_propertyDeclarations?.containsKey(name) == true)
         if (isThisScopeOnly) {
             return thisScopeResult
         }
@@ -798,26 +1168,42 @@ open class SymbolTable(
 
     fun declareFunction(position: SourcePosition, name: String, node: FunctionDeclarationNode): String {
         val functionSignature = functionNameTransform(name = name, function = node)
-        if (functionDeclarations.containsKey(functionSignature)) {
+        val map = ensureFunctionDeclarations()
+        if (map.containsKey(functionSignature)) {
             throw DuplicateIdentifierException(position = position, name = name, classifier = IdentifierClassifier.Function)
         }
-//        log.v(Exception()) { "Register $functionSignature at $scopeLevel" }
-        functionDeclarations[functionSignature] = node
+        map[functionSignature] = node
         return functionSignature
     }
 
     fun findFunction(name: String, isThisScopeOnly: Boolean = false): Pair<FunctionDeclarationNode, SymbolTable>? {
-        return functionDeclarations[name]?.let { it  to this }
-            ?: Unit.takeIf { !isThisScopeOnly }?.let { parentScope?.findFunction(name) }
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            scope.functionDeclarations?.get(name)?.let { return it to scope }
+            if (isThisScopeOnly) return null
+            scope = scope.parentScope
+        }
+        return null
+    }
+
+    internal fun findFunctionNode(name: String, isThisScopeOnly: Boolean = false): FunctionDeclarationNode? {
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            scope.functionDeclarations?.get(name)?.let { return it }
+            if (isThisScopeOnly) return null
+            scope = scope.parentScope
+        }
+        return null
     }
 
     fun declareExtensionFunction(position: SourcePosition, name: String, node: FunctionDeclarationNode, receiverType: DataType? = null): String {
         val functionSignature = functionNameTransform(name = name, function = node)
-        if (extensionFunctionDeclarations.containsKey(functionSignature)) {
+        val map = ensureExtensionFunctionDeclarations()
+        if (map.containsKey(functionSignature)) {
             throw DuplicateIdentifierException(position = position, name = name, classifier = IdentifierClassifier.Function)
         }
-        log.v { "declareExtensionFunction($position, $name, ${node.receiver?.let { "$it." } ?: ""}${node.name})" }
-        val receiverType = receiverType ?: run {
+        logV { "declareExtensionFunction($position, $name, ${node.receiver?.let { "$it." } ?: ""}${node.name})" }
+        val resolvedReceiverType = receiverType ?: run {
             val dedicatedSymbolTable = if (node.typeParameters.isNotEmpty()) {
                 createTempSymbolTable().also { symbolTable ->
                     node.typeParameters.forEach {
@@ -831,26 +1217,40 @@ open class SymbolTable(
                 node.receiverType ?: throw RuntimeException("Extension function `$name` has no receiver")
             )
         }
-        extensionFunctionDeclarations[functionSignature] = receiverType to node
+        map[functionSignature] = resolvedReceiverType to node
         return functionSignature
     }
 
     fun findExtensionFunction(transformedName: String, isThisScopeOnly: Boolean = false): FunctionDeclarationNode? {
-        return findExtensionFunctionWithReceiver(transformedName, isThisScopeOnly)?.let { it.second }
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            scope.extensionFunctionDeclarations?.get(transformedName)?.let { return it.second }
+            if (isThisScopeOnly) return null
+            scope = scope.parentScope
+        }
+        return null
     }
 
     fun findExtensionFunctionWithReceiver(transformedName: String, isThisScopeOnly: Boolean = false): Pair<DataType, FunctionDeclarationNode>? {
-        return extensionFunctionDeclarations[transformedName]
-            ?: Unit.takeIf { !isThisScopeOnly }?.let { parentScope?.findExtensionFunctionWithReceiver(transformedName) }
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            scope.extensionFunctionDeclarations?.get(transformedName)?.let { return it }
+            if (isThisScopeOnly) return null
+            scope = scope.parentScope
+        }
+        return null
     }
 
     fun findExtensionFunctionsByDeclaredName(receiver: TypeNode, declaredName: String, isThisScopeOnly: Boolean = false): Collection<FunctionDeclarationNode> {
-        return extensionFunctionDeclarations.filter { it.value.first.name == receiver.name && it.value.second.name == declaredName }.values.map { it.second } + // TODO handle generics
+        val local = extensionFunctionDeclarations?.filter { it.value.first.name == receiver.name && it.value.second.name == declaredName }?.values?.map { it.second }
+            ?: emptyList()
+        return local +
             (Unit.takeIf { !isThisScopeOnly }?.let { parentScope?.findExtensionFunctionsByDeclaredName(receiver, declaredName, isThisScopeOnly) } ?: emptyList())
     }
 
     fun declareExtensionProperty(position: SourcePosition, transformedName: String, extensionProperty: ExtensionProperty) {
-        if (extensionProperties.containsKey(transformedName)) {
+        val map = ensureExtensionProperties()
+        if (map.containsKey(transformedName)) {
             throw DuplicateIdentifierException(position = position, name = transformedName, classifier = IdentifierClassifier.Property)
         }
         if (extensionProperty.typeNode == null) {
@@ -862,7 +1262,7 @@ open class SymbolTable(
             extensionProperty.receiverType = extensionProperty.receiver.toTypeNode("")
         }
         val receiverType = extensionProperty.receiverType!!
-        val receiverClass = findClass(receiverType.name)?.first ?: throw RuntimeException("Class `${receiverType.name}` not found")
+        val receiverClass = findClassDef(receiverType.name) ?: throw RuntimeException("Class `${receiverType.name}` not found")
         if (receiverClass.typeParameters.size != (receiverType.arguments?.size ?: 0)) {
             throw RuntimeException("Number of type parameters of class `${receiverType.name}` mismatch")
         }
@@ -887,7 +1287,7 @@ open class SymbolTable(
             throw DuplicateIdentifierException(position = position, name = extensionProperty.declaredName, classifier = IdentifierClassifier.Property)
         }
         val resolvedReceiverType = extensionProperty.receiverType!!.resolveGenericParameterTypeToUpperBound(extensionTypeParameters)
-        if (extensionProperties.any {
+        if (map.any {
             val existingResolvedReceiverType = it.value.receiverType!!.resolveGenericParameterTypeToUpperBound(it.value.typeParameters.toTypeParameterNodes())
             existingResolvedReceiverType.name == resolvedReceiverType.name &&
             existingResolvedReceiverType.arguments?.withIndex()?.all {
@@ -898,30 +1298,36 @@ open class SymbolTable(
         }) {
             throw DuplicateIdentifierException(position = position, name = extensionProperty.declaredName, classifier = IdentifierClassifier.Property)
         }
-        extensionProperties[transformedName] = extensionProperty
+        map[transformedName] = extensionProperty
     }
 
     fun findExtensionProperty(name: String, isThisScopeOnly: Boolean = false): ExtensionProperty? {
-        return extensionProperties[name]
-            ?: Unit.takeIf { !isThisScopeOnly }?.let { parentScope?.findExtensionProperty(name) }
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            scope.extensionProperties?.get(name)?.let { return it }
+            if (isThisScopeOnly) return null
+            scope = scope.parentScope
+        }
+        return null
     }
 
     /**
      * @param resolvedReceiver resolved means there is no generic type parameter
      */
     open fun findExtensionPropertyByDeclaration(resolvedReceiver: TypeNode, declaredName: String, isThisScopeOnly: Boolean = false): Pair<String, ExtensionProperty>? {
-        return extensionProperties.asSequence()
-            .filter {
+        val local = extensionProperties?.asSequence()
+            ?.filter {
                 it.value.receiverType!!.name == resolvedReceiver.name &&
                         (!resolvedReceiver.isNullable || it.value.receiverType!!.isNullable) &&
                         it.value.declaredName == declaredName
             }
             // Here assumes at most 3 same-name extension properties declared: exact type or Any? or Any. exact type one has higher precedence
-            .let {
+            ?.let {
                 it.firstOrNull { it.value.receiverType!!.descriptiveName() == resolvedReceiver.descriptiveName() }
                     ?: it.firstOrNull()
             }
             ?.toPair()
+        return local
             ?: Unit.takeIf { !isThisScopeOnly }?.let { parentScope?.findExtensionPropertyByDeclaration(resolvedReceiver, declaredName, isThisScopeOnly) }
     }
 
@@ -929,52 +1335,70 @@ open class SymbolTable(
      * @param resolvedReceiver resolved means there is no generic type parameter
      */
     fun findExtensionPropertyByReceiver(resolvedReceiver: TypeNode, isThisScopeOnly: Boolean = false): List<Pair<String, ExtensionProperty>> {
-        return extensionProperties
-            .asSequence()
-            .filter { it.value.receiverType!!.name == resolvedReceiver.name && (resolvedReceiver.isNullable || !it.value.receiverType!!.isNullable) }
-            .map { it.toPair() }
-            .groupBy { it.second.declaredName }
+        val local = extensionProperties
+            ?.asSequence()
+            ?.filter { it.value.receiverType!!.name == resolvedReceiver.name && (resolvedReceiver.isNullable || !it.value.receiverType!!.isNullable) }
+            ?.map { it.toPair() }
+            ?.groupBy { it.second.declaredName }
             // Here assumes at most 3 same-name extension properties declared: exact type or Any? or Any. exact type one has higher precedence
-            .mapValues { it.value.firstOrNull { it.second.receiverType!!.descriptiveName() == resolvedReceiver.descriptiveName() } ?: it.value.first() }
-            .map { it.value }
-            .toList() +
+            ?.mapValues { it.value.firstOrNull { it.second.receiverType!!.descriptiveName() == resolvedReceiver.descriptiveName() } ?: it.value.first() }
+            ?.map { it.value }
+            ?.toList()
+            ?: emptyList()
+        return local +
             (Unit.takeIf { !isThisScopeOnly }?.let { parentScope?.findExtensionPropertyByReceiver(resolvedReceiver, isThisScopeOnly) }
                 ?: emptyList())
     }
 
-    fun findTransformedNameByDeclaredName(declaredName: String): String
-        = propertyValues.keys.firstOrNull { it.substring(0 ..< it.lastIndexOf('/')) == declaredName }!!
+    fun findTransformedNameByDeclaredName(declaredName: String): String =
+        _propertyValues!!.keys.firstOrNull { it.substring(0 ..< it.lastIndexOf('/')) == declaredName }!!
 
     fun findPropertyByDeclaredName(declaredName: String): RuntimeValue? {
         return findTransformedNameByDeclaredName(declaredName)
-            .let { transformedName -> propertyValues[transformedName]?.read() }
+            .let { transformedName -> _propertyValues?.get(transformedName)?.read() }
     }
 
     fun declareClass(position: SourcePosition, classDefinition: ClassDefinition) {
-        if (findClass(classDefinition.fullQualifiedName) != null) {
+        if (findClassDef(classDefinition.fullQualifiedName) != null) {
             throw DuplicateIdentifierException(position = position, name = classDefinition.fullQualifiedName, classifier = IdentifierClassifier.Class)
         }
-        classDeclarations[classDefinition.fullQualifiedName] = classDefinition
+        ensureClassDeclarations()[classDefinition.fullQualifiedName] = classDefinition
     }
 
     internal fun putClassAlias(aliasName: String, classDefinition: ClassDefinition) {
-        classDeclarations[aliasName] = classDefinition
+        ensureClassDeclarations()[aliasName] = classDefinition
     }
 
     internal fun putPropertyRaw(name: String, propertyType: PropertyType, transformedName: String) {
-        propertyDeclarations[name] = propertyType
-        transformedSymbols[IdentifierClassifier.Property to transformedName] = name
-        transformedSymbolsByDeclaredName[IdentifierClassifier.Property to name] = transformedName
+        ensurePropertyDeclarations()[name] = propertyType
+        ensureTransformedSymbols()[IdentifierClassifier.Property to transformedName] = name
+        ensureTransformedSymbolsByDeclaredName()[IdentifierClassifier.Property to name] = transformedName
     }
 
     open fun findClass(fullQualifiedName: String, isThisScopeOnly: Boolean = false): Pair<ClassDefinition, SymbolTable>? {
-        return if (classDeclarations.containsKey(fullQualifiedName)) {
-            classDeclarations[fullQualifiedName]!! to this
-        } else if (!isThisScopeOnly) {
-            parentScope?.findClass(fullQualifiedName)
-        } else {
-            null
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            if (scope !== this && scope.hasCustomClassLookup) {
+                return scope.findClass(fullQualifiedName, isThisScopeOnly)
+            }
+            scope._classDeclarations?.get(fullQualifiedName)?.let { return it to scope }
+            if (isThisScopeOnly) return null
+            scope = scope.parentScope
         }
+        return null
+    }
+
+    internal fun findClassDef(fullQualifiedName: String, isThisScopeOnly: Boolean = false): ClassDefinition? {
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            if (scope.hasCustomClassLookup) {
+                return scope.findClass(fullQualifiedName, isThisScopeOnly)?.first
+            }
+            scope._classDeclarations?.get(fullQualifiedName)?.let { return it }
+            if (isThisScopeOnly) return null
+            scope = scope.parentScope
+        }
+        return null
     }
 
     open fun functionNameTransform(name: String, function: FunctionDeclarationNode): String {
@@ -983,12 +1407,12 @@ open class SymbolTable(
 
     fun findRuntimeZeroArgFunction(receiverType: DataType, declaredName: String): FunctionDeclarationNode? {
         val typeName = receiverType.name
-        findClass(typeName)?.first?.findMemberFunctionsByDeclaredName(declaredName)?.values
+        findClassDef(typeName)?.findMemberFunctionsByDeclaredName(declaredName)?.values
             ?.firstOrNull { it.valueParameters.isEmpty() }
             ?.let { return it }
         var cur: SymbolTable? = this
         while (cur != null) {
-            cur.extensionFunctionDeclarations.values.firstOrNull { (_, fn) ->
+            cur.extensionFunctionDeclarations?.values?.firstOrNull { (_, fn) ->
                 fn.name == declaredName && fn.valueParameters.isEmpty() && fn.receiver?.name == typeName
             }?.second?.let { return it }
             cur = cur.parentScope
@@ -999,7 +1423,7 @@ open class SymbolTable(
     // this is expensive
     fun findFunctionOrExtensionFunctionIncludingSuperclassesByDeclaredName(receiver: TypeNode, declaredName: String): Collection<FunctionDeclarationNode> {
         val expandedReceiver = expandUserTypeAlias(receiver)
-        val clazz = findClass(expandedReceiver.transformedRefName ?: expandedReceiver.name)!!.first
+        val clazz = findClassDef(expandedReceiver.transformedRefName ?: expandedReceiver.name)!!
         clazz.findMemberFunctionsByDeclaredName(declaredName).values
             .also {
                 if (it.isNotEmpty()) {
@@ -1007,7 +1431,7 @@ open class SymbolTable(
                 }
             }
 
-        var type: DataType = assertToDataType(expandedReceiver)
+        val type: DataType = assertToDataType(expandedReceiver)
         (listOf(type) + ((type as? ObjectType)?.superTypes ?: emptyList())).forEach { t ->
             findExtensionFunctionsByDeclaredName(t.toTypeNode(), declaredName).also {
                 if (it.isNotEmpty()) {
@@ -1027,42 +1451,47 @@ open class SymbolTable(
 
     internal fun registerTransformedSymbol(position: SourcePosition, identifierClassifier: IdentifierClassifier, transformedName: String, originalName: String) {
         val key = identifierClassifier to transformedName
-        if (transformedSymbols.containsKey(key) || (isReverseTransformNeeded(identifierClassifier) && transformedSymbolsByDeclaredName.containsKey(identifierClassifier to originalName))) {
+        val ts = ensureTransformedSymbols()
+        if (ts.containsKey(key) || (isReverseTransformNeeded(identifierClassifier) && _transformedSymbolsByDeclaredName?.containsKey(identifierClassifier to originalName) == true)) {
             throw DuplicateIdentifierException(position, transformedName, identifierClassifier)
         }
-        transformedSymbols[key] = originalName
+        ts[key] = originalName
         if (isReverseTransformNeeded(identifierClassifier)) {
-            transformedSymbolsByDeclaredName[identifierClassifier to originalName] = transformedName
+            ensureTransformedSymbolsByDeclaredName()[identifierClassifier to originalName] = transformedName
         }
     }
 
     internal fun unregisterTransformedSymbol(identifierClassifier: IdentifierClassifier, transformedName: String, originalName: String): Boolean {
         val key = identifierClassifier to transformedName
-        return if (transformedSymbols.containsKey(key)) {
-            transformedSymbols.remove(key)
-            if (isReverseTransformNeeded(identifierClassifier)) {
-                transformedSymbolsByDeclaredName.remove(identifierClassifier to originalName).also {
-                    if (it == null) {
-                        throw RuntimeException("$identifierClassifier orig $originalName not found")
-                    }
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            val ts = scope._transformedSymbols
+            if (ts != null && ts.containsKey(key)) {
+                ts.remove(key)
+                if (isReverseTransformNeeded(identifierClassifier)) {
+                    scope._transformedSymbolsByDeclaredName?.remove(identifierClassifier to originalName)
+                        ?: throw RuntimeException("$identifierClassifier orig $originalName not found")
                 }
+                return true
             }
-            true
-        } else if (parentScope?.unregisterTransformedSymbol(identifierClassifier, transformedName, originalName) == true) {
-            true
-        } else {
-            throw RuntimeException("$identifierClassifier $transformedName not found")
+            scope = scope.parentScope
         }
+        throw RuntimeException("$identifierClassifier $transformedName not found")
     }
 
     fun findTransformedSymbol(identifierClassifier: IdentifierClassifier, transformedName: String): Pair<String, SymbolTable>? {
         val key = identifierClassifier to transformedName
-        return transformedSymbols[key]?.let { it to this }
-            ?: parentScope?.findTransformedSymbol(identifierClassifier, transformedName) // TODO optimize to pass key directly
+        var scope: SymbolTable? = this
+        while (scope != null) {
+            scope._transformedSymbols?.get(key)?.let { return it to scope }
+            scope = scope.parentScope
+        }
+        return null
     }
 
     fun listTypeAliasInThisScope(): List<TypeParameterNode> {
-        return typeAlias.map {
+        val map = _typeAlias ?: return emptyList()
+        return map.map {
             TypeParameterNode(SourcePosition.NONE, it.key, it.value.toTypeNode())
         }
     }
@@ -1072,7 +1501,7 @@ open class SymbolTable(
     }
 
     fun listTypeAliasResolutionInThisScope(): Map<String, DataType> {
-        return typeAliasResolution
+        return _typeAliasResolution ?: emptyMap()
     }
 
     fun findScope(level: Int): SymbolTable {
@@ -1091,34 +1520,33 @@ open class SymbolTable(
     }
 
     fun mergeFrom(position: SourcePosition, other: SymbolTable) { // this is only involved in runtime
-        log.d { "Merge from other SymbolTable" }
-        other.propertyValues.forEach {
-            putPropertyHolder(it.key, false /* TODO review */, it.value)
+        logD { "Merge from other SymbolTable" }
+        other._propertyValues?.forEach {
+            putRuntimePropertyHolder(it.key, it.value)
         }
-        other.functionDeclarations.forEach {
+        other.functionDeclarations?.forEach {
             declareFunction(position, it.key, it.value)
         }
-        other.classDeclarations.forEach {
+        other._classDeclarations?.forEach {
             declareClass(position, it.value)
         }
-        other.typeAlias
-            .filterKeys { !it.endsWith('?') }
-            .forEach {
-                if (!typeAlias.containsKey(it.key)) {
+        other._typeAlias
+            ?.filterKeys { !it.endsWith('?') }
+            ?.forEach {
+                if (_typeAlias?.containsKey(it.key) != true) {
                     declareTypeAlias(position, it.key, it.value.toTypeNode())
                 }
             }
-        other.typeAliasResolution
-            .filterKeys { !it.endsWith('?') }
-            .forEach {
-                if (!typeAliasResolution.containsKey(it.key)) {
+        other._typeAliasResolution
+            ?.filterKeys { !it.endsWith('?') }
+            ?.forEach {
+                if (_typeAliasResolution?.containsKey(it.key) != true) {
                     declareTypeAliasResolution(position, it.key, it.value)
                 }
             }
-        other.extensionFunctionDeclarations.forEach {
+        other.extensionFunctionDeclarations?.forEach {
             declareExtensionFunction(position, it.key, it.value.second)
         }
-//        this.transformedSymbols += other.transformedSymbols
     }
 
     fun mergeDeclarationsFrom(
@@ -1128,48 +1556,48 @@ open class SymbolTable(
         hiddenPropertyNames: Set<String> = emptySet(),
         hiddenFunctionTransformedNames: Set<String> = emptySet(),
     ) {
-        log.d { "Merge declarations from other SymbolTable" }
-        other.typeAlias
-            .filterKeys { !it.endsWith('?') }
-            .forEach {
+        logD { "Merge declarations from other SymbolTable" }
+        other._typeAlias
+            ?.filterKeys { !it.endsWith('?') }
+            ?.forEach {
                 // TODO handle conflicts with existing scope, e.g. generic functions
                 declareTypeAlias(position, it.key, it.value.toTypeNode())
                 typeAliasResolution[it.key]?.let { resolution ->
                     declareTypeAliasResolution(position, it.key, resolution)
                 }
             }
-        other.propertyDeclarations.forEach {
+        other._propertyDeclarations?.forEach {
             if (it.key !in hiddenPropertyNames) {
                 declareProperty(position, it.key, it.value.type.toTypeNode(), it.value.isMutable)
             }
         }
-        other.extensionFunctionDeclarations.forEach {
+        other.extensionFunctionDeclarations?.forEach {
             declareExtensionFunction(position, it.key, it.value.second)
         }
-        other.extensionProperties.forEach {
+        other.extensionProperties?.forEach {
             declareExtensionProperty(position, it.key, it.value)
         }
-        other.functionDeclarations.forEach {
+        other.functionDeclarations?.forEach {
             if (it.value.transformedRefName !in hiddenFunctionTransformedNames) {
                 declareFunction(position, it.key, it.value)
             }
         }
-        other.classDeclarations.forEach {
+        other._classDeclarations?.forEach {
             declareClass(position, it.value)
         }
-        other.propertyOwners.forEach {
-            val origName = other.transformedSymbols[IdentifierClassifier.Property to it.key]
+        other._propertyOwners?.forEach {
+            val origName = other._transformedSymbols?.get(IdentifierClassifier.Property to it.key)
             if (origName == null || origName !in hiddenPropertyNames) {
                 declarePropertyOwner(it.key, it.value.ownerRefName, it.value.extensionPropertyRef)
             }
         }
-        other.functionOwners.forEach {
-            val fn = other.functionDeclarations[it.key]
+        other._functionOwners?.forEach {
+            val fn = other.functionDeclarations?.get(it.key)
             if (fn == null || fn.transformedRefName !in hiddenFunctionTransformedNames) {
-                functionOwners[it.key] = it.value
+                ensureFunctionOwners()[it.key] = it.value
             }
         }
-        other.transformedSymbols.forEach {
+        other._transformedSymbols?.forEach {
             val skip = (it.key.first == IdentifierClassifier.Property && it.value in hiddenPropertyNames) ||
                 (it.key.first == IdentifierClassifier.Function && it.key.second in hiddenFunctionTransformedNames)
             if (!skip) {
@@ -1191,7 +1619,7 @@ open class SymbolTable(
     }
 
     fun printSymbolTableStack() {
-        log.d {
+        logD {
             buildString {
                 var table: SymbolTable? = this@SymbolTable
                 while (table != null) {
@@ -1207,9 +1635,8 @@ open class SymbolTable(
 
     override fun toString(): String {
         return "scopeLevel = $scopeLevel\n" +
-                "functionDeclarations = $functionDeclarations\n" +
-                "propertyDeclarations = $propertyDeclarations\n" +
-                "propertyValues = $propertyValues"
+                "functionDeclarations = ${functionDeclarations ?: emptyMap()}\n" +
+                "propertyDeclarations = ${_propertyDeclarations ?: emptyMap()}\n" +
+                "propertyValues = ${_propertyValues ?: emptyMap()}"
     }
-
 }

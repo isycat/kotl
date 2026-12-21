@@ -43,6 +43,33 @@ class PrimitiveType(val typeName: PrimitiveTypeName, isNullable: Boolean, val no
         superTypes = superTypes,
     )
     override fun copyOf(isNullable: Boolean) = if (this.isNullable == isNullable) this else copyPrimitive(isNullable = isNullable)
+
+    override fun isAssignableFrom(other: DataType): Boolean {
+        if (this === other) return true
+        if (other is PrimitiveType) {
+            return typeName == other.typeName && (isNullable || !other.isNullable)
+        }
+        if (other is NothingType) return isNullable
+        return super.isAssignableFrom(other)
+    }
+
+    override fun isConvertibleFrom(other: DataType, isResolveTypeArguments: Boolean): Boolean {
+        if (this === other) return true
+        if (other is PrimitiveType) {
+            return typeName == other.typeName && (isNullable || !other.isNullable)
+        }
+        if (other is NothingType) return isNullable
+        return super.isConvertibleFrom(other, isResolveTypeArguments)
+    }
+
+    override fun isCastableFrom(other: DataType): Boolean {
+        if (this === other) return true
+        if (other is PrimitiveType) {
+            return typeName == other.typeName && (isNullable || !other.isNullable)
+        }
+        if (other is NothingType) return isNullable
+        return super.isCastableFrom(other)
+    }
 }
 
 enum class PrimitiveTypeName {

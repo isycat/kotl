@@ -17,3 +17,15 @@ internal val log = Logger(
 fun setKotliteLogMinLevel(severity: Severity) {
     (log.config as MutableLoggerConfig).minSeverity = severity
 }
+
+internal inline fun logD(message: () -> String) {
+    if (log.config.minSeverity <= Severity.Debug) {
+        log.d(message())
+    }
+}
+
+internal inline fun logV(message: () -> String) {
+    if (log.config.minSeverity <= Severity.Verbose) {
+        log.v(message())
+    }
+}

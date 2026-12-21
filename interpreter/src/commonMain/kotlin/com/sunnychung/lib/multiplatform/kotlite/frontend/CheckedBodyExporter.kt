@@ -1,5 +1,6 @@
 package com.sunnychung.lib.multiplatform.kotlite.frontend
 
+import com.sunnychung.lib.multiplatform.kotlite.extension.resolveGenericParameterTypeArguments
 import com.sunnychung.lib.multiplatform.kotlite.model.ASTNode
 import com.sunnychung.lib.multiplatform.kotlite.model.AsOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.AssignmentNode
@@ -135,6 +136,39 @@ internal object CheckedBodyExporter {
         private val memberIdByOwnerAndRef = LinkedHashMap<String, String>()
         private val interfaceFqns = HashSet<String>()
         private val classFqns = HashSet<String>()
+        private val typeAliasesByFqn = LinkedHashMap<String, TypeAliasDeclarationNode>()
+        private val typeAliasesBySimpleName = LinkedHashMap<String, TypeAliasDeclarationNode>()
+        private val activeTypeParams = mutableListOf<Set<String>>()
+
+        private fun collectTypeAliases(node: ASTNode) {
+            when (node) {
+                is TypeAliasDeclarationNode -> {
+                    typeAliasesByFqn[node.fullQualifiedName] = node
+                    if (node.name !in typeAliasesBySimpleName) {
+                        typeAliasesBySimpleName[node.name] = node
+                    }
+                }
+                is DeclarationsNode -> node.nodes.forEach(::collectTypeAliases)
+                else -> {}
+            }
+        }
+
+        private fun isActiveTypeParam(name: String): Boolean {
+            for (i in activeTypeParams.indices) {
+                if (name in activeTypeParams[i]) return true
+            }
+            return false
+        }
+
+        private inline fun <T> withTypeParams(params: List<com.sunnychung.lib.multiplatform.kotlite.model.TypeParameterNode>, block: () -> T): T {
+            if (params.isEmpty()) return block()
+            activeTypeParams.add(params.map { it.name }.toSet())
+            return try {
+                block()
+            } finally {
+                activeTypeParams.removeAt(activeTypeParams.lastIndex)
+            }
+        }
 
         fun run(): CheckedProgramGraphV1 {
             val view = SideTableCollector.collect(program)
@@ -145,6 +179,16 @@ internal object CheckedBodyExporter {
                     DeclarationKind.CLASS, DeclarationKind.OBJECT -> classFqns += fqn
                     else -> {}
                 }
+            }
+
+            when (val root = program.rootNode) {
+                is ScriptNode -> root.nodes.forEach(::collectTypeAliases)
+                is ModuleProgramNode -> {
+                    for (file in root.files) {
+                        file.declarations.forEach(::collectTypeAliases)
+                    }
+                }
+                else -> {}
             }
 
             when (val root = program.rootNode) {
@@ -223,7 +267,9 @@ internal object CheckedBodyExporter {
             VisibilityModifier.PROTECTED -> SymbolVisibility.PROTECTED
         }
 
-        private fun typeOf(t: TypeNode?): CheckedTypeV1 {
+        private fun typeOf(t: TypeNode?): CheckedTypeV1 = typeOf(t, mutableSetOf())
+
+        private fun typeOf(t: TypeNode?, seenAliases: MutableSet<String>): CheckedTypeV1 {
             if (t == null) return CheckedTypeV1.UNKNOWN
             if (t is FunctionTypeNode) {
                 return CheckedTypeV1(
@@ -231,14 +277,40 @@ internal object CheckedBodyExporter {
                     arguments = emptyList(),
                     isNullable = t.isNullable,
                     isFunctionType = true,
-                    receiverType = t.receiverType?.let(::typeOf),
-                    parameterTypes = t.parameterTypes?.map(::typeOf).orEmpty(),
-                    returnType = t.returnType?.let(::typeOf) ?: CheckedTypeV1.UNIT,
+                    receiverType = t.receiverType?.let { typeOf(it, seenAliases) },
+                    parameterTypes = t.parameterTypes?.map { typeOf(it, seenAliases) }.orEmpty(),
+                    returnType = t.returnType?.let { typeOf(it, seenAliases) } ?: CheckedTypeV1.UNIT,
                 )
             }
+            val lookupName = t.transformedRefName ?: t.name
+            val alias = if (t.name != "*" && t.name != "<Repeated>" && !isActiveTypeParam(t.name)) {
+                (t.transformedRefName?.let { typeAliasesByFqn[it] })
+                    ?: typeAliasesByFqn[t.name]
+                    ?: if (t.transformedRefName == null) typeAliasesBySimpleName[t.name] else null
+            } else {
+                null
+            }
+            if (alias != null && (t.arguments?.size ?: 0) == alias.typeParameters.size && seenAliases.add(alias.fullQualifiedName)) {
+                return try {
+                    val substituted = if (alias.typeParameters.isNotEmpty()) {
+                        val argMap = alias.typeParameters.mapIndexed { i, tp -> tp.name to t.arguments!![i] }.toMap()
+                        alias.targetType.resolveGenericParameterTypeArguments(argMap)
+                    } else {
+                        alias.targetType
+                    }
+                    val merged = if (t.isNullable && !substituted.isNullable) {
+                        substituted.copy(isNullable = true)
+                    } else {
+                        substituted
+                    }
+                    typeOf(merged, seenAliases)
+                } finally {
+                    seenAliases.remove(alias.fullQualifiedName)
+                }
+            }
             return CheckedTypeV1(
-                name = t.transformedRefName ?: t.name,
-                arguments = t.arguments?.map(::typeOf).orEmpty(),
+                name = lookupName,
+                arguments = t.arguments?.map { typeOf(it, seenAliases) }.orEmpty(),
                 isNullable = t.isNullable,
             )
         }
@@ -611,6 +683,7 @@ internal object CheckedBodyExporter {
                     CheckedWhileV1(
                         condition = exportExpr(node.condition),
                         body = node.body?.let(::exportBlock),
+                        label = node.label?.label,
                         span = sp,
                     )
                 )
@@ -618,6 +691,7 @@ internal object CheckedBodyExporter {
                     CheckedDoWhileV1(
                         condition = exportExpr(node.condition),
                         body = node.body?.let(::exportBlock),
+                        label = node.label?.label,
                         span = sp,
                     )
                 )
@@ -633,6 +707,7 @@ internal object CheckedBodyExporter {
                         },
                         subject = exportExpr(node.subject),
                         body = exportBlock(node.body),
+                        label = node.label?.label,
                         span = sp,
                     )
                 )
@@ -649,34 +724,35 @@ internal object CheckedBodyExporter {
             }
         }
 
-        private fun exportFunction(fn: FunctionDeclarationNode, moduleId: String, pkg: String, ownerClassFqn: String?): CheckedFunctionV1 {
-            val id = functionId(moduleId, pkg, ownerClassFqn, fn)
-            return CheckedFunctionV1(
-                id = id,
-                transformedRefName = fn.transformedRefName ?: fn.name,
-                moduleId = moduleId,
-                packageName = pkg,
-                name = fn.name,
-                receiverType = fn.receiver?.let(::typeOf),
-                typeParameters = fn.typeParameters.map { CheckedTypeParamV1(it.name, it.typeUpperBound?.let(::typeOf)) },
-                parameters = fn.valueParameters.map { p ->
-                    CheckedParamV1(
-                        name = p.name,
-                        transformedRefName = p.transformedRefName ?: p.name,
-                        type = typeOf(runCatching { p.type }.getOrNull()),
-                        defaultValue = p.defaultValue?.let(::exportExpr),
-                        isVararg = FunctionValueParameterModifier.vararg in p.modifiers,
-                        span = spanOf(p.position),
-                    )
-                },
-                returnType = typeOf(runCatching { fn.returnType }.getOrNull() ?: fn.declaredReturnType),
-                modifiers = fn.modifiers.map { it.name }.toSet(),
-                visibility = visOf(fn.visibility),
-                isExpressionBody = fn.body?.format == FunctionBodyFormat.Expression,
-                body = fn.body?.let(::exportBlock),
-                span = spanOf(fn.position),
-            )
-        }
+        private fun exportFunction(fn: FunctionDeclarationNode, moduleId: String, pkg: String, ownerClassFqn: String?): CheckedFunctionV1 =
+            withTypeParams(fn.typeParameters) {
+                val id = functionId(moduleId, pkg, ownerClassFqn, fn)
+                CheckedFunctionV1(
+                    id = id,
+                    transformedRefName = fn.transformedRefName ?: fn.name,
+                    moduleId = moduleId,
+                    packageName = pkg,
+                    name = fn.name,
+                    receiverType = fn.receiver?.let(::typeOf),
+                    typeParameters = fn.typeParameters.map { CheckedTypeParamV1(it.name, it.typeUpperBound?.let(::typeOf)) },
+                    parameters = fn.valueParameters.map { p ->
+                        CheckedParamV1(
+                            name = p.name,
+                            transformedRefName = p.transformedRefName ?: p.name,
+                            type = typeOf(runCatching { p.type }.getOrNull()),
+                            defaultValue = p.defaultValue?.let(::exportExpr),
+                            isVararg = FunctionValueParameterModifier.vararg in p.modifiers,
+                            span = spanOf(p.position),
+                        )
+                    },
+                    returnType = typeOf(runCatching { fn.returnType }.getOrNull() ?: fn.declaredReturnType),
+                    modifiers = fn.modifiers.map { it.name }.toSet(),
+                    visibility = visOf(fn.visibility),
+                    isExpressionBody = fn.body?.format == FunctionBodyFormat.Expression,
+                    body = fn.body?.let(::exportBlock),
+                    span = spanOf(fn.position),
+                )
+            }
 
         private fun exportProperty(prop: PropertyDeclarationNode, moduleId: String, pkg: String, ownerClassFqn: String?): CheckedPropertyV1 {
             val id = propertyId(moduleId, pkg, ownerClassFqn, prop)
@@ -698,20 +774,21 @@ internal object CheckedBodyExporter {
             )
         }
 
-        private fun exportClass(cls: ClassDeclarationNode, moduleId: String, pkg: String, isObject: Boolean): CheckedClassV1 {
+        private fun exportClass(cls: ClassDeclarationNode, moduleId: String, pkg: String, isObject: Boolean): CheckedClassV1 =
+            withTypeParams(cls.typeParameters) {
             val id = classId(moduleId, pkg, cls)
             val secondaryCtors = cls.declarations.filterIsInstance<SecondaryConstructorNode>()
             var superClassFqn = cls.superInvocations?.firstNotNullOfOrNull { sup ->
-                (sup as? FunctionCallNode)?.let { (it.function as? TypeNode)?.let { t -> t.transformedRefName ?: t.name } }
+                (sup as? FunctionCallNode)?.let { (it.function as? TypeNode)?.let { t -> typeOf(t).name } }
             }
             val delegatedSuperFromCtor = secondaryCtors.firstNotNullOfOrNull { sc ->
                 if (sc.delegationKind == ConstructorDelegationKind.SUPER || sc.delegationKind == ConstructorDelegationKind.NONE) {
-                    (sc.delegatedCall?.function as? TypeNode)?.let { it.transformedRefName ?: it.name }
+                    (sc.delegatedCall?.function as? TypeNode)?.let { typeOf(it).name }
                 } else null
             }
             val superInterfaceFqns = mutableListOf<String>()
             cls.superInvocations?.filterIsInstance<TypeNode>()?.forEach { t ->
-                val fqn = t.transformedRefName ?: t.name
+                val fqn = typeOf(t).name
                 val isBareSuperClass = !cls.isInterface && superClassFqn == null && (
                     fqn == delegatedSuperFromCtor ||
                         (fqn !in interfaceFqns && (fqn in classFqns || env.builtinsForAnalysis?.table?.findClass(fqn)?.first?.isInterface == false))
@@ -768,7 +845,7 @@ internal object CheckedBodyExporter {
             cls.declarations.filterIsInstance<ClassDeclarationNode>().filter { it.isCompanionObject }.forEach { comp ->
                 classes += exportClass(comp, moduleId, pkg, isObject = true)
             }
-            return CheckedClassV1(
+            CheckedClassV1(
                 id = id,
                 fqn = cls.fullQualifiedName,
                 name = cls.name,
@@ -802,7 +879,7 @@ internal object CheckedBodyExporter {
                 enumEntries = cls.enumEntries.map { it.name },
                 span = spanOf(cls.position),
             )
-        }
+            }
 
         private fun exportTopLevelDecl(node: ASTNode, moduleId: String, pkg: String, recordScriptStmt: Boolean) {
             when (node) {

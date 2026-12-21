@@ -368,6 +368,7 @@ open class VariableReferenceNode(
     val superQualifier: TypeNode? = null,
 ) : ASTNode {
     @ModifyByAnalyzer var isSmartCast: Boolean = false
+    @ModifyByAnalyzer var isGlobal: Boolean = false
     override fun toMermaid(): String = "${generateId()}[\"Variable Reference Node `$variableName`\"]"
 }
 
@@ -411,6 +412,46 @@ data class BlockNode(
     @ModifyByAnalyzer var returnType: TypeNode? = null,
     @ModifyByAnalyzer var returnTypeUpperBound: TypeNode? = null,
 ) : ASTNode {
+    private var _hasDirectDeclarations: Byte = -1
+    private var _containsCapturingConstruct: Byte = -1
+
+    val hasDirectDeclarations: Boolean
+        get() {
+            val cached = _hasDirectDeclarations.toInt()
+            if (cached >= 0) return cached == 1
+            var found = false
+            for (i in statements.indices) {
+                val s = statements[i]
+                if (s is PropertyDeclarationNode ||
+                    s is DestructuringDeclarationNode ||
+                    s is DeclarationsNode ||
+                    s is FunctionDeclarationNode ||
+                    s is ClassDeclarationNode ||
+                    s is TypeAliasDeclarationNode
+                ) {
+                    found = true
+                    break
+                }
+            }
+            _hasDirectDeclarations = if (found) 1 else 0
+            return found
+        }
+
+    internal val containsCapturingConstruct: Boolean
+        get() {
+            val cached = _containsCapturingConstruct.toInt()
+            if (cached >= 0) return cached == 1
+            var found = false
+            for (i in statements.indices) {
+                if (astContainsCapturingConstruct(statements[i])) {
+                    found = true
+                    break
+                }
+            }
+            _containsCapturingConstruct = if (found) 1 else 0
+            return found
+        }
+
     override fun toMermaid(): String {
         val self = "${generateId()}[\"Block Node\"]"
         return statements.joinToString("") { "$self-->${it.toMermaid()}\n" }
@@ -425,6 +466,7 @@ interface CallableNode {
     val receiverType: TypeNode?
     val name: String?
     val labelName: String?
+    val varargIndex: Int
 
     fun execute(interpreter: Interpreter, receiver: RuntimeValue?, arguments: List<RuntimeValue>, typeArguments: Map<String, DataType>): RuntimeValue
 }
@@ -455,6 +497,8 @@ open class FunctionDeclarationNode(
 
     override val labelName: String?
         get() = null
+
+    override val varargIndex: Int = varargIndexOf(valueParameters)
 
     override fun toMermaid(): String {
         val self = "${generateId()}[\"Function Node `$name` modifiers=[${modifiers.joinToString(", ")}]\"]"
@@ -551,15 +595,23 @@ data class FunctionCallNode(
     @ModifyByAnalyzer var isSamConversion: Boolean = false
     /** Target `SecondaryConstructorNode` when calling a secondary constructor. */
     @ModifyByAnalyzer var resolvedSecondaryConstructor: SecondaryConstructorNode? = null
+    /** Scope where the resolved callable lives (stamped during semantic analysis). */
+    @ModifyByAnalyzer var targetScopeKind: TargetScopeKind = TargetScopeKind.UNKNOWN
+    val hasNamedOrSpreadArgs: Boolean = arguments.any { it.name != null || it.isSpread }
     val typeArguments: List<TypeNode>
-        get() = declaredTypeArguments.emptyToNull() ?: inferredTypeArguments?.let { args ->
-            val nonNullArgs = args.filterNotNull()
-            if (nonNullArgs.size != args.size) {
-                null
-            } else {
-                nonNullArgs
-            }
-        } ?: emptyList()
+        get() {
+            if (declaredTypeArguments.isNotEmpty()) return declaredTypeArguments
+            val inferred = inferredTypeArguments ?: return emptyList()
+            val nonNullArgs = inferred.filterNotNull()
+            return if (nonNullArgs.size != inferred.size) emptyList() else nonNullArgs
+        }
+
+    enum class TargetScopeKind {
+        UNKNOWN,
+        BUILTIN,
+        GLOBAL,
+        LOCAL,
+    }
     override fun toMermaid(): String {
         val self = "${generateId()}[\"Function Call\"]"
         return "$self-- function -->${function.toMermaid()}\n" +
@@ -784,6 +836,8 @@ data class LambdaLiteralNode(
 
     override val labelName: String?
         get() = label?.label ?: implicitLabel
+
+    override val varargIndex: Int = varargIndexOf(declaredValueParameters)
 
     override val typeParameters: List<TypeParameterNode> = emptyList()
     override val valueParameters: List<FunctionValueParameterNode>
@@ -1142,4 +1196,125 @@ data class ModuleProgramNode(
     val entryExpression: ASTNode? = null,
 ) : ASTNode {
     override fun toMermaid(): String = "${generateId()}[\"ModuleProgram (${files.size} files)\"]"
+}
+
+internal fun astContainsCapturingConstruct(node: ASTNode?): Boolean {
+    if (node == null) return false
+    return when (node) {
+        is LambdaLiteralNode,
+        is CallableReferenceNode,
+        is ClassDeclarationNode,
+        is FunctionDeclarationNode -> true
+        is BlockNode -> node.containsCapturingConstruct
+        is BinaryOpNode ->
+            astContainsCapturingConstruct(node.node1) ||
+                astContainsCapturingConstruct(node.node2) ||
+                astContainsCapturingConstruct(node.call)
+        is UnaryOpNode ->
+            astContainsCapturingConstruct(node.node) ||
+                astContainsCapturingConstruct(node.call) ||
+                astContainsCapturingConstruct(node.indexAssignCall)
+        is AssignmentNode ->
+            astContainsCapturingConstruct(node.subject) ||
+                astContainsCapturingConstruct(node.value) ||
+                astContainsCapturingConstruct(node.wholeFunctionCall) ||
+                astContainsCapturingConstruct(node.preAssignFunctionCall) ||
+                astContainsCapturingConstruct(node.assignFunctionCall)
+        is PropertyDeclarationNode ->
+            node.accessors != null ||
+                node.delegation != null ||
+                node.extension != null ||
+                astContainsCapturingConstruct(node.initialValue) ||
+                astContainsCapturingConstruct(node.delegate)
+        is DestructuringDeclarationNode ->
+            astContainsCapturingConstruct(node.holder) ||
+                node.parts.any { astContainsCapturingConstruct(it) }
+        is DeclarationsNode -> node.nodes.any { astContainsCapturingConstruct(it) }
+        is FunctionCallNode ->
+            astContainsCapturingConstruct(node.operatorInvokeCall) ||
+                astContainsCapturingConstruct(node.function) ||
+                node.arguments.any { astContainsCapturingConstruct(it.value) }
+        is ReturnNode -> astContainsCapturingConstruct(node.value)
+        is IfNode ->
+            astContainsCapturingConstruct(node.condition) ||
+                astContainsCapturingConstruct(node.trueBlock) ||
+                astContainsCapturingConstruct(node.falseBlock)
+        is WhileNode ->
+            astContainsCapturingConstruct(node.condition) ||
+                astContainsCapturingConstruct(node.body)
+        is DoWhileNode ->
+            astContainsCapturingConstruct(node.condition) ||
+                astContainsCapturingConstruct(node.body)
+        is ForNode ->
+            astContainsCapturingConstruct(node.subject) ||
+                node.body.containsCapturingConstruct
+        is NavigationNode ->
+            astContainsCapturingConstruct(node.resolvedPackageTarget) ||
+                astContainsCapturingConstruct(node.subject)
+        is StringNode -> node.nodes.any { astContainsCapturingConstruct(it) }
+        is AsOpNode -> astContainsCapturingConstruct(node.expression)
+        is IndexOpNode ->
+            astContainsCapturingConstruct(node.subject) ||
+                node.arguments.any { astContainsCapturingConstruct(it) } ||
+                astContainsCapturingConstruct(node.call)
+        is InfixFunctionCallNode ->
+            astContainsCapturingConstruct(node.node1) ||
+                astContainsCapturingConstruct(node.node2) ||
+                astContainsCapturingConstruct(node.call)
+        is ElvisOpNode ->
+            astContainsCapturingConstruct(node.primaryNode) ||
+                astContainsCapturingConstruct(node.fallbackNode)
+        is ThrowNode -> astContainsCapturingConstruct(node.value)
+        is TryNode ->
+            node.mainBlock.containsCapturingConstruct ||
+                node.catchBlocks.any { it.block.containsCapturingConstruct } ||
+                (node.finallyBlock?.containsCapturingConstruct == true)
+        is WhenNode ->
+            astContainsCapturingConstruct(node.subject?.value) ||
+                node.entries.any { entry ->
+                    entry.body.containsCapturingConstruct ||
+                        entry.conditions.any { cond ->
+                            astContainsCapturingConstruct(cond.expression) ||
+                                astContainsCapturingConstruct(cond.call)
+                        }
+                }
+        is ScriptNode -> node.nodes.any { astContainsCapturingConstruct(it) }
+        is IntegerNode,
+        is LongNode,
+        is FloatNode,
+        is DoubleNode,
+        is UIntNode,
+        is ULongNode,
+        is BooleanNode,
+        is CharNode,
+        is StringLiteralNode,
+        is NullNode,
+        is ValueNode,
+        is VariableReferenceNode,
+        is ClassMemberReferenceNode,
+        is TypeNode,
+        is BreakNode,
+        is ContinueNode,
+        is KPropertyNode,
+        is LabelNode,
+        is TypeParameterNode,
+        is TypeAliasDeclarationNode,
+        is ValueParameterDeclarationNode,
+        is PackageHeaderNode,
+        is ImportDirectiveNode,
+        is KotlinFileNode,
+        is ModuleProgramNode,
+        is EnumEntryNode,
+        is ClassInstanceInitializerNode,
+        is ClassParameterNode,
+        is ClassPrimaryConstructorNode,
+        is SecondaryConstructorNode,
+        is PropertyAccessorsNode,
+        is FunctionValueParameterNode,
+        is FunctionCallArgumentNode,
+        is CatchNode,
+        is WhenConditionNode,
+        is WhenEntryNode,
+        is WhenSubjectNode -> false
+    }
 }

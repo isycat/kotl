@@ -11,12 +11,12 @@ sealed interface RuntimeValue {
 //data class RuntimeValue(val type: DataType, val value: Any?)
 
 data object UnitValue : RuntimeValue {
-    override fun type() = UnitType()
+    override fun type() = UNIT_TYPE
 
     override fun convertToString() = "Unit"
 }
 data object NullValue : RuntimeValue {
-    override fun type() = NothingType(isNullable = true)
+    override fun type() = NULLABLE_NOTHING_TYPE
 
     override fun convertToString() = "null"
 }
@@ -215,7 +215,7 @@ class LambdaValue(val value: LambdaLiteralNode, private val resolvedType: Functi
 
     fun execute(arguments: Array<RuntimeValue?>): RuntimeValue =
         interpreter.runReentry(runHandle, value.position) {
-            interpreter.evalFunctionCall(
+            interpreter.evalFunctionCallValue(
                 arguments = arguments,
                 typeArguments = emptyArray(),
                 callPosition = value.position,
@@ -223,7 +223,7 @@ class LambdaValue(val value: LambdaLiteralNode, private val resolvedType: Functi
                 extraScopeParameters = emptyMap(),
                 extraTypeResolutions = emptyList(),
                 extraSymbols = symbolRefs,
-            ).result
+            )
         }
 
     fun execute(arguments: Array<RuntimeValue?>, receiver: RuntimeValue): RuntimeValue =

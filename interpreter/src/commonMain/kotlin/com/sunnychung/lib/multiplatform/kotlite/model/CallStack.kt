@@ -34,6 +34,7 @@ class CallStack {
     internal fun resetGlobalScope(): SymbolTable {
         while (activationRecords.size > 1) activationRecords.removeLast()
         functionCallDepth = 0
+        activationRecords[0].symbolTable.clearPerRunCaches()
         pushGlobalScope()
         return currentSymbolTable()
     }
@@ -73,6 +74,14 @@ class CallStack {
     /** Function calls in progress. */
     var functionCallDepth = 0
         private set
+
+    internal fun enterCallDepth() {
+        functionCallDepth++
+    }
+
+    internal fun exitCallDepth() {
+        functionCallDepth--
+    }
 
     fun push(
         functionFullQualifiedName: String?,

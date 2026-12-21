@@ -195,6 +195,8 @@ class Phase3ELaterParityTest {
         """.trimIndent()
 
         // Tiny callDepth (16) proves tailrec runs iteratively without growing callStack!
+        // Use trusted(policy) so the explicit 60s timeoutMillis is not clamped down to SandboxPolicy.defaults()'s 5s
+        // on slower unoptimized targets (e.g. iosSimulatorArm64) while still enforcing callDepth = 16 and steps = 2_000_000.
         val policy = SandboxPolicy.trusted().narrow {
             steps = 2_000_000L
             callDepth = 16
@@ -203,7 +205,7 @@ class Phase3ELaterParityTest {
             maxCollectionLength = 100_000
             timeoutMillis = 60_000L
         }
-        val interp = evalScript(code, ExecutionEnvironment.sandboxed(policy))
+        val interp = evalScript(code, ExecutionEnvironment.trusted(policy))
         assertEquals(50005000L, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("deep") as LongValue).value)
         assertEquals(21, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("g") as IntValue).value)
         assertEquals(5050, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("ext") as IntValue).value)

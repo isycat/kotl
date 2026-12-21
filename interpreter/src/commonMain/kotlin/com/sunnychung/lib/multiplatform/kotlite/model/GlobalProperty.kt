@@ -67,24 +67,12 @@ class GlobalProperty(
 
     fun attachToInterpreter(interpreter: Interpreter) {
         val resolvedType = interpreter.symbolTable().assertToDataType(typeNode!!)
-        interpreter.symbolTable().registerTransformedSymbol(
-            position = position,
-            identifierClassifier = IdentifierClassifier.Property,
-            transformedName = transformedName!!,
-            originalName = declaredName,
-        )
         // Return/store a per-interpreter accessor without mutating shared library state across interpreters.
         accessor = createAccessor(boundInterpreter = interpreter, resolvedType = resolvedType)
     }
 
     internal fun createInterpreterAccessor(interpreter: Interpreter): RuntimeValueAccessor {
         val resolvedType = interpreter.symbolTable().assertToDataType(typeNode!!)
-        interpreter.symbolTable().registerTransformedSymbol(
-            position = position,
-            identifierClassifier = IdentifierClassifier.Property,
-            transformedName = transformedName!!,
-            originalName = declaredName,
-        )
         return createAccessor(boundInterpreter = interpreter, resolvedType = resolvedType)
     }
 

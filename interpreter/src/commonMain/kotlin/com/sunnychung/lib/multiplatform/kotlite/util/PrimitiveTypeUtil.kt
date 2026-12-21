@@ -20,18 +20,18 @@ import com.sunnychung.lib.multiplatform.kotlite.model.UShortValue
 
 fun wrapPrimitiveValueAsRuntimeValue(value: Any?, type: DataType, symbolTable: SymbolTable) =
     when {
-        type isPrimitiveTypeOf PrimitiveTypeName.Int -> IntValue(value as Int, symbolTable)
-        type isPrimitiveTypeOf PrimitiveTypeName.Long -> LongValue(value as Long, symbolTable)
+        type isPrimitiveTypeOf PrimitiveTypeName.Int -> symbolTable.intValue(value as Int)
+        type isPrimitiveTypeOf PrimitiveTypeName.Long -> symbolTable.longValue(value as Long)
         type isPrimitiveTypeOf PrimitiveTypeName.Float -> FloatValue(value as Float, symbolTable)
         type isPrimitiveTypeOf PrimitiveTypeName.Double -> DoubleValue(value as Double, symbolTable)
-        type isPrimitiveTypeOf PrimitiveTypeName.Char -> CharValue(value as Char, symbolTable)
+        type isPrimitiveTypeOf PrimitiveTypeName.Char -> symbolTable.charValue(value as Char)
         type isPrimitiveTypeOf PrimitiveTypeName.Byte -> ByteValue(value as Byte, symbolTable)
         type isPrimitiveTypeOf PrimitiveTypeName.Short -> ShortValue(value as Short, symbolTable)
         type isPrimitiveTypeOf PrimitiveTypeName.UByte -> UByteValue(value as UByte, symbolTable)
         type isPrimitiveTypeOf PrimitiveTypeName.UShort -> UShortValue(value as UShort, symbolTable)
         type isPrimitiveTypeOf PrimitiveTypeName.UInt -> UIntValue(value as UInt, symbolTable)
         type isPrimitiveTypeOf PrimitiveTypeName.ULong -> ULongValue(value as ULong, symbolTable)
-        type isPrimitiveTypeOf PrimitiveTypeName.Boolean -> BooleanValue(value as Boolean, symbolTable)
+        type isPrimitiveTypeOf PrimitiveTypeName.Boolean -> symbolTable.booleanValue(value as Boolean)
         type isPrimitiveTypeOf PrimitiveTypeName.String -> StringValue(value as String, symbolTable)
         else -> value as RuntimeValue
     }

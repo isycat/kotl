@@ -40,6 +40,7 @@ class CustomFunctionDeclarationNode(
     transformedRefName = transformedRefName,
 ) {
     internal val definition: CustomFunctionDefinition get() = def
+    internal val hasDefaultParameters: Boolean = this.valueParameters.any { it.defaultValue != null }
 
     override fun execute(interpreter: Interpreter, receiver: RuntimeValue?, arguments: List<RuntimeValue>, typeArguments: Map<String, DataType>): RuntimeValue {
         return def.executable(interpreter, receiver, arguments, typeArguments)

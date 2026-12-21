@@ -16,9 +16,9 @@ class AnyClass {
                 executable = exe@ { interpreter, receiver, args, typeArgs ->
                     val other = args[0]
                     if (receiver is ClassInstance) { // prevent infinite loop of `equals()` calls
-                        BooleanValue(receiver === other, interpreter.symbolTable())
+                        interpreter.symbolTable().booleanValue(receiver === other)
                     } else {
-                        BooleanValue(receiver == other, interpreter.symbolTable())
+                        interpreter.symbolTable().booleanValue(receiver == other)
                     }
                 }
             ),
@@ -31,9 +31,9 @@ class AnyClass {
                 parameterTypes = emptyList(),
                 executable = exe@ { interpreter, receiver, args, typeArgs ->
                     if (receiver is ClassInstance) { // prevent infinite loop
-                        IntValue(receiver.originalHashCode(), interpreter.symbolTable())
+                        interpreter.symbolTable().intValue(receiver.originalHashCode())
                     } else {
-                        IntValue(receiver.hashCode(), interpreter.symbolTable())
+                        interpreter.symbolTable().intValue(receiver.hashCode())
                     }
                 }
             ),

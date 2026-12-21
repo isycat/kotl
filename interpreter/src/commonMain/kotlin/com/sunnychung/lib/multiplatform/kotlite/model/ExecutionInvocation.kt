@@ -137,6 +137,24 @@ class ExecutionInvocation internal constructor(
         }
     }
 
+    internal fun enterNode(position: SourcePosition) {
+        val s = state
+        if (s.aborted) throw s.abortCause!!
+        val nextStep = s.steps + 1L
+        if (nextStep < 0L || nextStep > policy.steps) {
+            abort(LimitKind.STEPS, "the script ran for more than ${policy.steps} steps", position)
+        }
+        s.steps = nextStep
+        if (hasClockOrCancel && (nextStep and 255L) == 0L) {
+            checkClockAndCancel(position)
+        }
+        val nextDepth = s.evaluatorDepth + 1
+        if (nextDepth > policy.evaluatorDepth) {
+            abort(LimitKind.EVALUATOR_DEPTH, "evaluator depth > ${policy.evaluatorDepth}", position)
+        }
+        s.evaluatorDepth = nextDepth
+    }
+
     internal fun enterEvaluator(position: SourcePosition) {
         checkAborted()
         val next = state.evaluatorDepth + 1
@@ -147,8 +165,9 @@ class ExecutionInvocation internal constructor(
     }
 
     internal fun exitEvaluator() {
-        if (state.evaluatorDepth > 0) {
-            state.evaluatorDepth--
+        val d = state.evaluatorDepth
+        if (d > 0) {
+            state.evaluatorDepth = d - 1
         }
     }
 

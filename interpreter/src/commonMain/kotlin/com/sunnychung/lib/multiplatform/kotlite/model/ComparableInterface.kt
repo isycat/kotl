@@ -15,9 +15,8 @@ class ComparableInterface {
                 parameterTypes = listOf(CustomFunctionParameter(name = "other", type = "T")),
                 executable = exe@ { interpreter, receiver, args, typeArgs ->
                     if (receiver is ComparableRuntimeValue<*, *> && args[0] is ComparableRuntimeValue<*, *>) {
-                        return@exe IntValue(
+                        return@exe interpreter.symbolTable().intValue(
                             (receiver as ComparableRuntimeValue<Comparable<Any>, Any>).compareTo(args[0] as ComparableRuntimeValue<Comparable<Any>, Any>),
-                            interpreter.symbolTable(),
                         )
                     }
                     throw RuntimeException("${receiver?.type()?.descriptiveName} is not comparable with ${args[0].type().descriptiveName}")

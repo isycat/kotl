@@ -107,6 +107,29 @@ open class ClassDefinition(
 
     internal var isInInterpreter = false
     internal var interpreter: Interpreter? = null
+    internal var cachedNonNullableType: ObjectType? = null
+    internal var cachedNullableType: ObjectType? = null
+    private var _hasTypeParamsInHierarchy: Byte = -1 // -1 = unknown, 0 = false, 1 = true
+
+    internal fun hasTypeParametersInHierarchy(): Boolean {
+        val cached = _hasTypeParamsInHierarchy.toInt()
+        if (isInInterpreter && cached >= 0) return cached == 1
+        val res = computeHasTypeParametersInHierarchy()
+        if (isInInterpreter) {
+            _hasTypeParamsInHierarchy = if (res) 1 else 0
+        }
+        return res
+    }
+
+    private fun computeHasTypeParametersInHierarchy(): Boolean {
+        if (typeParameters.isNotEmpty()) return true
+        if (superClass?.computeHasTypeParametersInHierarchy() == true) return true
+        for (i in superInterfaces.indices) {
+            if (superInterfaces[i].computeHasTypeParametersInHierarchy()) return true
+        }
+        return false
+    }
+
     internal var memberFunctionsForInterpreter: Map<String, FunctionDeclarationNode>? = null
     internal var memberFunctionsForSA: Map<String, FunctionDeclarationNode>? = null
     val memberFunctionsMap: Map<String, FunctionDeclarationNode>

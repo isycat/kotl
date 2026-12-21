@@ -220,6 +220,8 @@ internal object ModuleCompiler {
         scopeType = ScopeType.Script,
         parentScope = parentScope,
     ) {
+        override val hasCustomClassLookup: Boolean get() = true
+
         // Explicit, layered maps: localName -> entries (higher precedence wins)
         val sameFileClasses = mutableMapOf<String, ClassEntry>()
         val explicitClasses = mutableMapOf<String, ClassEntry>()
