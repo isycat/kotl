@@ -192,6 +192,9 @@ class KotlGradlePlugin : Plugin<Project> {
             task.requireTier1PostLink.set(extension.embedded.rp2040.requireTier1PostLink)
             task.stackBytesLimit.set(extension.embedded.rp2040.limits.stackBytes)
             task.applicationRamBytesLimit.set(extension.embedded.rp2040.limits.applicationRamBytes)
+            task.allowRecursion.set(extension.embedded.rp2040.features.recursion)
+            task.allowExceptions.set(extension.embedded.rp2040.features.exceptions)
+            task.allowFloatingPoint.set(extension.embedded.rp2040.features.floatingPoint)
             task.requireExplicitReclaim.set(
                 extension.embedded.rp2040.memory.requireExplicitReclaim.zip(extension.embedded.memory.requireExplicitReclaim) { a, b -> a || b }
             )
@@ -243,6 +246,9 @@ class KotlGradlePlugin : Plugin<Project> {
             task.requireTier1PostLink.set(extension.embedded.rp2350.requireTier1PostLink)
             task.stackBytesLimit.set(extension.embedded.rp2350.limits.stackBytes)
             task.applicationRamBytesLimit.set(extension.embedded.rp2350.limits.applicationRamBytes)
+            task.allowRecursion.set(extension.embedded.rp2350.features.recursion)
+            task.allowExceptions.set(extension.embedded.rp2350.features.exceptions)
+            task.allowFloatingPoint.set(extension.embedded.rp2350.features.floatingPoint)
             task.requireExplicitReclaim.set(
                 extension.embedded.rp2350.memory.requireExplicitReclaim.zip(extension.embedded.memory.requireExplicitReclaim) { a, b -> a || b }
             )
@@ -286,6 +292,8 @@ class KotlGradlePlugin : Plugin<Project> {
                 task.taskPriority.set(spec.taskPriority)
                 task.requireTier1PostLink.set(spec.requireTier1PostLink)
                 task.emitStandaloneIdfProject.set(spec.emitStandaloneIdfProject)
+                task.stackBytesLimit.set(spec.limits.stackBytes)
+                task.applicationRamBytesLimit.set(spec.limits.applicationRamBytes)
                 task.requireExplicitReclaim.set(
                     spec.memory.requireExplicitReclaim.zip(extension.embedded.memory.requireExplicitReclaim) { a, b -> a || b }
                 )
@@ -484,33 +492,72 @@ class KotlGradlePlugin : Plugin<Project> {
             }
 
             printKotlPolicy.configure { task ->
+                fun memoryYaml(mem: KotlMemoryPolicySpec, inherited: KotlMemoryPolicySpec? = null): YamlVal.Map =
+                    YamlVal.Map.of(
+                        "require_explicit_reclaim" to YamlVal.Bool(mem.requireExplicitReclaim.get() || (inherited?.requireExplicitReclaim?.get() == true)),
+                        "require_explicit_borrow" to YamlVal.Bool(mem.requireExplicitBorrow.get() || (inherited?.requireExplicitBorrow?.get() == true)),
+                        "require_explicit_surrender" to YamlVal.Bool(mem.requireExplicitSurrender.get() || (inherited?.requireExplicitSurrender?.get() == true)),
+                        "apply_to_dependencies" to YamlVal.Bool(mem.applyToDependencies.get() || (inherited?.applyToDependencies?.get() == true)),
+                    )
+
+                fun limitsYaml(limits: KotlEmbeddedLimitsSpec): YamlVal.Map = YamlVal.Map.of(
+                    "stack_bytes" to (limits.stackBytes.orNull?.let { YamlVal.Num(it) } ?: YamlVal.Null),
+                    "application_ram_bytes" to (limits.applicationRamBytes.orNull?.let { YamlVal.Num(it) } ?: YamlVal.Null),
+                )
+
+                fun featuresYaml(features: KotlEmbeddedFeaturesSpec): YamlVal.Map = YamlVal.Map.of(
+                    "recursion" to YamlVal.Bool(features.recursion.get()),
+                    "exceptions" to YamlVal.Bool(features.exceptions.get()),
+                    "floating_point" to YamlVal.Bool(features.floatingPoint.get()),
+                )
+
+                val profilesMap = LinkedHashMap<String, YamlVal>()
+                for (spec in extension.profiles.sortedBy { it.name }) {
+                    profilesMap[spec.name] = YamlVal.Map.of(
+                        "base_profile" to YamlVal.Str(spec.baseProfile.get()),
+                        "verification_mode" to YamlVal.Str(spec.verificationMode.get()),
+                        "granted_capabilities" to YamlVal.Seq(spec.grantedCapabilities.get().sorted().map { YamlVal.Str(it) }),
+                        "memory" to memoryYaml(spec.memory),
+                    )
+                }
+
+                val sharedMem = extension.embedded.memory
                 val policyDoc = Yaml12Writer.emit(
                     YamlVal.Map.of(
                         "format" to YamlVal.Num(1),
                         "kind" to YamlVal.Str("kotl-resolved-policy"),
                         "coordinates" to YamlVal.Str(coords),
                         "variant" to YamlVal.Str(extension.variantName.get()),
-                        "embedded_memory" to YamlVal.Map.of(
-                            "require_explicit_reclaim" to YamlVal.Bool(extension.embedded.memory.requireExplicitReclaim.get()),
-                            "require_explicit_borrow" to YamlVal.Bool(extension.embedded.memory.requireExplicitBorrow.get()),
-                            "require_explicit_surrender" to YamlVal.Bool(extension.embedded.memory.requireExplicitSurrender.get()),
-                            "apply_to_dependencies" to YamlVal.Bool(extension.embedded.memory.applyToDependencies.get()),
-                        ),
+                        "embedded_memory" to memoryYaml(sharedMem),
+                        "profiles" to YamlVal.Map(profilesMap),
                         "rp2040" to YamlVal.Map.of(
                             "entry" to YamlVal.Str(extension.embedded.rp2040.entryFunction.get()),
                             "evidence_scope" to YamlVal.Str(extension.embedded.rp2040.evidenceScope.get()),
+                            "limits" to limitsYaml(extension.embedded.rp2040.limits),
+                            "features" to featuresYaml(extension.embedded.rp2040.features),
+                            "memory" to memoryYaml(extension.embedded.rp2040.memory, sharedMem),
                         ),
                         "rp2350" to YamlVal.Map.of(
+                            "entry" to YamlVal.Str(extension.embedded.rp2350.entryFunction.get()),
                             "core" to YamlVal.Str(extension.embedded.rp2350.core.get()),
                             "evidence_scope" to YamlVal.Str(extension.embedded.rp2350.evidenceScope.get()),
+                            "limits" to limitsYaml(extension.embedded.rp2350.limits),
+                            "features" to featuresYaml(extension.embedded.rp2350.features),
+                            "memory" to memoryYaml(extension.embedded.rp2350.memory, sharedMem),
                         ),
                         "esp32c3" to YamlVal.Map.of(
+                            "entry" to YamlVal.Str(extension.embedded.esp32c3.entryFunction.get()),
                             "evidence_scope" to YamlVal.Str("application-only"),
                             "bounded_queue_capacity" to YamlVal.Num(extension.embedded.esp32c3.boundedQueueCapacity.get().toLong()),
+                            "limits" to limitsYaml(extension.embedded.esp32c3.limits),
+                            "memory" to memoryYaml(extension.embedded.esp32c3.memory, sharedMem),
                         ),
                         "esp32c6" to YamlVal.Map.of(
+                            "entry" to YamlVal.Str(extension.embedded.esp32c6.entryFunction.get()),
                             "evidence_scope" to YamlVal.Str("application-only"),
                             "bounded_queue_capacity" to YamlVal.Num(extension.embedded.esp32c6.boundedQueueCapacity.get().toLong()),
+                            "limits" to limitsYaml(extension.embedded.esp32c6.limits),
+                            "memory" to memoryYaml(extension.embedded.esp32c6.memory, sharedMem),
                         ),
                     ),
                 )

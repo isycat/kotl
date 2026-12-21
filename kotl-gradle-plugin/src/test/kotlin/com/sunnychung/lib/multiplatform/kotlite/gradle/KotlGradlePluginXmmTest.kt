@@ -1,6 +1,7 @@
 package com.sunnychung.lib.multiplatform.kotlite.gradle
 
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.MANIFEST_FORMAT_VERSION_V2
+import com.sunnychung.lib.multiplatform.kotlite.sourceindex.ManifestHashes
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.ManifestValidator
 import org.gradle.testkit.runner.GradleRunner
 import org.gradle.testkit.runner.TaskOutcome
@@ -233,6 +234,215 @@ class KotlGradlePluginXmmTest {
             assertEquals(false, normEff.parameters["packet"]?.consumed)
             val chkEff = assertNotNull(memory.functions["fw.checksum(fw.Packet)"])
             assertEquals("read", chkEff.parameters["data"]?.access)
+        }
+    }
+
+    @Test
+    fun embeddedFeatureAndLimitGuardsEsp32ManifestVerificationAndPolicySnapshot() {
+        // Regression tests for H5 & M2:
+        // 1) printKotlPolicy includes per-target limits, features, per-target memory overrides, and configured profiles
+        // 2) features { recursion = true } rejected fail-closed on RP2040
+        // 3) Invalid ESP32 limits { stackBytes = 512L } rejected fail-closed
+        // 4) BuildKotlEsp32Task verifies dependency manifest hints and rejects tampered manifests
+        KotlTestKitSupport.withTempWorkspace("kotl-h5-m2-guards") { root ->
+            val repo = File(root, "repo").apply { mkdirs() }
+            val depCode = "package dep\nfun helper(): Int = 7\n"
+            val depZip = KotlTestKitSupport.writeZipBytes(listOf("dep/Helper.kt" to depCode.toByteArray(Charsets.UTF_8)))
+            val tamperedYaml = """
+                ---
+                format: 1
+                registry: "core-1"
+                producer:
+                  compiler: "forged"
+                  language: "kotl-1"
+                component:
+                  coordinates: "com.example:tampered-esp-dep:1.0.0"
+                  variant: "jvm-sources"
+                  sourceSets:
+                    - "main"
+                  archiveSha256: "${"0".repeat(64)}"
+                status: "checked"
+                requirements:
+                  features: []
+                  apiIds: []
+                  capabilities: []
+                  unknown: []
+                dependencies: []
+                files:
+                  - path: "dep/Helper.kt"
+                    sha256: "${ManifestHashes.sha256Hex(depCode)}"
+                    status: "checked"
+                    requirements:
+                      features: []
+                      apiIds: []
+                      capabilities: []
+                      unknown: []
+                    declarations: []
+                checks: []
+                ...
+            """.trimIndent() + "\n"
+            KotlTestKitSupport.publishMavenModule(
+                repoDir = repo,
+                group = "com.example",
+                artifact = "tampered-esp-dep",
+                version = "1.0.0",
+                sourcesZipBytes = depZip,
+                kotlSidecarBytes = tamperedYaml.toByteArray(Charsets.UTF_8),
+            )
+
+            // 1. Policy snapshot & RP2040 features.recursion = true guard
+            val proj1 = File(root, "proj-policy-and-features").apply { mkdirs() }
+            File(proj1, "settings.gradle.kts").writeText("rootProject.name = \"policy-app\"\n", Charsets.UTF_8)
+            val buildFile1 = File(proj1, "build.gradle.kts")
+            buildFile1.writeText(
+                """
+                plugins {
+                    id("com.isycat.kotl")
+                }
+                group = "com.example"
+                version = "1.0.0"
+                kotl {
+                    profile("sandbox-v1") {
+                        memory {
+                            requireExplicitBorrow = true
+                        }
+                    }
+                    embedded {
+                        rp2040 {
+                            requireTier1PostLink = false
+                            limits {
+                                stackBytes = 4096L
+                                applicationRamBytes = 131072L
+                            }
+                            features {
+                                recursion = false
+                                exceptions = false
+                                floatingPoint = false
+                            }
+                            memory {
+                                requireExplicitReclaim = true
+                            }
+                        }
+                        esp32c3 {
+                            requireTier1PostLink = false
+                            limits {
+                                stackBytes = 4096L
+                            }
+                        }
+                    }
+                }
+                """.trimIndent() + "\n",
+                Charsets.UTF_8,
+            )
+            KotlTestKitSupport.writeKotlinFile(
+                proj1,
+                "src/main/kotlin/app/Main.kt",
+                "package app\nfun main() { }\n",
+            )
+
+            val policyRes = KotlTestKitSupport.runSuccess(proj1, "printKotlPolicy", "--configuration-cache")
+            assertEquals(TaskOutcome.SUCCESS, policyRes.task(":printKotlPolicy")?.outcome)
+            val policyText = File(proj1, "build/kotl/resolved-policy.yaml").readText(Charsets.UTF_8)
+            assertTrue("profiles:" in policyText, policyText)
+            assertTrue("sandbox-v1:" in policyText, policyText)
+            assertTrue("limits:" in policyText, policyText)
+            assertTrue("stack_bytes: 4096" in policyText, policyText)
+            assertTrue("application_ram_bytes: 131072" in policyText, policyText)
+            assertTrue("features:" in policyText, policyText)
+            assertTrue("recursion: false" in policyText, policyText)
+            assertTrue("exceptions: false" in policyText, policyText)
+            assertTrue("floating_point: false" in policyText, policyText)
+
+            // 2. Enabling features.recursion = true on RP2040 fails closed
+            buildFile1.writeText(
+                """
+                plugins {
+                    id("com.isycat.kotl")
+                }
+                group = "com.example"
+                version = "1.0.0"
+                kotl {
+                    embedded {
+                        rp2040 {
+                            requireTier1PostLink = false
+                            features {
+                                recursion = true
+                            }
+                        }
+                    }
+                }
+                """.trimIndent() + "\n",
+                Charsets.UTF_8,
+            )
+            val recFail = KotlTestKitSupport.runFailure(proj1, "buildKotlRp2040")
+            assertTrue(
+                "features.recursion = true" in recFail.output,
+                "Expected fail-closed recursion feature error, got:\n${recFail.output}",
+            )
+
+            // 3. Invalid ESP32 limits { stackBytes = 512L } fails closed
+            buildFile1.writeText(
+                """
+                plugins {
+                    id("com.isycat.kotl")
+                }
+                group = "com.example"
+                version = "1.0.0"
+                kotl {
+                    embedded {
+                        esp32c3 {
+                            requireTier1PostLink = false
+                            limits {
+                                stackBytes = 512L
+                            }
+                        }
+                    }
+                }
+                """.trimIndent() + "\n",
+                Charsets.UTF_8,
+            )
+            val espLimitFail = KotlTestKitSupport.runFailure(proj1, "buildKotlEsp32C3")
+            assertTrue(
+                "limits.stackBytes" in espLimitFail.output,
+                "Expected fail-closed ESP32 stackBytes limit error, got:\n${espLimitFail.output}",
+            )
+
+            // 4. BuildKotlEsp32Task verifies manifest hints and rejects tampered sidecar manifest!
+            val projEsp = File(root, "proj-esp-tampered").apply { mkdirs() }
+            File(projEsp, "settings.gradle.kts").writeText("rootProject.name = \"esp-tampered\"\n", Charsets.UTF_8)
+            File(projEsp, "build.gradle.kts").writeText(
+                """
+                plugins {
+                    id("com.isycat.kotl")
+                }
+                group = "com.example"
+                version = "1.0.0"
+                repositories {
+                    maven { url = uri("${KotlTestKitSupport.repoUriLiteral(repo)}") }
+                }
+                dependencies {
+                    kotlImplementation("com.example:tampered-esp-dep:1.0.0")
+                }
+                kotl {
+                    embedded {
+                        esp32c3 {
+                            requireTier1PostLink = false
+                        }
+                    }
+                }
+                """.trimIndent() + "\n",
+                Charsets.UTF_8,
+            )
+            KotlTestKitSupport.writeKotlinFile(
+                projEsp,
+                "src/main/kotlin/app/Main.kt",
+                "package app\nimport dep.helper\nfun main() { val v = helper(); if (v > 0) { } }\n",
+            )
+            val espTamperedFail = KotlTestKitSupport.runFailure(projEsp, "buildKotlEsp32C3")
+            assertTrue(
+                "MANIFEST_INTEGRITY_FAILURE" in espTamperedFail.output,
+                "Expected BuildKotlEsp32Task to reject tampered manifest with MANIFEST_INTEGRITY_FAILURE, got:\n${espTamperedFail.output}",
+            )
         }
     }
 }

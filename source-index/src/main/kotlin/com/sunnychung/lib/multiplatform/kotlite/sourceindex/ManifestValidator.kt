@@ -33,6 +33,7 @@ enum class MemoryContractViolationKind {
     UNDECLARED_CONSUMPTION,
     OMITTED_RETURN_ALIAS,
     MISSING_PARAMETER_CONTRACT,
+    MISSING_FUNCTION_CONTRACT,
 }
 
 /** Single published-vs-actual memory-effect violation detected by [ManifestValidator.verifyPublishedMemoryContracts]. */
@@ -451,16 +452,24 @@ object ManifestValidator {
      * rejects any function present in both [published] and [actual] where published metadata claims
      * weaker access (`none` < `read` < `write`), claims `retained = false` while actual is `true`,
      * claims `consumed = false` while actual is `true`, omits a parameter carrying non-empty effects,
-     * or omits any alias present in `actual.returnAliases`.
+     * omits any alias present in `actual.returnAliases`, or omits a checked function from
+     * `published.functions` when [actual] infers non-trivial memory effects.
      */
     fun verifyPublishedMemoryContracts(
         published: ManifestMemoryMetadata,
         actual: Map<String, FunctionMemoryEffectV1>,
+        checkedFunctionIds: Set<String>? = null,
     ): List<MemoryContractViolation> {
         val violations = ArrayList<MemoryContractViolation>()
         val cmp = ManifestHashes.UNSIGNED_UTF8_COMPARATOR
+        val matchedActualKeys = HashSet<String>()
         for (pubFnId in published.functions.keys.sortedWith(cmp)) {
-            val actualFn = actual[pubFnId] ?: resolveUnqualifiedActualEffect(pubFnId, actual) ?: continue
+            val matchedKey = when {
+                pubFnId in actual -> pubFnId
+                else -> resolveUnqualifiedActualKey(pubFnId, actual)
+            } ?: continue
+            matchedActualKeys += matchedKey
+            val actualFn = actual.getValue(matchedKey)
             val pubFn = published.functions.getValue(pubFnId)
             for (paramName in actualFn.parameters.keys.sortedWith(cmp)) {
                 val actualParam = actualFn.parameters.getValue(paramName)
@@ -525,6 +534,27 @@ object ManifestValidator {
                         message = "Published memory metadata for '$pubFnId' omits return alias '$actualAlias' inferred from actual source",
                     )
                 }
+            }
+        }
+        // L4: Flag checked functions omitted from published memory metadata when actual source has non-trivial effects
+        for (actualFnId in actual.keys.sortedWith(cmp)) {
+            if (actualFnId in matchedActualKeys) continue
+            if (checkedFunctionIds != null && actualFnId !in checkedFunctionIds) continue
+            val actualFn = actual.getValue(actualFnId)
+            val hasNonTrivialEffect = actualFn.returnAliases.isNotEmpty() ||
+                actualFn.parameters.values.any { p ->
+                    p.access != MemoryAccessKind.NONE || p.retained || p.consumed
+                }
+            if (hasNonTrivialEffect) {
+                val summary = summarizeActualFunctionEffect(actualFn)
+                violations += MemoryContractViolation(
+                    functionId = actualFnId,
+                    parameterName = null,
+                    kind = MemoryContractViolationKind.MISSING_FUNCTION_CONTRACT,
+                    publishedValue = "<omitted>",
+                    actualValue = summary,
+                    message = "Published memory metadata omits function '$actualFnId' which has non-trivial memory effects ($summary)",
+                )
             }
         }
         return violations
@@ -680,13 +710,29 @@ object ManifestValidator {
         else -> -1
     }
 
-    private fun resolveUnqualifiedActualEffect(
+    private fun resolveUnqualifiedActualKey(
         pubFnId: String,
         actual: Map<String, FunctionMemoryEffectV1>,
-    ): FunctionMemoryEffectV1? {
+    ): String? {
         val hashIdx = pubFnId.indexOf('#')
         if (hashIdx <= 0 || hashIdx >= pubFnId.lastIndex) return null
-        return actual[pubFnId.substring(hashIdx + 1)]
+        val unqualified = pubFnId.substring(hashIdx + 1)
+        return if (unqualified in actual) unqualified else null
+    }
+
+    private fun summarizeActualFunctionEffect(effect: FunctionMemoryEffectV1): String {
+        val cmp = ManifestHashes.UNSIGNED_UTF8_COMPARATOR
+        val parts = ArrayList<String>()
+        for (pName in effect.parameters.keys.sortedWith(cmp)) {
+            val p = effect.parameters.getValue(pName)
+            if (p.access != MemoryAccessKind.NONE || p.retained || p.consumed) {
+                parts += "$pName(access=${p.access.wireValue},retained=${p.retained},consumed=${p.consumed})"
+            }
+        }
+        if (effect.returnAliases.isNotEmpty()) {
+            parts += "returnAliases=[${effect.returnAliases.sortedWith(cmp).joinToString(",")}]"
+        }
+        return parts.joinToString("; ")
     }
 
     private fun findFirstBoolPath(node: YamlNode, path: String): String? = when (node) {

@@ -367,6 +367,7 @@ open class Interpreter(
     fun revokeHandles() {
         runHandle.revoke()
         runHandle = RunHandle(this)
+        anyParentSingleton = null
     }
 
     /**
@@ -377,12 +378,17 @@ open class Interpreter(
         val prev = activeInvocation
         val inv = ExecutionInvocation.enter(this, executionEnvironment.policy, cancellationToken)
         activeInvocation = inv
+        activeEvalCount++
         return try {
             block()
         } catch (e: ExecutionLimitException) {
             inv.recordAbort(e)
             throw e
         } finally {
+            activeEvalCount--
+            if (activeEvalCount == 0) {
+                clearControlFlowPools()
+            }
             inv.finish(this)
             activeInvocation = prev
         }
@@ -4309,7 +4315,12 @@ open class Interpreter(
             var handled: RuntimeValue? = null
             for (catch in catchBlocks) {
                 if (symbolTable().assertToDataType(catch.catchType).isAssignableFrom(e.error.type())) {
-                    handled = catch.eval(e.error)
+                    handled = try {
+                        catch.eval(e.error)
+                    } catch (ce: NormalReturnException) {
+                        pendingReturn = ce
+                        throw ce
+                    }
                     break
                 }
             }
@@ -4322,7 +4333,12 @@ open class Interpreter(
             var handled: RuntimeValue? = null
             for (catch in catchBlocks) {
                 if (catch.catchType.name == "Throwable") {
-                    handled = catch.eval(e.toValue())
+                    handled = try {
+                        catch.eval(e.toValue())
+                    } catch (ce: NormalReturnException) {
+                        pendingReturn = ce
+                        throw ce
+                    }
                     break
                 }
             }

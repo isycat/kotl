@@ -875,4 +875,485 @@ class XmmCompilerAndStorageTest {
             compilerFlags = combinedFlags,
         )
     }
+
+    @Test
+    fun irLevelXmm202RejectsBorrowEscapeThroughLocalAndPostEndBorrowUseWhileAllowingOwnerAfterEndBorrow() {
+        // Regression test for C8-compiler: borrow origins propagate through StoreLocal/EvalTemp/AssignTemp/FieldSet/AllocStruct
+        // and reject both escaping into outer locals and reading borrow-derived bindings after EndBorrow.
+        val sp = span("BorrowLocalEscape.kt", 12, 1)
+        val boxStructId = "app#Box"
+        val boxType = IrType.StructRef(boxStructId)
+        val boxDef = IrStructDef(
+            id = boxStructId,
+            kotlinName = "Box",
+            fqn = "app.Box",
+            moduleId = "app",
+            isData = false,
+            hasMutableFields = true,
+            fields = listOf(IrStructField(0, "v", "v", IrType.I32, isMutable = true, span = sp)),
+            span = sp,
+        )
+
+        // 1. Escape into pre-existing outer local `leaked = b` + post-EndBorrow read of `leaked` -> KOTL-XMM-202!
+        val outerEscapeMod = IrModule(
+            entryFunctionId = "app#main()",
+            functions = listOf(
+                IrFunction(
+                    id = "app#main()",
+                    kotlinName = "main",
+                    moduleId = "app",
+                    packageName = "app",
+                    params = emptyList(),
+                    returnType = IrType.I32,
+                    locals = listOf(
+                        IrLocal(0, "box", "box", boxType, isMutable = false, span = sp),
+                        IrLocal(1, "leaked", "leaked", boxType, isMutable = true, span = sp),
+                    ),
+                    temps = listOf(
+                        IrTempDecl(0, boxType),
+                        IrTempDecl(1, boxType),
+                        IrTempDecl(2, IrType.I32),
+                    ),
+                    arraySlots = emptyList(),
+                    structSlots = listOf(
+                        IrStructSlot(0, boxStructId, sp),
+                        IrStructSlot(1, boxStructId, sp),
+                    ),
+                    blocks = listOf(
+                        IrBlock(
+                            id = 0,
+                            label = "entry",
+                            statements = listOf(
+                                IrStmt.AllocStruct(0, boxStructId, listOf(IrAtom.ConstI32(1)), 0, sp),
+                                IrStmt.StoreLocal(0, IrAtom.TempRef(0, boxType), sp),
+                                IrStmt.AllocStruct(1, boxStructId, listOf(IrAtom.ConstI32(0)), 1, sp),
+                                IrStmt.StoreLocal(1, IrAtom.TempRef(1, boxType), sp),
+                                IrStmt.BeginBorrow(0, IrAtom.LocalRef(0, "box", boxType), sp),
+                                IrStmt.StoreLocal(1, IrAtom.LocalRef(0, "box", boxType), sp),
+                                IrStmt.EndBorrow(0, sp),
+                                IrStmt.EvalTemp(2, IrType.I32, IrExpr.FieldGet(IrAtom.LocalRef(1, "leaked", boxType), boxStructId, 0, IrType.I32, sp), sp),
+                            ),
+                            terminator = IrTerminator.Return(IrAtom.TempRef(2, IrType.I32), sp),
+                        ),
+                    ),
+                    isEntry = true,
+                    span = sp,
+                ),
+            ),
+            globals = emptyList(),
+            intrinsics = emptyList(),
+            noFloat = true,
+            structs = listOf(boxDef),
+        )
+        IrVerifier.verify(outerEscapeMod)
+        val escRes = StorageAnalyzer.analyze(outerEscapeMod)
+        assertFalse(escRes.passed, "Expected borrow escape via outer local to fail")
+        assertTrue(
+            escRes.diagnostics.any { it.code == StorageDiagnosticCodes.BORROW_SCOPE_ESCAPE },
+            "Expected KOTL-XMM-202 for borrow escape through local, got: ${escRes.diagnostics}",
+        )
+
+        // 2. Borrow-local alias read AFTER EndBorrow -> KOTL-XMM-202!
+        val postEndUseMod = IrModule(
+            entryFunctionId = "app#main()",
+            functions = listOf(
+                IrFunction(
+                    id = "app#main()",
+                    kotlinName = "main",
+                    moduleId = "app",
+                    packageName = "app",
+                    params = emptyList(),
+                    returnType = IrType.I32,
+                    locals = listOf(
+                        IrLocal(0, "box", "box", boxType, isMutable = false, span = sp),
+                        IrLocal(1, "alias", "alias", boxType, isMutable = false, span = sp),
+                    ),
+                    temps = listOf(
+                        IrTempDecl(0, boxType),
+                        IrTempDecl(1, IrType.I32),
+                    ),
+                    arraySlots = emptyList(),
+                    structSlots = listOf(IrStructSlot(0, boxStructId, sp)),
+                    blocks = listOf(
+                        IrBlock(
+                            id = 0,
+                            label = "entry",
+                            statements = listOf(
+                                IrStmt.AllocStruct(0, boxStructId, listOf(IrAtom.ConstI32(42)), 0, sp),
+                                IrStmt.StoreLocal(0, IrAtom.TempRef(0, boxType), sp),
+                                IrStmt.BeginBorrow(0, IrAtom.LocalRef(0, "box", boxType), sp),
+                                IrStmt.StoreLocal(1, IrAtom.LocalRef(0, "box", boxType), sp),
+                                IrStmt.EndBorrow(0, sp),
+                                IrStmt.EvalTemp(1, IrType.I32, IrExpr.FieldGet(IrAtom.LocalRef(1, "alias", boxType), boxStructId, 0, IrType.I32, sp), sp),
+                            ),
+                            terminator = IrTerminator.Return(IrAtom.TempRef(1, IrType.I32), sp),
+                        ),
+                    ),
+                    isEntry = true,
+                    span = sp,
+                ),
+            ),
+            globals = emptyList(),
+            intrinsics = emptyList(),
+            noFloat = true,
+            structs = listOf(boxDef),
+        )
+        IrVerifier.verify(postEndUseMod)
+        val postEndRes = StorageAnalyzer.analyze(postEndUseMod)
+        assertFalse(postEndRes.passed, "Expected post-EndBorrow read of borrow-scoped alias to fail")
+        assertTrue(
+            postEndRes.diagnostics.any { it.code == StorageDiagnosticCodes.BORROW_SCOPE_ESCAPE },
+            "Expected KOTL-XMM-202 for post-EndBorrow read, got: ${postEndRes.diagnostics}",
+        )
+
+        // 3. Control: reading the ORIGINAL owner `box` after EndBorrow MUST pass cleanly!
+        val validOwnerMod = IrModule(
+            entryFunctionId = "app#main()",
+            functions = listOf(
+                IrFunction(
+                    id = "app#main()",
+                    kotlinName = "main",
+                    moduleId = "app",
+                    packageName = "app",
+                    params = emptyList(),
+                    returnType = IrType.I32,
+                    locals = listOf(IrLocal(0, "box", "box", boxType, isMutable = false, span = sp)),
+                    temps = listOf(IrTempDecl(0, boxType), IrTempDecl(1, IrType.I32)),
+                    arraySlots = emptyList(),
+                    structSlots = listOf(IrStructSlot(0, boxStructId, sp)),
+                    blocks = listOf(
+                        IrBlock(
+                            id = 0,
+                            label = "entry",
+                            statements = listOf(
+                                IrStmt.AllocStruct(0, boxStructId, listOf(IrAtom.ConstI32(42)), 0, sp),
+                                IrStmt.StoreLocal(0, IrAtom.TempRef(0, boxType), sp),
+                                IrStmt.BeginBorrow(0, IrAtom.LocalRef(0, "box", boxType), sp),
+                                IrStmt.EndBorrow(0, sp),
+                                IrStmt.EvalTemp(1, IrType.I32, IrExpr.FieldGet(IrAtom.LocalRef(0, "box", boxType), boxStructId, 0, IrType.I32, sp), sp),
+                            ),
+                            terminator = IrTerminator.Return(IrAtom.TempRef(1, IrType.I32), sp),
+                        ),
+                    ),
+                    isEntry = true,
+                    span = sp,
+                ),
+            ),
+            globals = emptyList(),
+            intrinsics = emptyList(),
+            noFloat = true,
+            structs = listOf(boxDef),
+        )
+        IrVerifier.verify(validOwnerMod)
+        verifyStorageAndPlan(validOwnerMod)
+    }
+
+    @Test
+    fun irLevelC10EnforcesCallerSlotReclaimEscapeXmm206Xmm207AndAllowsIndependentReclaimReturn() {
+        val sp = span("C10Checks.kt", 15, 1)
+        val arrType = IrType.IntArray(4)
+
+        // 1a. Non-scalar Call (StructVal) stored into global inside reclaim -> KOTL-XMM-201!
+        val msgStructId = "app#Msg"
+        val msgValType = IrType.StructVal(msgStructId)
+        val msgDef = IrStructDef(
+            id = msgStructId,
+            kotlinName = "Msg",
+            fqn = "app.Msg",
+            moduleId = "app",
+            isData = true,
+            hasMutableFields = false,
+            fields = listOf(IrStructField(0, "code", "code", IrType.I32, isMutable = false, span = sp)),
+            span = sp,
+        )
+        val globalCallEscapeMod = IrModule(
+            entryFunctionId = "app#main()",
+            functions = listOf(
+                IrFunction(
+                    id = "app#main()",
+                    kotlinName = "main",
+                    moduleId = "app",
+                    packageName = "app",
+                    params = emptyList(),
+                    returnType = IrType.UNIT,
+                    locals = emptyList(),
+                    temps = listOf(IrTempDecl(0, msgValType)),
+                    arraySlots = emptyList(),
+                    blocks = listOf(
+                        IrBlock(
+                            id = 0,
+                            label = "entry",
+                            statements = listOf(
+                                IrStmt.EnterReclaimScope(0, sp),
+                                IrStmt.Call("app#receiveMsg()", emptyList(), 0, msgValType, sp),
+                                IrStmt.StoreGlobal("app#retained", IrAtom.TempRef(0, msgValType), sp),
+                                IrStmt.ExitReclaimScope(0, sp),
+                            ),
+                            terminator = IrTerminator.Return(null, sp),
+                        ),
+                    ),
+                    isEntry = true,
+                    span = sp,
+                ),
+                IrFunction(
+                    id = "app#receiveMsg()",
+                    kotlinName = "receiveMsg",
+                    moduleId = "app",
+                    packageName = "app",
+                    params = emptyList(),
+                    returnType = msgValType,
+                    locals = emptyList(),
+                    temps = listOf(IrTempDecl(0, msgValType)),
+                    arraySlots = emptyList(),
+                    blocks = listOf(
+                        IrBlock(
+                            id = 0,
+                            label = "entry",
+                            statements = listOf(
+                                IrStmt.EvalTemp(0, msgValType, IrExpr.ConstructStructVal(msgStructId, listOf(IrAtom.ConstI32(9)), sp), sp),
+                            ),
+                            terminator = IrTerminator.Return(IrAtom.TempRef(0, msgValType), sp),
+                        ),
+                    ),
+                    isEntry = false,
+                    span = sp,
+                ),
+            ),
+            globals = listOf(
+                IrGlobal("app#retained", "retained", "app", "app", msgValType, isMutable = true, constantInit = null, initFunctionId = null, span = sp),
+            ),
+            intrinsics = emptyList(),
+            noFloat = true,
+            structs = listOf(msgDef),
+        )
+        IrVerifier.verify(globalCallEscapeMod)
+        val globCallRes = StorageAnalyzer.analyze(globalCallEscapeMod)
+        assertFalse(globCallRes.passed, "Expected non-scalar Call return stored to global inside reclaim to fail")
+        assertTrue(
+            globCallRes.diagnostics.any { it.code == StorageDiagnosticCodes.RECLAIM_SCOPE_ESCAPE },
+            "Expected KOTL-XMM-201 for non-scalar Call escape into global inside reclaim, got: ${globCallRes.diagnostics}",
+        )
+
+        // 1b. CALLER_SLOT IntArray Call saved inside reclaim and read after ExitReclaimScope -> KOTL-XMM-201!
+        val callerSlotEscapeMod = IrModule(
+            entryFunctionId = "app#main()",
+            functions = listOf(
+                IrFunction(
+                    id = "app#main()",
+                    kotlinName = "main",
+                    moduleId = "app",
+                    packageName = "app",
+                    params = emptyList(),
+                    returnType = IrType.I32,
+                    locals = listOf(IrLocal(0, "saved", "saved", arrType, isMutable = false, span = sp)),
+                    temps = listOf(IrTempDecl(0, arrType), IrTempDecl(1, IrType.I32)),
+                    arraySlots = emptyList(),
+                    blocks = listOf(
+                        IrBlock(
+                            id = 0,
+                            label = "entry",
+                            statements = listOf(
+                                IrStmt.EnterReclaimScope(0, sp),
+                                IrStmt.Call("app#receive()", emptyList(), 0, arrType, sp),
+                                IrStmt.StoreLocal(0, IrAtom.TempRef(0, arrType), sp),
+                                IrStmt.ExitReclaimScope(0, sp),
+                                IrStmt.EvalTemp(1, IrType.I32, IrExpr.ArrayGet(IrAtom.LocalRef(0, "saved", arrType), IrAtom.ConstI32(0), sp), sp),
+                            ),
+                            terminator = IrTerminator.Return(IrAtom.TempRef(1, IrType.I32), sp),
+                        ),
+                    ),
+                    isEntry = true,
+                    span = sp,
+                ),
+                IrFunction(
+                    id = "app#receive()",
+                    kotlinName = "receive",
+                    moduleId = "app",
+                    packageName = "app",
+                    params = emptyList(),
+                    returnType = arrType,
+                    locals = emptyList(),
+                    temps = listOf(IrTempDecl(0, arrType)),
+                    arraySlots = listOf(IrArraySlot(0, 4, sp)),
+                    blocks = listOf(
+                        IrBlock(
+                            id = 0,
+                            label = "entry",
+                            statements = listOf(IrStmt.AllocIntArray(0, 4, 0, sp)),
+                            terminator = IrTerminator.Return(IrAtom.TempRef(0, arrType), sp),
+                        ),
+                    ),
+                    isEntry = false,
+                    span = sp,
+                    callerSlotReturn = IrCallerSlotReturn.IntArraySlot(0, 4),
+                ),
+            ),
+            globals = emptyList(),
+            intrinsics = emptyList(),
+            noFloat = true,
+            callerSlotFunctionIds = setOf("app#receive()"),
+        )
+        IrVerifier.verify(callerSlotEscapeMod)
+        val callSlotRes = StorageAnalyzer.analyze(callerSlotEscapeMod, callerSlotFunctions = setOf("app#receive()"))
+        assertFalse(callSlotRes.passed, "Expected CALLER_SLOT return escaping reclaim to fail")
+        assertTrue(
+            callSlotRes.diagnostics.any { it.code == StorageDiagnosticCodes.RECLAIM_SCOPE_ESCAPE },
+            "Expected KOTL-XMM-201 for CALLER_SLOT escape past ExitReclaimScope, got: ${callSlotRes.diagnostics}",
+        )
+
+        // 2. KOTL-XMM-206: use-after-surrender and double-surrender rejected!
+        val useAfterSurrenderMod = IrModule(
+            entryFunctionId = "app#main()",
+            functions = listOf(
+                IrFunction(
+                    id = "app#main()",
+                    kotlinName = "main",
+                    moduleId = "app",
+                    packageName = "app",
+                    params = emptyList(),
+                    returnType = IrType.I32,
+                    locals = listOf(
+                        IrLocal(0, "owned", "owned", arrType, isMutable = false, span = sp),
+                        IrLocal(1, "moved", "moved", arrType, isMutable = false, span = sp),
+                    ),
+                    temps = listOf(
+                        IrTempDecl(0, arrType),
+                        IrTempDecl(1, arrType),
+                        IrTempDecl(2, IrType.I32),
+                    ),
+                    arraySlots = listOf(IrArraySlot(0, 4, sp)),
+                    blocks = listOf(
+                        IrBlock(
+                            id = 0,
+                            label = "entry",
+                            statements = listOf(
+                                IrStmt.AllocIntArray(0, 4, 0, sp),
+                                IrStmt.StoreLocal(0, IrAtom.TempRef(0, arrType), sp),
+                                IrStmt.SurrenderValue(IrAtom.LocalRef(0, "owned", arrType), sp),
+                                IrStmt.AssignTemp(1, arrType, IrAtom.LocalRef(0, "owned", arrType), sp),
+                                IrStmt.StoreLocal(1, IrAtom.TempRef(1, arrType), sp),
+                                IrStmt.EvalTemp(2, IrType.I32, IrExpr.ArrayGet(IrAtom.LocalRef(0, "owned", arrType), IrAtom.ConstI32(0), sp), sp),
+                            ),
+                            terminator = IrTerminator.Return(IrAtom.TempRef(2, IrType.I32), sp),
+                        ),
+                    ),
+                    isEntry = true,
+                    span = sp,
+                ),
+            ),
+            globals = emptyList(),
+            intrinsics = emptyList(),
+            noFloat = true,
+        )
+        IrVerifier.verify(useAfterSurrenderMod)
+        val uasRes = StorageAnalyzer.analyze(useAfterSurrenderMod)
+        assertFalse(uasRes.passed, "Expected use-after-surrender to fail")
+        assertTrue(
+            uasRes.diagnostics.any { it.code == StorageDiagnosticCodes.USE_AFTER_SURRENDER },
+            "Expected KOTL-XMM-206 for use-after-surrender, got: ${uasRes.diagnostics}",
+        )
+
+        // 3. KOTL-XMM-207: surviving alias pointing to surrendered storage read after surrender -> rejected!
+        val liveAliasMod = IrModule(
+            entryFunctionId = "app#main()",
+            functions = listOf(
+                IrFunction(
+                    id = "app#main()",
+                    kotlinName = "main",
+                    moduleId = "app",
+                    packageName = "app",
+                    params = emptyList(),
+                    returnType = IrType.I32,
+                    locals = listOf(
+                        IrLocal(0, "owned", "owned", arrType, isMutable = false, span = sp),
+                        IrLocal(1, "alias", "alias", arrType, isMutable = false, span = sp),
+                        IrLocal(2, "moved", "moved", arrType, isMutable = false, span = sp),
+                    ),
+                    temps = listOf(
+                        IrTempDecl(0, arrType),
+                        IrTempDecl(1, arrType),
+                        IrTempDecl(2, IrType.I32),
+                    ),
+                    arraySlots = listOf(IrArraySlot(0, 4, sp)),
+                    blocks = listOf(
+                        IrBlock(
+                            id = 0,
+                            label = "entry",
+                            statements = listOf(
+                                IrStmt.AllocIntArray(0, 4, 0, sp),
+                                IrStmt.StoreLocal(0, IrAtom.TempRef(0, arrType), sp),
+                                IrStmt.StoreLocal(1, IrAtom.LocalRef(0, "owned", arrType), sp),
+                                IrStmt.SurrenderValue(IrAtom.LocalRef(0, "owned", arrType), sp),
+                                IrStmt.AssignTemp(1, arrType, IrAtom.LocalRef(0, "owned", arrType), sp),
+                                IrStmt.StoreLocal(2, IrAtom.TempRef(1, arrType), sp),
+                                IrStmt.EvalTemp(2, IrType.I32, IrExpr.ArrayGet(IrAtom.LocalRef(1, "alias", arrType), IrAtom.ConstI32(0), sp), sp),
+                            ),
+                            terminator = IrTerminator.Return(IrAtom.TempRef(2, IrType.I32), sp),
+                        ),
+                    ),
+                    isEntry = true,
+                    span = sp,
+                ),
+            ),
+            globals = emptyList(),
+            intrinsics = emptyList(),
+            noFloat = true,
+        )
+        IrVerifier.verify(liveAliasMod)
+        val aliasRes = StorageAnalyzer.analyze(liveAliasMod)
+        assertFalse(aliasRes.passed, "Expected live alias read after surrender to fail")
+        assertTrue(
+            aliasRes.diagnostics.any { it.code == StorageDiagnosticCodes.SURRENDER_WITH_LIVE_ALIAS },
+            "Expected KOTL-XMM-207 for live alias read after surrender, got: ${aliasRes.diagnostics}",
+        )
+
+        // 4. Direct independent return `val c = reclaim { IntArray(4) }` and
+        //    `val c2 = reclaim { val j = parseJson(); parseIndependentConfig(j) }` MUST pass end-to-end!
+        val independentReturnCode = """
+            package app
+
+            fun parseJson(): IntArray {
+                val raw = IntArray(4)
+                raw[0] = 11
+                return raw
+            }
+
+            fun parseIndependentConfig(j: IntArray): IntArray {
+                val cfg = IntArray(2)
+                cfg[0] = j[0] + 1
+                return cfg
+            }
+
+            fun main(): Int {
+                val c1 = reclaim { IntArray(4) }
+                c1[0] = 5
+                val c2 = reclaim {
+                    val j = parseJson()
+                    parseIndependentConfig(j)
+                }
+                return c1[0] + c2[0]
+            }
+        """.trimIndent()
+        val compiledIndependent = compileKotl(independentReturnCode)
+        val indAnalysis = StorageAnalyzer.analyze(
+            module = compiledIndependent.module,
+            contracts = StandardStorageContracts.ALL,
+            callerSlotFunctions = compiledIndependent.module.callerSlotFunctionIds,
+        )
+        assertTrue(
+            indAnalysis.passed,
+            "Independent direct return from reclaim { } must pass StorageAnalyzer: ${indAnalysis.diagnostics}",
+        )
+        val indPlan = assertNotNull(indAnalysis.plan)
+        val indVal = StoragePlanValidator.validate(
+            module = compiledIndependent.module,
+            plan = indPlan,
+            contracts = StandardStorageContracts.ALL,
+            callerSlotFunctions = compiledIndependent.module.callerSlotFunctionIds,
+        )
+        assertTrue(
+            indVal.passed,
+            "Independent direct return from reclaim { } must pass StoragePlanValidator: ${indVal.diagnostics}",
+        )
+    }
 }

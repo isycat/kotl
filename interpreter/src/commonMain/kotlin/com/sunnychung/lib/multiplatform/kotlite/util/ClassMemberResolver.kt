@@ -33,8 +33,10 @@ class ClassMemberResolver private constructor(symbolTable: SymbolTable, private 
             }
             if (clazz.isInInterpreter) {
                 val keyArgs = if (isUnparameterized) emptyList() else typeArguments!!
-                return symbolTable.parameterizedResolver(clazz, keyArgs) {
-                    ClassMemberResolver(symbolTable, clazz, if (isUnparameterized) null else typeArguments)
+                if (!symbolTable.containsScopedTypeParamOrAlias(keyArgs)) {
+                    return symbolTable.parameterizedResolver(clazz, keyArgs) {
+                        ClassMemberResolver(symbolTable, clazz, if (isUnparameterized) null else typeArguments)
+                    }
                 }
             }
             return ClassMemberResolver(symbolTable, clazz, if (isUnparameterized) null else typeArguments)
@@ -76,7 +78,11 @@ class ClassMemberResolver private constructor(symbolTable: SymbolTable, private 
                     if (previousResolution[it.key] == null) {
                         throw RuntimeException("Inconsistent type argument `${it.key}` resolution for type ${typeDef.fullQualifiedName}")
                     }
-                    val previousResolvedType = symbolTable.assertToDataType(changes[it.key] ?: previousResolution[it.key]!!)
+                    val prevNode = changes[it.key] ?: previousResolution[it.key]!!
+                    if (prevNode.descriptiveName() == it.value.descriptiveName()) {
+                        return@forEach
+                    }
+                    val previousResolvedType = symbolTable.assertToDataType(prevNode)
                     val currentResolvedType = symbolTable.assertToDataType(it.value)
                     if (previousResolvedType.isConvertibleFrom(currentResolvedType)) {
                         if (!currentResolvedType.isConvertibleFrom(previousResolvedType)) {

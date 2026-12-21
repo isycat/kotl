@@ -726,295 +726,6 @@ object FrontendToIrLowerer {
         }
 
         /**
-         * P6-1: Lowers provable self-tail-calls in a `tailrec fun` into parameter local updates +
-         * unconditional jump to the loop header block, eliminating recursion completely.
-         * Non-tail self-calls are left untouched so `detectRecursion` fails closed with `KOTL-IR-RECURSION`.
-         */
-        private fun lowerTailrecFunction(fn: IrFunction): IrFunction {
-            if (fn.blocks.isEmpty()) return fn
-            val hasSelfCall = fn.blocks.any { blk ->
-                blk.statements.any { it is IrStmt.Call && it.targetFunctionId == fn.id }
-            }
-            if (!hasSelfCall) return fn
-
-            val blockById = fn.blocks.associateBy { it.id }
-            val isUnitReturn = fn.returnType === IrType.UNIT || fn.returnType === IrType.VOID
-
-            // Build single-def temp lookup to trace unchanged IntArray parameter pass-throughs.
-            val singleDefTempValue = HashMap<Int, IrAtom>()
-            val tempDefCount = HashMap<Int, Int>()
-            for (blk in fn.blocks) {
-                for (stmt in blk.statements) {
-                    val tid = when (stmt) {
-                        is IrStmt.EvalTemp -> stmt.tempId
-                        is IrStmt.AssignTemp -> stmt.tempId
-                        is IrStmt.AllocIntArray -> stmt.destTempId
-                        is IrStmt.AllocStruct -> stmt.destTempId
-                        is IrStmt.FormatString -> stmt.destTempId
-                        is IrStmt.Call -> stmt.destTempId
-                        is IrStmt.IntrinsicCall -> stmt.destTempId
-                        else -> null
-                    }
-                    if (tid != null) {
-                        tempDefCount[tid] = (tempDefCount[tid] ?: 0) + 1
-                        when (stmt) {
-                            is IrStmt.AssignTemp -> singleDefTempValue[tid] = stmt.value
-                            is IrStmt.EvalTemp -> if (stmt.expr is IrExpr.Atom) singleDefTempValue[tid] = stmt.expr.atom
-                            else -> singleDefTempValue.remove(tid)
-                        }
-                    }
-                }
-            }
-
-            fun isInvariantArrayParam(atom: IrAtom, paramIdx: Int): Boolean {
-                var cur: IrAtom = atom
-                val seen = HashSet<Int>()
-                while (true) {
-                    when (cur) {
-                        is IrAtom.ParamRef -> return cur.paramIndex == paramIdx
-                        is IrAtom.TempRef -> {
-                            if (tempDefCount[cur.tempId] != 1 || !seen.add(cur.tempId)) return false
-                            cur = singleDefTempValue[cur.tempId] ?: return false
-                        }
-                        else -> return false
-                    }
-                }
-            }
-
-            fun isTailCallAt(startBlockId: Int, callStmtIdx: Int, call: IrStmt.Call): Boolean {
-                if (call.args.size != fn.params.size) return false
-                for (p in fn.params) {
-                    if (p.type is IrType.IntArray && !isInvariantArrayParam(call.args[p.index], p.index)) {
-                        return false
-                    }
-                }
-                var curBlockId = startBlockId
-                var stmtIdx = callStmtIdx + 1
-                var trackedTempId: Int? = call.destTempId
-                val visitedBlocks = HashSet<Int>()
-                while (true) {
-                    val blk = blockById[curBlockId] ?: return false
-                    while (stmtIdx < blk.statements.size) {
-                        val s = blk.statements[stmtIdx++]
-                        if (s is IrStmt.ExitReclaimScope || s is IrStmt.EndBorrow || s is IrStmt.SurrenderValue) {
-                            continue
-                        }
-                        if (isUnitReturn) {
-                            val isUnitNoOp = (s is IrStmt.AssignTemp && s.value === IrAtom.ConstUnit) ||
-                                (s is IrStmt.EvalTemp && s.expr is IrExpr.Atom && s.expr.atom === IrAtom.ConstUnit)
-                            if (!isUnitNoOp) return false
-                        } else {
-                            val tid = trackedTempId ?: return false
-                            when {
-                                s is IrStmt.AssignTemp && s.value is IrAtom.TempRef && s.value.tempId == tid -> {
-                                    trackedTempId = s.tempId
-                                }
-                                s is IrStmt.EvalTemp && s.expr is IrExpr.Atom && s.expr.atom is IrAtom.TempRef && s.expr.atom.tempId == tid -> {
-                                    trackedTempId = s.tempId
-                                }
-                                else -> return false
-                            }
-                        }
-                    }
-                    when (val term = blk.terminator) {
-                        is IrTerminator.Return -> {
-                            return if (isUnitReturn) {
-                                term.value == null || term.value === IrAtom.ConstUnit
-                            } else {
-                                val tid = trackedTempId
-                                tid != null && term.value is IrAtom.TempRef && term.value.tempId == tid
-                            }
-                        }
-                        is IrTerminator.Goto -> {
-                            if (!visitedBlocks.add(term.targetBlockId)) return false
-                            curBlockId = term.targetBlockId
-                            stmtIdx = 0
-                        }
-                        else -> return false
-                    }
-                }
-            }
-
-            // Collect all provable tail self-calls. If none are tail calls, return unchanged.
-            val tailCallIndexByBlock = HashMap<Int, Int>()
-            for (blk in fn.blocks) {
-                for ((idx, stmt) in blk.statements.withIndex()) {
-                    if (stmt is IrStmt.Call && stmt.targetFunctionId == fn.id) {
-                        if (isTailCallAt(blk.id, idx, stmt)) {
-                            tailCallIndexByBlock[blk.id] = idx
-                            break
-                        }
-                    }
-                }
-            }
-            if (tailCallIndexByBlock.isEmpty()) return fn
-
-            val newLocals = fn.locals.toMutableList()
-            val newTemps = fn.temps.toMutableList()
-            val paramLocalByIdx = LinkedHashMap<Int, IrLocal>()
-            for (p in fn.params) {
-                if (p.type is IrType.IntArray) continue
-                val id = newLocals.size
-                val loc = IrLocal(
-                    id = id,
-                    name = "__tr_${p.name}",
-                    refName = "__tr_${p.refName}_$id",
-                    type = p.type,
-                    isMutable = true,
-                    span = p.span,
-                )
-                newLocals += loc
-                paramLocalByIdx[p.index] = loc
-            }
-
-            fun rAtom(a: IrAtom): IrAtom = when (a) {
-                is IrAtom.ParamRef -> paramLocalByIdx[a.paramIndex]?.let { IrAtom.LocalRef(it.id, it.name, it.type) } ?: a
-                else -> a
-            }
-
-            fun rExpr(e: IrExpr): IrExpr = when (e) {
-                is IrExpr.Atom -> e.copy(atom = rAtom(e.atom))
-                is IrExpr.Unary -> e.copy(operand = rAtom(e.operand))
-                is IrExpr.Binary -> e.copy(left = rAtom(e.left), right = rAtom(e.right))
-                is IrExpr.Cast -> e.copy(operand = rAtom(e.operand))
-                is IrExpr.ArrayLen -> e.copy(array = rAtom(e.array))
-                is IrExpr.ArrayGet -> e.copy(array = rAtom(e.array), index = rAtom(e.index))
-                is IrExpr.WrapNullable -> e.copy(value = rAtom(e.value))
-                is IrExpr.IsNull -> e.copy(operand = rAtom(e.operand))
-                is IrExpr.UnwrapNullable -> e.copy(operand = rAtom(e.operand))
-                is IrExpr.FieldGet -> e.copy(target = rAtom(e.target))
-                is IrExpr.ConstructStructVal -> e.copy(fieldValues = e.fieldValues.map(::rAtom))
-                is IrExpr.AddrOfLocal -> e
-                is IrExpr.LoadCell -> e.copy(cell = rAtom(e.cell))
-                is IrExpr.StrUtf16Len -> e.copy(str = rAtom(e.str))
-                is IrExpr.StrByteLen -> e.copy(str = rAtom(e.str))
-                is IrExpr.StrEq -> e.copy(left = rAtom(e.left), right = rAtom(e.right))
-                is IrExpr.SliceView -> e.copy(array = rAtom(e.array), length = rAtom(e.length))
-            }
-
-            fun rStmt(s: IrStmt): IrStmt = when (s) {
-                is IrStmt.EvalTemp -> s.copy(expr = rExpr(s.expr))
-                is IrStmt.AssignTemp -> s.copy(value = rAtom(s.value))
-                is IrStmt.StoreLocal -> s.copy(value = rAtom(s.value))
-                is IrStmt.StoreGlobal -> s.copy(value = rAtom(s.value))
-                is IrStmt.AllocIntArray -> s
-                is IrStmt.ArraySet -> s.copy(array = rAtom(s.array), index = rAtom(s.index), value = rAtom(s.value))
-                is IrStmt.AllocStruct -> s.copy(fieldValues = s.fieldValues.map(::rAtom))
-                is IrStmt.FieldSet -> s.copy(target = rAtom(s.target), value = rAtom(s.value))
-                is IrStmt.StoreCell -> s.copy(cell = rAtom(s.cell), value = rAtom(s.value))
-                is IrStmt.FormatString -> s.copy(parts = s.parts.map(::rAtom))
-                is IrStmt.RegisterCallback -> s.copy(capturedAtoms = s.capturedAtoms.map(::rAtom))
-                is IrStmt.DispatchCallback -> s
-                is IrStmt.ClearCallback -> s
-                is IrStmt.Call -> s.copy(args = s.args.map(::rAtom))
-                is IrStmt.IntrinsicCall -> s.copy(args = s.args.map(::rAtom))
-                is IrStmt.EnterReclaimScope -> s
-                is IrStmt.ExitReclaimScope -> s
-                is IrStmt.BeginBorrow -> s.copy(target = rAtom(s.target))
-                is IrStmt.EndBorrow -> s
-                is IrStmt.SurrenderValue -> s.copy(target = rAtom(s.target))
-            }
-
-            fun rTerm(t: IrTerminator): IrTerminator = when (t) {
-                is IrTerminator.Goto -> t
-                is IrTerminator.Branch -> t.copy(condition = rAtom(t.condition))
-                is IrTerminator.Return -> t.copy(value = t.value?.let(::rAtom))
-                is IrTerminator.Fault -> t
-                is IrTerminator.Switch -> t.copy(subject = rAtom(t.subject))
-            }
-
-            val oldEntryId = fn.blocks.first().id
-            val newEntryId = (fn.blocks.maxOf { it.id }) + 1
-            val entryStmts = mutableListOf<IrStmt>()
-            for ((pIdx, loc) in paramLocalByIdx) {
-                val p = fn.params[pIdx]
-                entryStmts += IrStmt.StoreLocal(loc.id, IrAtom.ParamRef(p.index, p.name, p.type), fn.span)
-            }
-            val newEntryBlock = IrBlock(
-                id = newEntryId,
-                label = "tailrec_entry",
-                statements = entryStmts,
-                terminator = IrTerminator.Goto(oldEntryId, fn.span),
-            )
-
-            val rewrittenBlocks = ArrayList<IrBlock>(fn.blocks.size + 1)
-            rewrittenBlocks += newEntryBlock
-            for (blk in fn.blocks) {
-                val tailIdx = tailCallIndexByBlock[blk.id]
-                if (tailIdx != null) {
-                    val call = blk.statements[tailIdx] as IrStmt.Call
-                    val stmts = ArrayList<IrStmt>(tailIdx + paramLocalByIdx.size * 2)
-                    for (i in 0 until tailIdx) {
-                        stmts += rStmt(blk.statements[i])
-                    }
-                    // Evaluate/snapshot all next-iteration args into fresh temps BEFORE mutating any param local!
-                    val argTemps = ArrayList<Pair<IrLocal, IrAtom.TempRef>>(paramLocalByIdx.size)
-                    for ((pIdx, loc) in paramLocalByIdx) {
-                        val rewrittenArg = rAtom(call.args[pIdx])
-                        val tid = newTemps.size
-                        newTemps += IrTempDecl(tid, loc.type)
-                        stmts += IrStmt.AssignTemp(tid, loc.type, rewrittenArg, call.span)
-                        argTemps += loc to IrAtom.TempRef(tid, loc.type)
-                    }
-                    for ((loc, tmpRef) in argTemps) {
-                        stmts += IrStmt.StoreLocal(loc.id, tmpRef, call.span)
-                    }
-                    for (i in (tailIdx + 1) until blk.statements.size) {
-                        val post = blk.statements[i]
-                        if (post is IrStmt.ExitReclaimScope || post is IrStmt.EndBorrow) {
-                            stmts += post
-                        }
-                    }
-                    rewrittenBlocks += IrBlock(
-                        id = blk.id,
-                        label = blk.label,
-                        statements = stmts,
-                        terminator = IrTerminator.Goto(oldEntryId, call.span),
-                    )
-                } else {
-                    rewrittenBlocks += IrBlock(
-                        id = blk.id,
-                        label = blk.label,
-                        statements = blk.statements.map(::rStmt),
-                        terminator = rTerm(blk.terminator),
-                    )
-                }
-            }
-
-            // Prune any blocks that became unreachable after tail-call rewriting.
-            val rewById = rewrittenBlocks.associateBy { it.id }
-            val reachable = LinkedHashSet<Int>()
-            val q = ArrayDeque<Int>()
-            reachable += newEntryId
-            q.addLast(newEntryId)
-            while (q.isNotEmpty()) {
-                val bid = q.removeFirst()
-                val blk = rewById[bid] ?: continue
-                when (val t = blk.terminator) {
-                    is IrTerminator.Goto -> if (reachable.add(t.targetBlockId)) q.addLast(t.targetBlockId)
-                    is IrTerminator.Branch -> {
-                        if (reachable.add(t.trueBlockId)) q.addLast(t.trueBlockId)
-                        if (reachable.add(t.falseBlockId)) q.addLast(t.falseBlockId)
-                    }
-                    is IrTerminator.Switch -> {
-                        for ((_, target) in t.cases) {
-                            if (reachable.add(target)) q.addLast(target)
-                        }
-                        if (reachable.add(t.defaultBlockId)) q.addLast(t.defaultBlockId)
-                    }
-                    is IrTerminator.Return, is IrTerminator.Fault -> Unit
-                }
-            }
-            val liveBlocks = rewrittenBlocks.filter { it.id in reachable }
-
-            return fn.copy(
-                locals = newLocals,
-                temps = newTemps,
-                blocks = liveBlocks,
-            )
-        }
-
-        /**
          * Inspects a lowered function returning `IntArray` or `StructRef` to determine whether
          * every return path strictly returns ONE single non-loop newly allocated slot
          * (`AllocIntArray` or `AllocStruct`) suitable for verified `CALLER_SLOT` lowering.
@@ -4878,6 +4589,12 @@ object FrontendToIrLowerer {
                 )
             }
 
+            private fun isNonScalarXmmType(type: IrType): Boolean = when (type) {
+                IrType.I32, IrType.I64, IrType.U32, IrType.U64, IrType.BOOL, IrType.UNIT, IrType.VOID -> false
+                is IrType.Nullable -> isNonScalarXmmType(type.inner)
+                is IrType.IntArray, is IrType.StructRef, is IrType.StructVal, is IrType.StrView, is IrType.MutCell -> true
+            }
+
             private fun lowerXmmIntrinsicCall(call: CheckedCallV1): IrAtom? {
                 return when (call.targetId) {
                     XmmIntrinsics.RECLAIM_ID -> {
@@ -4888,6 +4605,99 @@ object FrontendToIrLowerer {
                         val blockLam = extractXmmLambda(call, "block", 0) ?: return null
                         val retT = lowerXmmReturnType(call.type, call.span) ?: return null
                         val scopeId = nextXmmScopeId++
+                        // C10: When `reclaim { ... }` directly returns a fresh independent allocation
+                        // (e.g. `val c = reclaim { IntArray(4) }` or `val c = reclaim { val t = IntArray(4); Box(t[0]) }`),
+                        // close the reclaim scope BEFORE allocating the returned outer storage so reclaim-local
+                        // temporaries are reclaimed while the independent returned value belongs to the outer scope!
+                        val bodyStmts = blockLam.body.statements
+                        val lastExpr = if (!blockContainsReturn(blockLam.body) && isNonScalarXmmType(retT) && bodyStmts.isNotEmpty()) {
+                            (bodyStmts.last() as? CheckedExprStmtV1)?.expr
+                        } else {
+                            null
+                        }
+                        val isDirectIntArrayReturn = lastExpr is CheckedCallV1 &&
+                            lastExpr.receiver == null &&
+                            lastExpr.functionName == "IntArray" &&
+                            lastExpr.type.name == "IntArray" &&
+                            !lastExpr.type.isNullable &&
+                            (lastExpr.arguments.size == 1 || bodyStmts.size == 1)
+                        val directStructId: String? = if (!isDirectIntArrayReturn &&
+                            isPhase7 &&
+                            lastExpr is CheckedCallV1 &&
+                            lastExpr.receiver == null &&
+                            (lastExpr.calleeKind == "Constructor" || isStructTypeName(lastExpr.functionName, packageName))
+                        ) {
+                            resolveStructId(lastExpr.ownerTypeName ?: lastExpr.functionName, packageName)
+                                ?: resolveStructId(lastExpr.type.name, packageName)
+                        } else {
+                            null
+                        }
+
+                        if (isDirectIntArrayReturn) {
+                            val arrCall = lastExpr as CheckedCallV1
+                            emitStmt(IrStmt.EnterReclaimScope(scopeId, call.span))
+                            activeXmmScopes.addLast(ActiveXmmScope.Reclaim(scopeId, call.span))
+                            scopeStack.addLast(LinkedHashMap())
+                            try {
+                                for (i in 0 until bodyStmts.size - 1) {
+                                    if (!blockOpen) break
+                                    lowerStmt(bodyStmts[i])
+                                }
+                            } finally {
+                                scopeStack.removeLast()
+                                activeXmmScopes.removeLast()
+                            }
+                            if (blockOpen) {
+                                emitStmt(IrStmt.ExitReclaimScope(scopeId, call.span))
+                                val arrAtom = lowerIntArrayAlloc(arrCall) ?: return null
+                                return ensureExactOrAssignable(arrAtom, retT, call.span)
+                            }
+                            return null
+                        }
+
+                        if (directStructId != null) {
+                            val ctorCall = lastExpr as CheckedCallV1
+                            emitStmt(IrStmt.EnterReclaimScope(scopeId, call.span))
+                            activeXmmScopes.addLast(ActiveXmmScope.Reclaim(scopeId, call.span))
+                            scopeStack.addLast(LinkedHashMap())
+                            var scopeExited = false
+                            val result = try {
+                                for (i in 0 until bodyStmts.size - 1) {
+                                    if (!blockOpen) break
+                                    lowerStmt(bodyStmts[i])
+                                }
+                                if (blockOpen) {
+                                    val structAtom = lowerStructConstructor(
+                                        structId = directStructId,
+                                        call = ctorCall,
+                                        beforeAlloc = {
+                                            activeXmmScopes.removeLast()
+                                            scopeExited = true
+                                            if (blockOpen) {
+                                                emitStmt(IrStmt.ExitReclaimScope(scopeId, call.span))
+                                            }
+                                        },
+                                    )
+                                    if (blockOpen && structAtom != null) {
+                                        ensureExactOrAssignable(structAtom, retT, call.span)
+                                    } else {
+                                        null
+                                    }
+                                } else {
+                                    null
+                                }
+                            } finally {
+                                scopeStack.removeLast()
+                                if (!scopeExited) {
+                                    activeXmmScopes.removeLast()
+                                    if (blockOpen) {
+                                        emitStmt(IrStmt.ExitReclaimScope(scopeId, call.span))
+                                    }
+                                }
+                            }
+                            return result
+                        }
+
                         emitStmt(IrStmt.EnterReclaimScope(scopeId, call.span))
                         activeXmmScopes.addLast(ActiveXmmScope.Reclaim(scopeId, call.span))
                         val result = try {
@@ -4935,10 +4745,17 @@ object FrontendToIrLowerer {
                         } finally {
                             activeXmmScopes.removeLast()
                         }
+                        val finalizedResult = if (blockOpen && result != null && isNonScalarXmmType(retT)) {
+                            val resTid = newTemp(result.type)
+                            emitStmt(IrStmt.AssignTemp(resTid, result.type, result, call.span))
+                            IrAtom.TempRef(resTid, result.type)
+                        } else {
+                            result
+                        }
                         if (blockOpen) {
                             emitStmt(IrStmt.EndBorrow(borrowId, call.span))
                         }
-                        result
+                        finalizedResult
                     }
                     XmmIntrinsics.SURRENDER_ID -> {
                         if (call.arguments.size != 1) {
@@ -4952,7 +4769,13 @@ object FrontendToIrLowerer {
                         }
                         val valAtom = lowerExpr(valueArg.value) ?: return null
                         emitStmt(IrStmt.SurrenderValue(valAtom, call.span))
-                        valAtom
+                        if (isNonScalarXmmType(valAtom.type)) {
+                            val movedTid = newTemp(valAtom.type)
+                            emitStmt(IrStmt.AssignTemp(movedTid, valAtom.type, valAtom, call.span))
+                            IrAtom.TempRef(movedTid, valAtom.type)
+                        } else {
+                            valAtom
+                        }
                     }
                     XmmIntrinsics.SURRENDER_SCOPED_ID -> {
                         if (call.arguments.size != 2) {
@@ -4968,9 +4791,16 @@ object FrontendToIrLowerer {
                         val valAtom = lowerExpr(valueArg.value) ?: return null
                         val retT = lowerXmmReturnType(call.type, call.span) ?: return null
                         emitStmt(IrStmt.SurrenderValue(valAtom, call.span))
+                        val transferredAtom = if (isNonScalarXmmType(valAtom.type)) {
+                            val movedTid = newTemp(valAtom.type)
+                            emitStmt(IrStmt.AssignTemp(movedTid, valAtom.type, valAtom, call.span))
+                            IrAtom.TempRef(movedTid, valAtom.type)
+                        } else {
+                            valAtom
+                        }
                         inlineLambdaBody(
                             lambda = blockLam,
-                            argAtoms = listOf(valAtom),
+                            argAtoms = listOf(transferredAtom),
                             expectedRetType = retT,
                             span = call.span,
                             callSiteLabel = "surrender",
@@ -5150,7 +4980,11 @@ object FrontendToIrLowerer {
             // =====================================================================
             // Phase 7: Struct Constructor Lowering (`Vec2(x, y)`, `Counter(n)`)
             // =====================================================================
-            private fun lowerStructConstructor(structId: String, call: CheckedCallV1): IrAtom? {
+            private fun lowerStructConstructor(
+                structId: String,
+                call: CheckedCallV1,
+                beforeAlloc: (() -> Unit)? = null,
+            ): IrAtom? {
                 val cls = checkedClassByStructId[structId] ?: return null
                 val sdef = structsById[structId] ?: return null
                 val ctorParams = cls.primaryConstructorParams
@@ -5210,6 +5044,7 @@ object FrontendToIrLowerer {
                     }
                 }
 
+                beforeAlloc?.invoke()
                 return if (isValueStructById[structId] == true) {
                     evalTemp(IrExpr.ConstructStructVal(structId, fieldAtoms, call.span))
                 } else {
@@ -7258,5 +7093,297 @@ object FrontendToIrLowerer {
                 return if (destTempId != null) IrAtom.TempRef(destTempId, contract.returnType) else IrAtom.ConstUnit
             }
         }
+    }
+
+    /**
+     * P6-1: Lowers provable self-tail-calls in a `tailrec fun` into parameter local updates +
+     * unconditional jump to the loop header block, eliminating recursion completely.
+     * Non-tail self-calls are left untouched so `detectRecursion` fails closed with `KOTL-IR-RECURSION`.
+     */
+    internal fun lowerTailrecFunction(fn: IrFunction): IrFunction {
+        if (fn.blocks.isEmpty()) return fn
+        val hasSelfCall = fn.blocks.any { blk ->
+            blk.statements.any { it is IrStmt.Call && it.targetFunctionId == fn.id }
+        }
+        if (!hasSelfCall) return fn
+
+        val blockById = fn.blocks.associateBy { it.id }
+        val isUnitReturn = fn.returnType === IrType.UNIT || fn.returnType === IrType.VOID
+
+        // Build single-def temp lookup to trace unchanged IntArray parameter pass-throughs.
+        val singleDefTempValue = HashMap<Int, IrAtom>()
+        val tempDefCount = HashMap<Int, Int>()
+        for (blk in fn.blocks) {
+            for (stmt in blk.statements) {
+                val tid = when (stmt) {
+                    is IrStmt.EvalTemp -> stmt.tempId
+                    is IrStmt.AssignTemp -> stmt.tempId
+                    is IrStmt.AllocIntArray -> stmt.destTempId
+                    is IrStmt.AllocStruct -> stmt.destTempId
+                    is IrStmt.FormatString -> stmt.destTempId
+                    is IrStmt.Call -> stmt.destTempId
+                    is IrStmt.IntrinsicCall -> stmt.destTempId
+                    else -> null
+                }
+                if (tid != null) {
+                    tempDefCount[tid] = (tempDefCount[tid] ?: 0) + 1
+                    when (stmt) {
+                        is IrStmt.AssignTemp -> singleDefTempValue[tid] = stmt.value
+                        is IrStmt.EvalTemp -> if (stmt.expr is IrExpr.Atom) singleDefTempValue[tid] = stmt.expr.atom
+                        else -> singleDefTempValue.remove(tid)
+                    }
+                }
+            }
+        }
+
+        fun isInvariantArrayParam(atom: IrAtom, paramIdx: Int): Boolean {
+            var cur: IrAtom = atom
+            val seen = HashSet<Int>()
+            while (true) {
+                when (cur) {
+                    is IrAtom.ParamRef -> return cur.paramIndex == paramIdx
+                    is IrAtom.TempRef -> {
+                        if (tempDefCount[cur.tempId] != 1 || !seen.add(cur.tempId)) return false
+                        cur = singleDefTempValue[cur.tempId] ?: return false
+                    }
+                    else -> return false
+                }
+            }
+        }
+
+        fun tailCallExitsAt(startBlockId: Int, callStmtIdx: Int, call: IrStmt.Call): List<IrStmt>? {
+            if (call.args.size != fn.params.size) return null
+            for (p in fn.params) {
+                if (p.type is IrType.IntArray && !isInvariantArrayParam(call.args[p.index], p.index)) {
+                    return null
+                }
+            }
+            var curBlockId = startBlockId
+            var stmtIdx = callStmtIdx + 1
+            var trackedTempId: Int? = call.destTempId
+            val visitedBlocks = HashSet<Int>()
+            val scopeExits = mutableListOf<IrStmt>()
+            while (true) {
+                val blk = blockById[curBlockId] ?: return null
+                while (stmtIdx < blk.statements.size) {
+                    val s = blk.statements[stmtIdx++]
+                    if (s is IrStmt.ExitReclaimScope || s is IrStmt.EndBorrow) {
+                        scopeExits += s
+                        continue
+                    }
+                    if (s is IrStmt.SurrenderValue) {
+                        continue
+                    }
+                    if (isUnitReturn) {
+                        val isUnitNoOp = (s is IrStmt.AssignTemp && s.value === IrAtom.ConstUnit) ||
+                            (s is IrStmt.EvalTemp && s.expr is IrExpr.Atom && s.expr.atom === IrAtom.ConstUnit)
+                        if (!isUnitNoOp) return null
+                    } else {
+                        val tid = trackedTempId ?: return null
+                        when {
+                            s is IrStmt.AssignTemp && s.value is IrAtom.TempRef && s.value.tempId == tid -> {
+                                trackedTempId = s.tempId
+                            }
+                            s is IrStmt.EvalTemp && s.expr is IrExpr.Atom && s.expr.atom is IrAtom.TempRef && s.expr.atom.tempId == tid -> {
+                                trackedTempId = s.tempId
+                            }
+                            else -> return null
+                        }
+                    }
+                }
+                when (val term = blk.terminator) {
+                    is IrTerminator.Return -> {
+                        val ok = if (isUnitReturn) {
+                            term.value == null || term.value === IrAtom.ConstUnit
+                        } else {
+                            val tid = trackedTempId
+                            tid != null && term.value is IrAtom.TempRef && term.value.tempId == tid
+                        }
+                        return if (ok) scopeExits else null
+                    }
+                    is IrTerminator.Goto -> {
+                        if (!visitedBlocks.add(term.targetBlockId)) return null
+                        curBlockId = term.targetBlockId
+                        stmtIdx = 0
+                    }
+                    else -> return null
+                }
+            }
+        }
+
+        // Collect all provable tail self-calls along with all ExitReclaimScope / EndBorrow statements on their Goto chains.
+        val tailCallByBlock = HashMap<Int, Pair<Int, List<IrStmt>>>()
+        for (blk in fn.blocks) {
+            for ((idx, stmt) in blk.statements.withIndex()) {
+                if (stmt is IrStmt.Call && stmt.targetFunctionId == fn.id) {
+                    val exits = tailCallExitsAt(blk.id, idx, stmt)
+                    if (exits != null) {
+                        tailCallByBlock[blk.id] = idx to exits
+                        break
+                    }
+                }
+            }
+        }
+        if (tailCallByBlock.isEmpty()) return fn
+
+        val newLocals = fn.locals.toMutableList()
+        val newTemps = fn.temps.toMutableList()
+        val paramLocalByIdx = LinkedHashMap<Int, IrLocal>()
+        for (p in fn.params) {
+            if (p.type is IrType.IntArray) continue
+            val id = newLocals.size
+            val loc = IrLocal(
+                id = id,
+                name = "__tr_${p.name}",
+                refName = "__tr_${p.refName}_$id",
+                type = p.type,
+                isMutable = true,
+                span = p.span,
+            )
+            newLocals += loc
+            paramLocalByIdx[p.index] = loc
+        }
+
+        fun rAtom(a: IrAtom): IrAtom = when (a) {
+            is IrAtom.ParamRef -> paramLocalByIdx[a.paramIndex]?.let { IrAtom.LocalRef(it.id, it.name, it.type) } ?: a
+            else -> a
+        }
+
+        fun rExpr(e: IrExpr): IrExpr = when (e) {
+            is IrExpr.Atom -> e.copy(atom = rAtom(e.atom))
+            is IrExpr.Unary -> e.copy(operand = rAtom(e.operand))
+            is IrExpr.Binary -> e.copy(left = rAtom(e.left), right = rAtom(e.right))
+            is IrExpr.Cast -> e.copy(operand = rAtom(e.operand))
+            is IrExpr.ArrayLen -> e.copy(array = rAtom(e.array))
+            is IrExpr.ArrayGet -> e.copy(array = rAtom(e.array), index = rAtom(e.index))
+            is IrExpr.WrapNullable -> e.copy(value = rAtom(e.value))
+            is IrExpr.IsNull -> e.copy(operand = rAtom(e.operand))
+            is IrExpr.UnwrapNullable -> e.copy(operand = rAtom(e.operand))
+            is IrExpr.FieldGet -> e.copy(target = rAtom(e.target))
+            is IrExpr.ConstructStructVal -> e.copy(fieldValues = e.fieldValues.map(::rAtom))
+            is IrExpr.AddrOfLocal -> e
+            is IrExpr.LoadCell -> e.copy(cell = rAtom(e.cell))
+            is IrExpr.StrUtf16Len -> e.copy(str = rAtom(e.str))
+            is IrExpr.StrByteLen -> e.copy(str = rAtom(e.str))
+            is IrExpr.StrEq -> e.copy(left = rAtom(e.left), right = rAtom(e.right))
+            is IrExpr.SliceView -> e.copy(array = rAtom(e.array), length = rAtom(e.length))
+        }
+
+        fun rStmt(s: IrStmt): IrStmt = when (s) {
+            is IrStmt.EvalTemp -> s.copy(expr = rExpr(s.expr))
+            is IrStmt.AssignTemp -> s.copy(value = rAtom(s.value))
+            is IrStmt.StoreLocal -> s.copy(value = rAtom(s.value))
+            is IrStmt.StoreGlobal -> s.copy(value = rAtom(s.value))
+            is IrStmt.AllocIntArray -> s
+            is IrStmt.ArraySet -> s.copy(array = rAtom(s.array), index = rAtom(s.index), value = rAtom(s.value))
+            is IrStmt.AllocStruct -> s.copy(fieldValues = s.fieldValues.map(::rAtom))
+            is IrStmt.FieldSet -> s.copy(target = rAtom(s.target), value = rAtom(s.value))
+            is IrStmt.StoreCell -> s.copy(cell = rAtom(s.cell), value = rAtom(s.value))
+            is IrStmt.FormatString -> s.copy(parts = s.parts.map(::rAtom))
+            is IrStmt.RegisterCallback -> s.copy(capturedAtoms = s.capturedAtoms.map(::rAtom))
+            is IrStmt.DispatchCallback -> s
+            is IrStmt.ClearCallback -> s
+            is IrStmt.Call -> s.copy(args = s.args.map(::rAtom))
+            is IrStmt.IntrinsicCall -> s.copy(args = s.args.map(::rAtom))
+            is IrStmt.EnterReclaimScope -> s
+            is IrStmt.ExitReclaimScope -> s
+            is IrStmt.BeginBorrow -> s.copy(target = rAtom(s.target))
+            is IrStmt.EndBorrow -> s
+            is IrStmt.SurrenderValue -> s.copy(target = rAtom(s.target))
+        }
+
+        fun rTerm(t: IrTerminator): IrTerminator = when (t) {
+            is IrTerminator.Goto -> t
+            is IrTerminator.Branch -> t.copy(condition = rAtom(t.condition))
+            is IrTerminator.Return -> t.copy(value = t.value?.let(::rAtom))
+            is IrTerminator.Fault -> t
+            is IrTerminator.Switch -> t.copy(subject = rAtom(t.subject))
+        }
+
+        val oldEntryId = fn.blocks.first().id
+        val newEntryId = (fn.blocks.maxOf { it.id }) + 1
+        val entryStmts = mutableListOf<IrStmt>()
+        for ((pIdx, loc) in paramLocalByIdx) {
+            val p = fn.params[pIdx]
+            entryStmts += IrStmt.StoreLocal(loc.id, IrAtom.ParamRef(p.index, p.name, p.type), fn.span)
+        }
+        val newEntryBlock = IrBlock(
+            id = newEntryId,
+            label = "tailrec_entry",
+            statements = entryStmts,
+            terminator = IrTerminator.Goto(oldEntryId, fn.span),
+        )
+
+        val rewrittenBlocks = ArrayList<IrBlock>(fn.blocks.size + 1)
+        rewrittenBlocks += newEntryBlock
+        for (blk in fn.blocks) {
+            val tailInfo = tailCallByBlock[blk.id]
+            if (tailInfo != null) {
+                val (tailIdx, postExits) = tailInfo
+                val call = blk.statements[tailIdx] as IrStmt.Call
+                val stmts = ArrayList<IrStmt>(tailIdx + paramLocalByIdx.size * 2 + postExits.size)
+                for (i in 0 until tailIdx) {
+                    stmts += rStmt(blk.statements[i])
+                }
+                // Evaluate/snapshot all next-iteration args into fresh temps BEFORE mutating any param local!
+                val argTemps = ArrayList<Pair<IrLocal, IrAtom.TempRef>>(paramLocalByIdx.size)
+                for ((pIdx, loc) in paramLocalByIdx) {
+                    val rewrittenArg = rAtom(call.args[pIdx])
+                    val tid = newTemps.size
+                    newTemps += IrTempDecl(tid, loc.type)
+                    stmts += IrStmt.AssignTemp(tid, loc.type, rewrittenArg, call.span)
+                    argTemps += loc to IrAtom.TempRef(tid, loc.type)
+                }
+                for ((loc, tmpRef) in argTemps) {
+                    stmts += IrStmt.StoreLocal(loc.id, tmpRef, call.span)
+                }
+                stmts += postExits
+                rewrittenBlocks += IrBlock(
+                    id = blk.id,
+                    label = blk.label,
+                    statements = stmts,
+                    terminator = IrTerminator.Goto(oldEntryId, call.span),
+                )
+            } else {
+                rewrittenBlocks += IrBlock(
+                    id = blk.id,
+                    label = blk.label,
+                    statements = blk.statements.map(::rStmt),
+                    terminator = rTerm(blk.terminator),
+                )
+            }
+        }
+
+        // Prune any blocks that became unreachable after tail-call rewriting.
+        val rewById = rewrittenBlocks.associateBy { it.id }
+        val reachable = LinkedHashSet<Int>()
+        val q = ArrayDeque<Int>()
+        reachable += newEntryId
+        q.addLast(newEntryId)
+        while (q.isNotEmpty()) {
+            val bid = q.removeFirst()
+            val blk = rewById[bid] ?: continue
+            when (val t = blk.terminator) {
+                is IrTerminator.Goto -> if (reachable.add(t.targetBlockId)) q.addLast(t.targetBlockId)
+                is IrTerminator.Branch -> {
+                    if (reachable.add(t.trueBlockId)) q.addLast(t.trueBlockId)
+                    if (reachable.add(t.falseBlockId)) q.addLast(t.falseBlockId)
+                }
+                is IrTerminator.Switch -> {
+                    for ((_, target) in t.cases) {
+                        if (reachable.add(target)) q.addLast(target)
+                    }
+                    if (reachable.add(t.defaultBlockId)) q.addLast(t.defaultBlockId)
+                }
+                is IrTerminator.Return, is IrTerminator.Fault -> Unit
+            }
+        }
+        val liveBlocks = rewrittenBlocks.filter { it.id in reachable }
+
+        return fn.copy(
+            locals = newLocals,
+            temps = newTemps,
+            blocks = liveBlocks,
+        )
     }
 }

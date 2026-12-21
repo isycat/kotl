@@ -661,9 +661,15 @@ object IrOptimizer {
         val localWriteBlock = HashMap<Int, Int>(fn.locals.size * 2)
         val rawTempCopy = HashMap<Int, IrAtom>()
         val rawLocalInit = HashMap<Int, IrAtom>()
+        val surrenderTransferTemps = HashSet<Int>()
 
         for (blk in fn.blocks) {
+            var prevStmt: IrStmt? = null
             for (stmt in blk.statements) {
+                if (prevStmt is IrStmt.SurrenderValue && stmt is IrStmt.AssignTemp && stmt.value == prevStmt.target) {
+                    surrenderTransferTemps += stmt.tempId
+                }
+                prevStmt = stmt
                 when (stmt) {
                     is IrStmt.EvalTemp -> {
                         tempDefCount[stmt.tempId] = (tempDefCount[stmt.tempId] ?: 0) + 1
@@ -757,7 +763,7 @@ object IrOptimizer {
         }
 
         for ((tid, rawSrc) in rawTempCopy) {
-            if (tempDefCount[tid] != 1) continue
+            if (tempDefCount[tid] != 1 || tid in surrenderTransferTemps) continue
             val tType = tempTypeById[tid] ?: continue
             val src = if (rawSrc is IrAtom.LocalRef) (globalLocalSub[rawSrc.localId] ?: rawSrc) else rawSrc
             if (src.type == tType && isGloballyInvariant(src) && !(src is IrAtom.TempRef && src.tempId == tid)) {
@@ -839,13 +845,21 @@ object IrOptimizer {
             }
 
             val newStmts = ArrayList<IrStmt>(blk.statements.size)
+            var prevRewritten: IrStmt? = null
             for (stmt in blk.statements) {
                 val rewritten = mapStmtReadAtoms(stmt, ::resolveAtom)
                 newStmts += rewritten
+                val isSurrenderTransfer = prevRewritten is IrStmt.SurrenderValue &&
+                    rewritten is IrStmt.AssignTemp &&
+                    rewritten.value == prevRewritten.target
                 when (rewritten) {
                     is IrStmt.AssignTemp -> {
                         invalidateTemp(rewritten.tempId)
-                        if (rewritten.value.type == rewritten.type && !(rewritten.value is IrAtom.TempRef && rewritten.value.tempId == rewritten.tempId)) {
+                        if (!isSurrenderTransfer &&
+                            rewritten.tempId !in surrenderTransferTemps &&
+                            rewritten.value.type == rewritten.type &&
+                            !(rewritten.value is IrAtom.TempRef && rewritten.value.tempId == rewritten.tempId)
+                        ) {
                             blkTempMap[rewritten.tempId] = rewritten.value
                         }
                     }
@@ -893,6 +907,7 @@ object IrOptimizer {
                     is IrStmt.SurrenderValue,
                     -> Unit
                 }
+                prevRewritten = rewritten
             }
             val newTerm = mapTermReadAtoms(blk.terminator, ::resolveAtom)
             blk.copy(statements = newStmts, terminator = newTerm)
@@ -1037,6 +1052,7 @@ object IrOptimizer {
         val addrTakenLocals = HashSet<Int>()
         for (l in fn.locals) if (l.isCapturedCell) addrTakenLocals += l.id
         val tempDefCount = HashMap<Int, Int>(fn.temps.size * 2)
+        val tempDefLoc = HashMap<Int, Pair<Int, Int>>(fn.temps.size * 2)
         val singleDefExpr = HashMap<Int, IrExpr>()
         val singleDefAssign = HashMap<Int, IrAtom>()
         val directAllocLenByTemp = HashMap<Int, Int>()
@@ -1048,22 +1064,37 @@ object IrOptimizer {
                 when (stmt) {
                     is IrStmt.EvalTemp -> {
                         tempDefCount[stmt.tempId] = (tempDefCount[stmt.tempId] ?: 0) + 1
+                        tempDefLoc[stmt.tempId] = bIdx to sIdx
                         singleDefExpr[stmt.tempId] = stmt.expr
                         if (stmt.expr is IrExpr.Atom) singleDefAssign[stmt.tempId] = stmt.expr.atom
                         if (stmt.expr is IrExpr.AddrOfLocal) addrTakenLocals += stmt.expr.localId
                     }
                     is IrStmt.AssignTemp -> {
                         tempDefCount[stmt.tempId] = (tempDefCount[stmt.tempId] ?: 0) + 1
+                        tempDefLoc[stmt.tempId] = bIdx to sIdx
                         singleDefAssign[stmt.tempId] = stmt.value
                     }
                     is IrStmt.AllocIntArray -> {
                         tempDefCount[stmt.destTempId] = (tempDefCount[stmt.destTempId] ?: 0) + 1
+                        tempDefLoc[stmt.destTempId] = bIdx to sIdx
                         directAllocLenByTemp[stmt.destTempId] = stmt.length
                     }
-                    is IrStmt.AllocStruct -> tempDefCount[stmt.destTempId] = (tempDefCount[stmt.destTempId] ?: 0) + 1
-                    is IrStmt.FormatString -> tempDefCount[stmt.destTempId] = (tempDefCount[stmt.destTempId] ?: 0) + 1
-                    is IrStmt.Call -> stmt.destTempId?.let { tempDefCount[it] = (tempDefCount[it] ?: 0) + 1 }
-                    is IrStmt.IntrinsicCall -> stmt.destTempId?.let { tempDefCount[it] = (tempDefCount[it] ?: 0) + 1 }
+                    is IrStmt.AllocStruct -> {
+                        tempDefCount[stmt.destTempId] = (tempDefCount[stmt.destTempId] ?: 0) + 1
+                        tempDefLoc[stmt.destTempId] = bIdx to sIdx
+                    }
+                    is IrStmt.FormatString -> {
+                        tempDefCount[stmt.destTempId] = (tempDefCount[stmt.destTempId] ?: 0) + 1
+                        tempDefLoc[stmt.destTempId] = bIdx to sIdx
+                    }
+                    is IrStmt.Call -> stmt.destTempId?.let {
+                        tempDefCount[it] = (tempDefCount[it] ?: 0) + 1
+                        tempDefLoc[it] = bIdx to sIdx
+                    }
+                    is IrStmt.IntrinsicCall -> stmt.destTempId?.let {
+                        tempDefCount[it] = (tempDefCount[it] ?: 0) + 1
+                        tempDefLoc[it] = bIdx to sIdx
+                    }
                     is IrStmt.StoreLocal -> localWrites.getOrPut(stmt.localId) { mutableListOf() }.add(Triple(bIdx, sIdx, stmt))
                     is IrStmt.RegisterCallback -> addrTakenLocals.addAll(stmt.capturedLocalIds)
                     else -> Unit
@@ -1072,6 +1103,7 @@ object IrOptimizer {
         }
         for ((tid, cnt) in tempDefCount) {
             if (cnt != 1) {
+                tempDefLoc.remove(tid)
                 singleDefExpr.remove(tid)
                 singleDefAssign.remove(tid)
                 directAllocLenByTemp.remove(tid)
@@ -1119,6 +1151,11 @@ object IrOptimizer {
             else -> null
         }
 
+        fun isImmutableLocal(lid: Int): Boolean {
+            val loc = localById[lid] ?: return false
+            return !loc.isMutable && lid !in addrTakenLocals
+        }
+
         fun canonicalArrayKey(atom: IrAtom): ValKey? {
             var cur = atom
             val seen = HashSet<Int>()
@@ -1127,11 +1164,13 @@ object IrOptimizer {
                     is IrAtom.TempRef -> {
                         if (tempDefCount[cur.tempId] != 1 || !seen.add(cur.tempId)) return valKeyOf(cur)
                         val nxt = singleDefAssign[cur.tempId] ?: return ValKey.Temp(cur.tempId)
+                        if (nxt is IrAtom.LocalRef && !isImmutableLocal(nxt.localId)) {
+                            return ValKey.Temp(cur.tempId)
+                        }
                         cur = nxt
                     }
                     is IrAtom.LocalRef -> {
-                        val loc = localById[cur.localId]
-                        if (loc != null && !loc.isMutable && cur.localId !in addrTakenLocals && localWrites[cur.localId]?.size == 1) {
+                        if (isImmutableLocal(cur.localId) && localWrites[cur.localId]?.size == 1) {
                             val nxt = localWrites.getValue(cur.localId)[0].third.value
                             if (nxt is IrAtom.TempRef || nxt is IrAtom.ParamRef) {
                                 cur = nxt
@@ -1197,20 +1236,56 @@ object IrOptimizer {
         val upperConstFacts = mutableListOf<Triple<Int, ValKey, Int>>() // (targetIdx, idxKey, exclusiveUpperConst)
         val upperArrLenFacts = mutableListOf<Triple<Int, ValKey, Pair<ValKey, IrType.IntArray?>>>() // (targetIdx, idxKey, (arrKey, arrType))
 
-        fun recordConditionFacts(targetIdx: Int, condAtom: IrAtom, polarity: Boolean) {
+        fun isLocalUnmodifiedToBranch(readBlkIdx: Int, readStmtIdx: Int, branchBlkIdx: Int, lid: Int): Boolean {
+            if (lid in addrTakenLocals) return false
+            if (isImmutableLocal(lid) && (localWrites[lid]?.size ?: 0) <= 1) return true
+            if (readBlkIdx != branchBlkIdx) return false
+            return localWrites[lid].orEmpty().none { (wb, ws, _) -> wb == branchBlkIdx && ws > readStmtIdx }
+        }
+
+        fun conditionValKeys(atom: IrAtom, evalBlkIdx: Int, evalStmtIdx: Int, branchBlkIdx: Int): List<ValKey> {
+            val keys = ArrayList<ValKey>(2)
+            when (atom) {
+                is IrAtom.LocalRef -> {
+                    if (isLocalUnmodifiedToBranch(evalBlkIdx, evalStmtIdx, branchBlkIdx, atom.localId)) {
+                        keys += ValKey.Local(atom.localId)
+                    }
+                }
+                is IrAtom.ParamRef -> keys += ValKey.Param(atom.paramIndex)
+                is IrAtom.TempRef -> {
+                    if (tempDefCount[atom.tempId] == 1) {
+                        keys += ValKey.Temp(atom.tempId)
+                        val src = singleDefAssign[atom.tempId]
+                        val snapLoc = tempDefLoc[atom.tempId]
+                        when (src) {
+                            is IrAtom.ParamRef -> keys += ValKey.Param(src.paramIndex)
+                            is IrAtom.TempRef -> if (tempDefCount[src.tempId] == 1) keys += ValKey.Temp(src.tempId)
+                            is IrAtom.LocalRef -> {
+                                if (snapLoc != null && isLocalUnmodifiedToBranch(snapLoc.first, snapLoc.second, branchBlkIdx, src.localId)) {
+                                    keys += ValKey.Local(src.localId)
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+                else -> Unit
+            }
+            return keys
+        }
+
+        fun recordConditionFacts(branchBlkIdx: Int, targetIdx: Int, condAtom: IrAtom, polarity: Boolean) {
             if (condAtom !is IrAtom.TempRef || tempDefCount[condAtom.tempId] != 1) return
             val e = singleDefExpr[condAtom.tempId] ?: return
+            val defLoc = tempDefLoc[condAtom.tempId] ?: return
             when (e) {
                 is IrExpr.Unary -> if (e.op == IrUnaryOp.NOT) {
-                    recordConditionFacts(targetIdx, e.operand, !polarity)
+                    recordConditionFacts(branchBlkIdx, targetIdx, e.operand, !polarity)
                 }
                 is IrExpr.IsNull -> {
                     if (!polarity) {
-                        valKeyOf(e.operand)?.let { nonNullFacts += targetIdx to it }
-                        // If operand is a single-def copy of a local/temp, record that too
-                        val op = e.operand
-                        if (op is IrAtom.TempRef) {
-                            singleDefAssign[op.tempId]?.let { src -> valKeyOf(src)?.let { nonNullFacts += targetIdx to it } }
+                        for (k in conditionValKeys(e.operand, defLoc.first, defLoc.second, branchBlkIdx)) {
+                            nonNullFacts += targetIdx to k
                         }
                     }
                 }
@@ -1245,9 +1320,8 @@ object IrOptimizer {
 
                     // Check lower bound `x >= 0` / `x > -1` / `0 <= x` / `-1 < x`
                     fun recordNonNeg(atom: IrAtom) {
-                        valKeyOf(atom)?.let { nonNegFacts += targetIdx to it }
-                        if (atom is IrAtom.TempRef) {
-                            singleDefAssign[atom.tempId]?.let { src -> valKeyOf(src)?.let { nonNegFacts += targetIdx to it } }
+                        for (k in conditionValKeys(atom, defLoc.first, defLoc.second, branchBlkIdx)) {
+                            nonNegFacts += targetIdx to k
                         }
                     }
                     if (r is IrAtom.ConstI32 && ((effectiveOp == IrBinaryOp.GE && r.value >= 0) || (effectiveOp == IrBinaryOp.GT && r.value >= -1))) {
@@ -1259,11 +1333,7 @@ object IrOptimizer {
 
                     // Check upper bound `x < bound` / `x <= bound` / `bound > x` / `bound >= x`
                     fun recordUpper(idxAtom: IrAtom, boundAtom: IrAtom, inclusive: Boolean) {
-                        val keys = ArrayList<ValKey>(2)
-                        valKeyOf(idxAtom)?.let { keys += it }
-                        if (idxAtom is IrAtom.TempRef) {
-                            singleDefAssign[idxAtom.tempId]?.let { src -> valKeyOf(src)?.let { keys += it } }
-                        }
+                        val keys = conditionValKeys(idxAtom, defLoc.first, defLoc.second, branchBlkIdx)
                         if (keys.isEmpty()) return
                         if (boundAtom is IrAtom.ConstI32) {
                             val excl = if (!inclusive) boundAtom.value
@@ -1307,10 +1377,10 @@ object IrOptimizer {
                 val tIdx = blockIdxById[term.trueBlockId]
                 val fIdx = blockIdxById[term.falseBlockId]
                 if (tIdx != null && preds[tIdx].size == 1 && preds[tIdx][0] == bIdx) {
-                    recordConditionFacts(tIdx, term.condition, polarity = true)
+                    recordConditionFacts(bIdx, tIdx, term.condition, polarity = true)
                 }
                 if (fIdx != null && preds[fIdx].size == 1 && preds[fIdx][0] == bIdx) {
-                    recordConditionFacts(fIdx, term.condition, polarity = false)
+                    recordConditionFacts(bIdx, fIdx, term.condition, polarity = false)
                 }
             }
         }
@@ -1400,8 +1470,10 @@ object IrOptimizer {
                     condAtom = term.condition,
                     polarity = polarity,
                     lid = lid,
+                    hdrIdx = hdrIdx,
                     hdrSnapshots = hdrSnapshots,
                     tempDefCount = tempDefCount,
+                    tempDefLoc = tempDefLoc,
                     singleDefExpr = singleDefExpr,
                     arrayLenTargetOf = ::arrayLenTargetOf,
                 ) ?: continue
@@ -1501,6 +1573,7 @@ object IrOptimizer {
         fun isProvenInBounds(bIdx: Int, sIdx: Int, arrAtom: IrAtom, idxAtom: IrAtom): Boolean {
             val allocLen = directAllocLenOf(arrAtom)
             val arrKey = canonicalArrayKey(arrAtom)
+            val arrKeyImmutable = arrKey == null || arrKey !is ValKey.Local || isImmutableLocal(arrKey.id)
 
             // Proof A: direct constant index on AllocIntArray
             if (idxAtom is IrAtom.ConstI32 && allocLen != null && idxAtom.value >= 0 && idxAtom.value < allocLen) {
@@ -1508,8 +1581,11 @@ object IrOptimizer {
             }
 
             // Proof B: index 0 dominated by len > 0
-            if (idxAtom is IrAtom.ConstI32 && idxAtom.value == 0 && arrKey != null) {
-                if (nonEmptyArrayFacts.any { (tIdx, k) -> k == arrKey && dominates(tIdx, bIdx) }) {
+            if (idxAtom is IrAtom.ConstI32 && idxAtom.value == 0 && arrKey != null && arrKeyImmutable) {
+                if (nonEmptyArrayFacts.any { (tIdx, k) ->
+                    k == arrKey && dominates(tIdx, bIdx) &&
+                        (arrKey !is ValKey.Local || isLocalUnmodifiedBetween(tIdx, bIdx, sIdx, arrKey.id))
+                }) {
                     return true
                 }
             }
@@ -1522,10 +1598,17 @@ object IrOptimizer {
                     (idxAtom is IrAtom.LocalRef && idxAtom.localId == iv.localId && isLocalUnmodifiedBetween(bodyIdx, bIdx, sIdx, iv.localId))
                 if (!matchesIdx) continue
 
+                val hdrIdx = blockIdxById[iv.headerBlockId]
+                val arrStableInLoop = arrKey != null && arrKeyImmutable && (
+                    arrKey !is ValKey.Local || (
+                        (hdrIdx == null || localWrites[arrKey.id].orEmpty().none { (wb, _, _) -> dominates(hdrIdx, wb) }) &&
+                            isLocalUnmodifiedBetween(bodyIdx, bIdx, sIdx, arrKey.id)
+                        )
+                    )
                 val upperOk = when {
                     iv.upperConst != null && allocLen != null ->
                         if (iv.isInclusive) iv.upperConst < allocLen else iv.upperConst <= allocLen
-                    iv.upperArrayKey != null && arrKey != null && iv.upperArrayKey == arrKey -> true
+                    iv.upperArrayKey != null && arrKey != null && iv.upperArrayKey == arrKey && arrStableInLoop -> true
                     // Eager map/copy: `outArr = AllocIntArray(bound)`, loop runs `0 until srcArr.len` where `srcArr.fixedLength <= bound`!
                     !iv.isInclusive && iv.upperArrayType != null && allocLen != null &&
                         iv.upperArrayType.fixedLength != null && iv.upperArrayType.fixedLength <= allocLen -> true
@@ -1549,8 +1632,10 @@ object IrOptimizer {
                     if (hasUpperConst) return true
                     val hasUpperArr = upperArrLenFacts.any { (tIdx, k, pair) ->
                         val arrFixed = pair.second?.fixedLength
+                        val arrMatchesStable = arrKey != null && pair.first == arrKey && arrKeyImmutable &&
+                            (arrKey !is ValKey.Local || isLocalUnmodifiedBetween(tIdx, bIdx, sIdx, arrKey.id))
                         factValidAt(tIdx, k) && (
-                            (arrKey != null && pair.first == arrKey) ||
+                            arrMatchesStable ||
                                 (allocLen != null && arrFixed != null && arrFixed <= allocLen)
                             )
                     }
@@ -1565,15 +1650,30 @@ object IrOptimizer {
             if (operand is IrAtom.TempRef && tempDefCount[operand.tempId] == 1) {
                 if (singleDefExpr[operand.tempId] is IrExpr.WrapNullable) return true
             }
-            val keys = ArrayList<ValKey>(2)
-            valKeyOf(operand)?.let { keys += it }
-            if (operand is IrAtom.TempRef && tempDefCount[operand.tempId] == 1) {
-                singleDefAssign[operand.tempId]?.let { src -> valKeyOf(src)?.let { keys += it } }
-            }
+            val directKey = valKeyOf(operand)
+            val snapLocal: Triple<Int, Int, Int>? = if (operand is IrAtom.TempRef && tempDefCount[operand.tempId] == 1) {
+                val src = singleDefAssign[operand.tempId]
+                val loc = tempDefLoc[operand.tempId]
+                if (src is IrAtom.LocalRef && loc != null) Triple(src.localId, loc.first, loc.second) else null
+            } else null
+            val snapOtherKey: ValKey? = if (operand is IrAtom.TempRef && tempDefCount[operand.tempId] == 1) {
+                val src = singleDefAssign[operand.tempId]
+                if (src != null && src !is IrAtom.LocalRef) valKeyOf(src) else null
+            } else null
             for ((tIdx, k) in nonNullFacts) {
-                if (k !in keys || !dominates(tIdx, bIdx)) continue
-                if (k is ValKey.Local && !isLocalUnmodifiedBetween(tIdx, bIdx, sIdx, k.id)) continue
-                return true
+                if (!dominates(tIdx, bIdx)) continue
+                if (k == directKey) {
+                    if (k !is ValKey.Local || isLocalUnmodifiedBetween(tIdx, bIdx, sIdx, k.id)) return true
+                } else if (k == snapOtherKey) {
+                    return true
+                } else if (snapLocal != null && k is ValKey.Local && k.id == snapLocal.first) {
+                    val (lid, snapBlk, snapStmt) = snapLocal
+                    if ((isImmutableLocal(lid) && (localWrites[lid]?.size ?: 0) <= 1) ||
+                        (dominates(tIdx, snapBlk) && isLocalUnmodifiedBetween(tIdx, snapBlk, snapStmt, lid))
+                    ) {
+                        return true
+                    }
+                }
             }
             return false
         }
@@ -1650,15 +1750,18 @@ object IrOptimizer {
         condAtom: IrAtom,
         polarity: Boolean,
         lid: Int,
+        hdrIdx: Int,
         hdrSnapshots: Set<Int>,
         tempDefCount: Map<Int, Int>,
+        tempDefLoc: Map<Int, Pair<Int, Int>>,
         singleDefExpr: Map<Int, IrExpr>,
         arrayLenTargetOf: (IrAtom) -> Pair<ValKey, IrType.IntArray?>?,
     ): UpperBoundMatch? {
         if (condAtom !is IrAtom.TempRef || tempDefCount[condAtom.tempId] != 1) return null
+        if (tempDefLoc[condAtom.tempId]?.first != hdrIdx) return null
         val e = singleDefExpr[condAtom.tempId] ?: return null
         if (e is IrExpr.Unary && e.op == IrUnaryOp.NOT) {
-            return extractUpperBoundFromCond(e.operand, !polarity, lid, hdrSnapshots, tempDefCount, singleDefExpr, arrayLenTargetOf)
+            return extractUpperBoundFromCond(e.operand, !polarity, lid, hdrIdx, hdrSnapshots, tempDefCount, tempDefLoc, singleDefExpr, arrayLenTargetOf)
         }
         if (e !is IrExpr.Binary) return null
         val op = if (polarity) e.op else negateRelOp(e.op) ?: return null
@@ -1809,13 +1912,21 @@ object IrOptimizer {
         for (i in (allocStmtIdx + 1) until allocBlk.statements.size) {
             val st = allocBlk.statements[i]
             when {
-                st is IrStmt.AssignTemp && isArrAtom(st.value) -> arrTemps += st.tempId
-                st is IrStmt.EvalTemp && st.expr is IrExpr.Atom && isArrAtom(st.expr.atom) -> arrTemps += st.tempId
+                st is IrStmt.AssignTemp && isArrAtom(st.value) -> {
+                    if (tempDefCount[st.tempId] != 1) return false
+                    arrTemps += st.tempId
+                }
+                st is IrStmt.EvalTemp && st.expr is IrExpr.Atom && isArrAtom(st.expr.atom) -> {
+                    if (tempDefCount[st.tempId] != 1) return false
+                    arrTemps += st.tempId
+                }
                 st is IrStmt.StoreLocal && isArrAtom(st.value) -> {
-                    if (st.localId in addrTakenLocals) return false
+                    val loc = localById[st.localId]
+                    if (loc == null || loc.isMutable || st.localId in addrTakenLocals || st.localId in arrLocals) return false
                     arrLocals += st.localId
                 }
                 st is IrStmt.StoreLocal -> {
+                    if (st.localId in arrLocals) return false
                     zeroInitLocals[st.localId] = (st.value is IrAtom.ConstI32 && st.value.value == 0)
                 }
                 else -> if (stmtReadsOrEscapesArr(st, allowArrayLen = true)) return false
@@ -1870,9 +1981,9 @@ object IrOptimizer {
         }
         val ivLid = matchedIv ?: return false
 
-        // Header must have no reads/escapes of arr (except ArrayLen) and no writes to ivLid
+        // Header must have no reads/escapes of arr (except ArrayLen) and no writes to ivLid or arrLocals
         for (st in hdrBlk.statements) {
-            if (st is IrStmt.StoreLocal && st.localId == ivLid) return false
+            if (st is IrStmt.StoreLocal && (st.localId == ivLid || st.localId in arrLocals)) return false
             if (stmtReadsOrEscapesArr(st, allowArrayLen = true)) return false
         }
 
@@ -1937,7 +2048,7 @@ object IrOptimizer {
                         }
                     }
                     is IrStmt.StoreLocal -> {
-                        if (isArrAtom(st.value)) return false
+                        if (st.localId in arrLocals || isArrAtom(st.value)) return false
                         if (st.localId == ivLid) {
                             val v = st.value
                             val isPlusOne = v is IrAtom.TempRef && tempDefCount[v.tempId] == 1 &&

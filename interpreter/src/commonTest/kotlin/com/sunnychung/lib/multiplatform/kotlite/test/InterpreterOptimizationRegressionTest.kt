@@ -379,4 +379,81 @@ class InterpreterOptimizationRegressionTest {
             SemanticAnalyzer(ast, env).analyze()
         }
     }
+
+    @Test
+    fun genericFunctionCallingParameterizedClassMemberResolvesLiveTypeArgument() {
+        val code = """
+            interface BoxBase<X> {
+                fun read(): X
+            }
+            interface LeftBox<A> : BoxBase<A> {}
+            interface RightBox<B> : BoxBase<B> {}
+            class DiamondBox<T>(val item: T) : LeftBox<T>, RightBox<T> {
+                override fun read(): T = item
+            }
+            fun <T> unwrapDiamond(box: DiamondBox<T>): T = box.read()
+            fun <T> unwrapViaBase(box: BoxBase<T>): T = box.read()
+
+            val intBox = DiamondBox<Int>(42)
+            val strBox = DiamondBox<String>("hello")
+            val rInt: Int = unwrapDiamond<Int>(intBox)
+            val rStr: String = unwrapDiamond<String>(strBox)
+            val bInt: Int = unwrapViaBase<Int>(intBox)
+            val bStr: String = unwrapViaBase<String>(strBox)
+        """.trimIndent()
+
+        val interp = evalScript(code)
+        val st = interp.callStack.currentSymbolTable()
+        assertEquals(42, (st.findPropertyByDeclaredName("rInt") as IntValue).value)
+        assertEquals("hello", (st.findPropertyByDeclaredName("rStr") as StringValue).value)
+        assertEquals(42, (st.findPropertyByDeclaredName("bInt") as IntValue).value)
+        assertEquals("hello", (st.findPropertyByDeclaredName("bStr") as StringValue).value)
+    }
+
+    @Test
+    fun tryCatchReturnWithFinallyDoesNotExhaustPooledReturnExceptions() {
+        val code = """
+            var finallyRuns = 0
+            fun catchReturnThenFinallyOverride(i: Int): Int {
+                try {
+                    throw Exception("boom")
+                } catch (e: Exception) {
+                    return i + 1
+                } finally {
+                    finallyRuns += 1
+                    return i + 100
+                }
+            }
+            fun catchReturnThenFinallyNormal(i: Int): Int {
+                try {
+                    throw Exception("boom")
+                } catch (e: Exception) {
+                    return i + 10
+                } finally {
+                    finallyRuns += 1
+                }
+            }
+            var sum = 0
+            var k = 0
+            while (k < 20) {
+                sum += catchReturnThenFinallyOverride(k) + catchReturnThenFinallyNormal(k)
+                k++
+            }
+            val totalSum = sum
+            val totalFinally = finallyRuns
+        """.trimIndent()
+
+        val interp = evalScript(code)
+        val st = interp.callStack.currentSymbolTable()
+        assertEquals(2580, (st.findPropertyByDeclaredName("totalSum") as IntValue).value)
+        assertEquals(40, (st.findPropertyByDeclaredName("totalFinally") as IntValue).value)
+
+        // L1: revokeHandles clears cached Any parent singleton cleanly
+        interp.revokeHandles()
+        interp.reset()
+        interp.eval()
+        val stAfter = interp.callStack.currentSymbolTable()
+        assertEquals(2580, (stAfter.findPropertyByDeclaredName("totalSum") as IntValue).value)
+        assertEquals(40, (stAfter.findPropertyByDeclaredName("totalFinally") as IntValue).value)
+    }
 }

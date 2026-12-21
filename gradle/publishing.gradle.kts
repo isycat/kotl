@@ -23,29 +23,39 @@ plugins.withId("org.jetbrains.kotlin.jvm") {
     }
 }
 
-val publishTokenProvider = providers.environmentVariable("ISYCAT_REPO_MASTER_TOKEN").orElse("")
+val isPublishingBuild = gradle.startParameter.taskNames.any { it.contains("publish", ignoreCase = true) }
 val pomNameProvider = providers.gradleProperty("artifact-name").orElse("Kotl (${project.name})")
 val pomDescriptionProvider = providers.gradleProperty("artifact-description")
     .orElse(provider { project.description?.takeIf { it.isNotBlank() } ?: "Kotl ${project.name} module" })
 
 configure<PublishingExtension> {
     repositories {
+        val publishToken = if (isPublishingBuild) {
+            providers.environmentVariable("ISYCAT_REPO_MASTER_TOKEN").orElse("").get()
+        } else {
+            null
+        }
         fun isycat(id: String, address: String) = maven {
             name = id
             url = uri(address)
-            credentials(HttpHeaderCredentials::class) {
-                name = "Authorization"
-                value = "Bearer " + publishTokenProvider.get()
+            if (publishToken != null) {
+                credentials(HttpHeaderCredentials::class) {
+                    name = "Authorization"
+                    value = "Bearer $publishToken"
+                }
+                authentication { create<HttpHeaderAuthentication>("header") }
             }
-            authentication { create<HttpHeaderAuthentication>("header") }
         }
         isycat("Isycat", "https://repo.isycat.com")
         isycat("IsycatPrivate", "https://repo.isycat.com/private")
     }
     publications.withType<MavenPublication>().configureEach {
+        val isPluginMarker = name == "kotlPluginMarkerMaven"
         pom {
-            name.set(pomNameProvider)
-            description.set(pomDescriptionProvider)
+            if (!isPluginMarker) {
+                name.set(pomNameProvider)
+                description.set(pomDescriptionProvider)
+            }
             url.set("https://github.com/isycat/kotl")
             licenses {
                 license {

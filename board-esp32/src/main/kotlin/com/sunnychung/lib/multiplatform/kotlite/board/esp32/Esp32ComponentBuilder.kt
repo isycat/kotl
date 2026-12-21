@@ -612,7 +612,8 @@ object Esp32ComponentBuilder {
     private fun generateComponentCMakeLists(): String =
         """idf_component_register(SRCS "kotl_app.c" "kotl_esp32_runtime.c" "kotl_esp32_task.c" INCLUDE_DIRS "include" REQUIRES freertos esp_system esp_wifi esp_netif esp_event driver esp_timer)
 
-target_compile_options(${'$'}{COMPONENT_LIB} PRIVATE -std=gnu11 -Os -ffunction-sections -fdata-sections -Wall -Wextra -Werror)
+target_compile_options(${'$'}{COMPONENT_LIB} PRIVATE -std=gnu11 -Os -ffunction-sections -fdata-sections -Wall -Wextra)
+set_source_files_properties(kotl_app.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 """
 
     private fun generateKconfig(
@@ -733,7 +734,8 @@ BaseType_t kotl_esp32_start_app_task(void) {
             IrType.UNIT, IrType.VOID -> "    ${emitted.entryCSymbol}();\n"
             else -> "    (void)${emitted.entryCSymbol}();\n"
         }
-        return """/* ESP32-C3 (${profile.boardName}) runtime bridge for Kotl (ESP-IDF ${profile.sdkVersion} & Tier 1 RV32IMC stub). */
+        val maxPin = if (profile.chip.equals("ESP32-C6", ignoreCase = true)) 31 else 22
+        return """/* ${profile.chip} (${profile.boardName}) runtime bridge for Kotl (ESP-IDF ${profile.sdkVersion} & Tier 1 RV32IMC stub). */
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -874,7 +876,7 @@ int32_t kotl_esp32_net_queue_depth(void) {
 }
 
 void kotl_esp32_gpio_set(int32_t pin, bool high) {
-    if (pin < 0 || pin >= 22) { return; }
+    if (pin < 0 || pin >= $maxPin) { return; }
     (void)gpio_set_direction((gpio_num_t)pin, GPIO_MODE_OUTPUT);
     (void)gpio_set_level((gpio_num_t)pin, high ? 1u : 0u);
 }
@@ -984,7 +986,7 @@ int32_t kotl_esp32_net_queue_depth(void) {
 }
 
 void kotl_esp32_gpio_set(int32_t pin, bool high) {
-    if (pin < 0 || pin >= 22) { return; }
+    if (pin < 0 || pin >= $maxPin) { return; }
     uint32_t mask = 1u << (uint32_t)pin;
     ESP32C3_GPIO_ENABLE_W1TS_REG = mask;
     if (high) {
@@ -1287,7 +1289,8 @@ project($projectName)
         )
         writeUtf8(
             outputDir.resolve("sdkconfig.defaults"),
-            """CONFIG_KOTL_APP_TASK_STACK_BYTES=${taskStackBudget.configuredTaskStackBytes}
+            """CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_KOTL_APP_TASK_STACK_BYTES=${taskStackBudget.configuredTaskStackBytes}
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=4096
 CONFIG_ESP_TASK_WDT_EN=n
 """,

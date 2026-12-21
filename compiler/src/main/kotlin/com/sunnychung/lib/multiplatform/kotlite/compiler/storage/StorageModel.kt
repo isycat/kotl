@@ -62,6 +62,8 @@ object StorageDiagnosticCodes {
     const val BORROW_SCOPE_ESCAPE = "KOTL-XMM-202"
     const val SURRENDER_OF_BORROWED = "KOTL-XMM-203"
     const val INVALIDATION_OF_BORROWED = "KOTL-XMM-204"
+    const val USE_AFTER_SURRENDER = "KOTL-XMM-206"
+    const val SURRENDER_WITH_LIVE_ALIAS = "KOTL-XMM-207"
 }
 
 /**

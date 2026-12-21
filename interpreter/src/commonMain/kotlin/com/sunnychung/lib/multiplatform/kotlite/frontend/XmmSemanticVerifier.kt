@@ -8,6 +8,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.BinaryOpNode
 import com.sunnychung.lib.multiplatform.kotlite.model.BlockNode
 import com.sunnychung.lib.multiplatform.kotlite.model.BreakNode
 import com.sunnychung.lib.multiplatform.kotlite.model.CallableReferenceNode
+import com.sunnychung.lib.multiplatform.kotlite.model.CallableType
 import com.sunnychung.lib.multiplatform.kotlite.model.ClassDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ClassInstanceInitializerNode
 import com.sunnychung.lib.multiplatform.kotlite.model.ContinueNode
@@ -101,6 +102,7 @@ internal object XmmSemanticVerifier {
         val isPrimitive: Boolean,
         val isSharedOrParam: Boolean,
         val declReclaimDepth: Int,
+        val declBorrowDepth: Int = 0,
         val allocReclaimDepth: Int,
         val ownership: OwnershipKind,
         val borrowOriginDepth: Int = -1,
@@ -135,8 +137,8 @@ internal object XmmSemanticVerifier {
         val paramRetained: MutableMap<String, Boolean> = LinkedHashMap(),
         val paramConsumed: MutableMap<String, Boolean> = LinkedHashMap(),
         val returnAliases: LinkedHashSet<String> = LinkedHashSet(),
-        val writesReceiver: Boolean = false,
-        val returnsFreshAllocation: Boolean = false,
+        var writesReceiver: Boolean = false,
+        var returnsFreshAllocation: Boolean = false,
     ) {
         fun toPublic(functionId: String): FunctionMemoryEffectV1 {
             val params = LinkedHashMap<String, ParameterMemoryEffectV1>(paramNames.size)
@@ -297,16 +299,22 @@ internal object XmmSemanticVerifier {
             for (summary in byRef.values) {
                 val body = summary.fnNode.body ?: continue
                 val paramNameByRef = LinkedHashMap<String, String>()
+                val paramNameSet = LinkedHashSet<String>(summary.paramNames.size)
                 summary.paramRefs.forEachIndexed { idx, ref ->
-                    paramNameByRef[ref] = summary.paramNames[idx]
+                    val pName = summary.paramNames[idx]
+                    paramNameByRef[ref] = pName
+                    paramNameSet.add(pName)
                 }
-                // Track local aliases of parameters inside this function
-                val aliasToParamPath = LinkedHashMap<String, String>()
+                val hasReceiver = ownerByRef[summary.refName] != null || summary.fnNode.receiver != null
+
+                // Track local aliases of parameters (and `this`) inside this function
+                val aliasToParamPath = LinkedHashMap<String, MutableSet<String>>()
                 for ((ref, name) in paramNameByRef) {
-                    aliasToParamPath[ref] = name
+                    aliasToParamPath[ref] = linkedSetOf(name)
                 }
 
                 fun markAccess(pName: String, kind: MemoryAccessKind) {
+                    if (pName !in paramNameSet) return
                     val cur = summary.paramAccess[pName] ?: MemoryAccessKind.NONE
                     if (kind == MemoryAccessKind.WRITE && cur != MemoryAccessKind.WRITE) {
                         summary.paramAccess[pName] = MemoryAccessKind.WRITE
@@ -318,6 +326,7 @@ internal object XmmSemanticVerifier {
                 }
 
                 fun markRetained(pName: String) {
+                    if (pName !in paramNameSet) return
                     if (summary.paramRetained[pName] != true) {
                         summary.paramRetained[pName] = true
                         changed = true
@@ -326,6 +335,7 @@ internal object XmmSemanticVerifier {
                 }
 
                 fun markConsumed(pName: String) {
+                    if (pName !in paramNameSet) return
                     if (summary.paramConsumed[pName] != true) {
                         summary.paramConsumed[pName] = true
                         changed = true
@@ -333,73 +343,259 @@ internal object XmmSemanticVerifier {
                     markAccess(pName, MemoryAccessKind.READ)
                 }
 
-                fun resolveParamPath(expr: ASTNode?): String? = when (expr) {
-                    is VariableReferenceNode -> expr.transformedRefName?.let { aliasToParamPath[it] }
+                fun markWritesReceiver() {
+                    if (hasReceiver && !summary.writesReceiver) {
+                        summary.writesReceiver = true
+                        changed = true
+                    }
+                }
+
+                fun isThisRef(expr: ASTNode?): Boolean = when (expr) {
+                    is VariableReferenceNode -> expr.variableName == "this" || expr.variableName == "super"
+                    is AsOpNode -> isThisRef(expr.expression)
+                    is UnaryOpNode -> if (expr.operator == "!!") isThisRef(expr.node) else false
+                    else -> false
+                }
+
+                fun isThisFieldRef(expr: ASTNode?): Boolean = when (expr) {
+                    is VariableReferenceNode -> expr.ownerRef?.ownerRefName?.startsWith("this") == true
+                    is NavigationNode -> isThisRef(expr.subject) || isThisFieldRef(expr.subject)
+                    is IndexOpNode -> isThisRef(expr.subject) || isThisFieldRef(expr.subject)
+                    else -> false
+                }
+
+                fun resolveParamPaths(expr: ASTNode?): Set<String> = when (expr) {
+                    null -> emptySet()
+                    is VariableReferenceNode -> {
+                        val ref = expr.transformedRefName
+                        val fromAlias = ref?.let { aliasToParamPath[it] }
+                        if (!fromAlias.isNullOrEmpty()) {
+                            fromAlias
+                        } else if (hasReceiver && (expr.variableName == "this" || expr.variableName == "super")) {
+                            setOf("this")
+                        } else if (hasReceiver && expr.ownerRef?.ownerRefName?.startsWith("this") == true) {
+                            setOf("this.${expr.variableName}")
+                        } else {
+                            emptySet()
+                        }
+                    }
                     is NavigationNode -> {
-                        val base = resolveParamPath(expr.subject)
+                        val bases = resolveParamPaths(expr.subject)
                         val member = expr.member.name
-                        if (base != null && member.isNotEmpty()) "$base.$member" else null
+                        if (bases.isEmpty() || member.isEmpty()) emptySet()
+                        else bases.mapTo(LinkedHashSet()) { "$it.$member" }
+                    }
+                    is IndexOpNode -> if (isExprPrimitive(expr)) emptySet() else resolveParamPaths(expr.subject)
+                    is BlockNode -> resolveParamPaths(expr.statements.lastOrNull())
+                    is IfNode -> {
+                        val out = LinkedHashSet<String>()
+                        out.addAll(resolveParamPaths(expr.trueBlock))
+                        out.addAll(resolveParamPaths(expr.falseBlock))
+                        out
+                    }
+                    is WhenNode -> {
+                        val out = LinkedHashSet<String>()
+                        for (e in expr.entries) {
+                            out.addAll(resolveParamPaths(e.body))
+                        }
+                        out
+                    }
+                    is ElvisOpNode -> {
+                        val out = LinkedHashSet<String>()
+                        out.addAll(resolveParamPaths(expr.primaryNode))
+                        out.addAll(resolveParamPaths(expr.fallbackNode))
+                        out
+                    }
+                    is AsOpNode -> {
+                        if (isPrimitiveType(expr.type)) emptySet() else resolveParamPaths(expr.expression)
+                    }
+                    is UnaryOpNode -> {
+                        if (expr.operator == "!!") resolveParamPaths(expr.node) else emptySet()
+                    }
+                    is InfixFunctionCallNode -> {
+                        if (isExprPrimitive(expr)) {
+                            emptySet()
+                        } else if (expr.call != null) {
+                            resolveParamPaths(expr.call)
+                        } else {
+                            val out = LinkedHashSet<String>()
+                            if (!isExprPrimitive(expr.node1)) out.addAll(resolveParamPaths(expr.node1))
+                            if (!isExprPrimitive(expr.node2)) out.addAll(resolveParamPaths(expr.node2))
+                            out
+                        }
                     }
                     is FunctionCallNode -> {
                         val xmm = env.findXmmIntrinsicId(expr.functionRefName)
-                        if (xmm == XmmIntrinsics.SURRENDER_ID && expr.arguments.size == 1) {
-                            resolveParamPath(expr.arguments[0].value)
-                        } else {
-                            val callee = expr.functionRefName?.let { byRef[it] }
-                            if (callee != null && callee.returnAliases.isNotEmpty()) {
-                                val firstAlias = callee.returnAliases.first()
-                                val rootParam = firstAlias.substringBefore('.')
-                                val idx = callee.paramNames.indexOf(rootParam)
-                                if (idx in expr.arguments.indices) {
-                                    val argPath = resolveParamPath(expr.arguments[idx].value)
-                                    val suffix = firstAlias.removePrefix(rootParam)
-                                    if (argPath != null) argPath + suffix else null
-                                } else null
-                            } else null
+                        when (xmm) {
+                            XmmIntrinsics.SURRENDER_ID -> {
+                                if (expr.arguments.size == 1) resolveParamPaths(expr.arguments[0].value) else emptySet()
+                            }
+                            XmmIntrinsics.RECLAIM_ID -> {
+                                val lam = expr.arguments.firstOrNull()?.value as? LambdaLiteralNode
+                                resolveParamPaths(lam?.body)
+                            }
+                            XmmIntrinsics.BORROW_ID, XmmIntrinsics.SURRENDER_SCOPED_ID -> {
+                                val lam = expr.arguments.getOrNull(1)?.value as? LambdaLiteralNode
+                                resolveParamPaths(lam?.body)
+                            }
+                            else -> {
+                                if (isExprPrimitive(expr)) {
+                                    emptySet()
+                                } else {
+                                    val callee = expr.functionRefName?.let { byRef[it] }
+                                    if (callee != null) {
+                                        if (callee.returnAliases.isEmpty()) {
+                                            emptySet()
+                                        } else {
+                                            val out = LinkedHashSet<String>()
+                                            for (alias in callee.returnAliases) {
+                                                val rootParam = alias.substringBefore('.')
+                                                val suffix = alias.removePrefix(rootParam)
+                                                if (rootParam == "this") {
+                                                    val recvExpr = (expr.function as? NavigationNode)?.subject
+                                                    val recvPaths = if (recvExpr != null) {
+                                                        resolveParamPaths(recvExpr)
+                                                    } else if (hasReceiver) {
+                                                        setOf("this")
+                                                    } else {
+                                                        emptySet()
+                                                    }
+                                                    for (rp in recvPaths) out.add(rp + suffix)
+                                                } else {
+                                                    val idx = callee.paramNames.indexOf(rootParam)
+                                                    if (idx in expr.arguments.indices) {
+                                                        for (ap in resolveParamPaths(expr.arguments[idx].value)) {
+                                                            out.add(ap + suffix)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            out
+                                        }
+                                    } else {
+                                        // Constructor or opaque non-primitive call: conservatively propagate non-primitive args/receiver
+                                        val out = LinkedHashSet<String>()
+                                        if (expr.function is NavigationNode && expr.function.resolvedPackageTarget == null) {
+                                            if (!isExprPrimitive(expr.function.subject)) {
+                                                out.addAll(resolveParamPaths(expr.function.subject))
+                                            }
+                                        }
+                                        for (arg in expr.arguments) {
+                                            if (!isExprPrimitive(arg.value)) {
+                                                out.addAll(resolveParamPaths(arg.value))
+                                            }
+                                        }
+                                        out
+                                    }
+                                }
+                            }
                         }
                     }
-                    else -> null
+                    else -> emptySet()
                 }
 
-                fun paramRoot(path: String?): String? = path?.substringBefore('.')
+                fun resolveParamRoots(expr: ASTNode?): Set<String> {
+                    val paths = resolveParamPaths(expr)
+                    if (paths.isEmpty()) return emptySet()
+                    val out = LinkedHashSet<String>()
+                    for (p in paths) {
+                        val root = p.substringBefore('.')
+                        if (root in paramNameSet) out.add(root)
+                    }
+                    return out
+                }
+
+                fun exprMayAllocate(expr: ASTNode?): Boolean = when (expr) {
+                    null -> false
+                    is BlockNode -> exprMayAllocate(expr.statements.lastOrNull())
+                    is IfNode -> exprMayAllocate(expr.trueBlock) || exprMayAllocate(expr.falseBlock)
+                    is WhenNode -> expr.entries.any { exprMayAllocate(it.body) }
+                    is ElvisOpNode -> exprMayAllocate(expr.primaryNode) || exprMayAllocate(expr.fallbackNode)
+                    is AsOpNode -> !isPrimitiveType(expr.type) && exprMayAllocate(expr.expression)
+                    is UnaryOpNode -> expr.operator == "!!" && exprMayAllocate(expr.node)
+                    is LambdaLiteralNode -> true
+                    is StringNode -> expr.nodes.size > 1
+                    is InfixFunctionCallNode -> !isExprPrimitive(expr) && (expr.call?.let { exprMayAllocate(it) } ?: true)
+                    is FunctionCallNode -> {
+                        if (isExprPrimitive(expr)) {
+                            false
+                        } else {
+                            val xmm = env.findXmmIntrinsicId(expr.functionRefName)
+                            when (xmm) {
+                                XmmIntrinsics.SURRENDER_ID -> false
+                                XmmIntrinsics.RECLAIM_ID -> exprMayAllocate((expr.arguments.firstOrNull()?.value as? LambdaLiteralNode)?.body)
+                                XmmIntrinsics.BORROW_ID, XmmIntrinsics.SURRENDER_SCOPED_ID ->
+                                    exprMayAllocate((expr.arguments.getOrNull(1)?.value as? LambdaLiteralNode)?.body)
+                                else -> {
+                                    val callee = expr.functionRefName?.let { byRef[it] }
+                                    callee == null || callee.returnsFreshAllocation || callee.returnAliases.isEmpty()
+                                }
+                            }
+                        }
+                    }
+                    else -> false
+                }
 
                 fun scanExpr(n: ASTNode?, inLambda: Boolean) {
                     if (n == null) return
                     when (n) {
                         is BlockNode -> n.statements.forEach { scanExpr(it, inLambda) }
                         is PropertyDeclarationNode -> {
-                            val rhsPath = resolveParamPath(n.initialValue)
-                            if (rhsPath != null && n.transformedRefName != null) {
-                                aliasToParamPath[n.transformedRefName!!] = rhsPath
-                            }
                             scanExpr(n.initialValue, inLambda)
+                            val rhsPaths = resolveParamPaths(n.initialValue)
+                            if (rhsPaths.isNotEmpty() && n.transformedRefName != null) {
+                                aliasToParamPath.getOrPut(n.transformedRefName!!) { LinkedHashSet() }.addAll(rhsPaths)
+                            }
                         }
                         is VariableReferenceNode -> {
-                            paramRoot(resolveParamPath(n))?.let { p ->
+                            for (p in resolveParamRoots(n)) {
                                 markAccess(p, MemoryAccessKind.READ)
                                 if (inLambda) markRetained(p)
                             }
                         }
                         is AssignmentNode -> {
-                            // Writing through param.field = ... or param[i] = ... marks WRITE
+                            // Writing through param.field = ... or param[i] = ... marks WRITE; writing `this` fields marks writesReceiver
                             when (val subj = n.subject) {
                                 is NavigationNode -> {
-                                    paramRoot(resolveParamPath(subj.subject))?.let { markAccess(it, MemoryAccessKind.WRITE) }
-                                    // Assigning a parameter into a field of another object retains it!
-                                    val rhsP = paramRoot(resolveParamPath(n.value))
-                                    val lhsP = paramRoot(resolveParamPath(subj.subject))
-                                    if (rhsP != null && rhsP != lhsP) {
-                                        markRetained(rhsP)
+                                    val lhsRoots = resolveParamRoots(subj.subject)
+                                    for (p in lhsRoots) markAccess(p, MemoryAccessKind.WRITE)
+                                    if (isThisRef(subj.subject) || isThisFieldRef(subj.subject)) {
+                                        markWritesReceiver()
+                                    }
+                                    // Assigning a non-primitive parameter reference into a field of another object retains it!
+                                    if (!isExprPrimitive(n.value)) {
+                                        for (rhsP in resolveParamRoots(n.value)) {
+                                            if (rhsP !in lhsRoots) {
+                                                markRetained(rhsP)
+                                            }
+                                        }
                                     }
                                 }
                                 is IndexOpNode -> {
-                                    paramRoot(resolveParamPath(subj.subject))?.let { markAccess(it, MemoryAccessKind.WRITE) }
-                                    paramRoot(resolveParamPath(n.value))?.let { markRetained(it) }
+                                    for (p in resolveParamRoots(subj.subject)) markAccess(p, MemoryAccessKind.WRITE)
+                                    if (isThisRef(subj.subject) || isThisFieldRef(subj.subject)) {
+                                        markWritesReceiver()
+                                    }
+                                    if (!isExprPrimitive(n.value)) {
+                                        for (rhsP in resolveParamRoots(n.value)) markRetained(rhsP)
+                                    }
                                 }
                                 is VariableReferenceNode -> {
-                                    // Assigning a parameter into a global or member property of `this` retains it!
+                                    // Assigning a non-primitive parameter reference into a global or member property of `this` retains it!
+                                    if (subj.ownerRef?.ownerRefName?.startsWith("this") == true) {
+                                        markWritesReceiver()
+                                    }
                                     if (subj.isGlobal || subj.ownerRef != null) {
-                                        paramRoot(resolveParamPath(n.value))?.let { markRetained(it) }
+                                        if (!isExprPrimitive(n.value)) {
+                                            for (rhsP in resolveParamRoots(n.value)) markRetained(rhsP)
+                                        }
+                                    } else if (subj.transformedRefName != null) {
+                                        if (!isExprPrimitive(n.value)) {
+                                            val rhsPaths = resolveParamPaths(n.value)
+                                            if (rhsPaths.isNotEmpty()) {
+                                                aliasToParamPath.getOrPut(subj.transformedRefName!!) { LinkedHashSet() }.addAll(rhsPaths)
+                                            }
+                                        }
                                     }
                                 }
                                 else -> {}
@@ -408,41 +604,51 @@ internal object XmmSemanticVerifier {
                             scanExpr(n.value, inLambda)
                         }
                         is ReturnNode -> {
-                            val retPath = resolveParamPath(n.value)
-                            if (retPath != null && !isExprPrimitive(n.value)) {
-                                if (summary.returnAliases.add(retPath)) changed = true
-                                paramRoot(retPath)?.let { markAccess(it, MemoryAccessKind.READ) }
-                            }
                             scanExpr(n.value, inLambda)
+                            if (!isExprPrimitive(n.value)) {
+                                for (retPath in resolveParamPaths(n.value)) {
+                                    if (summary.returnAliases.add(retPath)) changed = true
+                                    val root = retPath.substringBefore('.')
+                                    markAccess(root, MemoryAccessKind.READ)
+                                }
+                                if (exprMayAllocate(n.value) && !summary.returnsFreshAllocation) {
+                                    summary.returnsFreshAllocation = true
+                                    changed = true
+                                }
+                            }
                         }
                         is FunctionCallNode -> {
                             val xmm = env.findXmmIntrinsicId(n.functionRefName)
                             when (xmm) {
                                 XmmIntrinsics.SURRENDER_ID -> {
                                     val arg = n.arguments.firstOrNull()?.value
-                                    paramRoot(resolveParamPath(arg))?.let { markConsumed(it) }
+                                    for (p in resolveParamRoots(arg)) markConsumed(p)
                                     scanExpr(arg, inLambda)
                                 }
                                 XmmIntrinsics.SURRENDER_SCOPED_ID -> {
                                     val arg = n.arguments.firstOrNull()?.value
-                                    paramRoot(resolveParamPath(arg))?.let { markConsumed(it) }
+                                    for (p in resolveParamRoots(arg)) markConsumed(p)
                                     scanExpr(arg, inLambda)
                                     val lam = n.arguments.getOrNull(1)?.value as? LambdaLiteralNode
                                     if (lam != null) {
                                         val lp = (lam.declaredValueParameters.firstOrNull() ?: lam.valueParameterIt)?.transformedRefName
-                                        val argPath = resolveParamPath(arg)
-                                        if (lp != null && argPath != null) aliasToParamPath[lp] = argPath
+                                        val argPaths = resolveParamPaths(arg)
+                                        if (lp != null && argPaths.isNotEmpty()) {
+                                            aliasToParamPath.getOrPut(lp) { LinkedHashSet() }.addAll(argPaths)
+                                        }
                                         scanExpr(lam.body, inLambda)
                                     }
                                 }
                                 XmmIntrinsics.BORROW_ID -> {
                                     val arg = n.arguments.firstOrNull()?.value
-                                    paramRoot(resolveParamPath(arg))?.let { markAccess(it, MemoryAccessKind.READ) }
+                                    for (p in resolveParamRoots(arg)) markAccess(p, MemoryAccessKind.READ)
                                     val lam = n.arguments.getOrNull(1)?.value as? LambdaLiteralNode
                                     if (lam != null) {
                                         val lp = (lam.declaredValueParameters.firstOrNull() ?: lam.valueParameterIt)?.transformedRefName
-                                        val argPath = resolveParamPath(arg)
-                                        if (lp != null && argPath != null) aliasToParamPath[lp] = argPath
+                                        val argPaths = resolveParamPaths(arg)
+                                        if (lp != null && argPaths.isNotEmpty()) {
+                                            aliasToParamPath.getOrPut(lp) { LinkedHashSet() }.addAll(argPaths)
+                                        }
                                         scanExpr(lam.body, inLambda)
                                     }
                                 }
@@ -454,21 +660,28 @@ internal object XmmSemanticVerifier {
                                     val callee = n.functionRefName?.let { byRef[it] }
                                     val memberName = (n.function as? NavigationNode)?.member?.name
                                         ?: (n.function as? VariableReferenceNode)?.variableName
+                                    val mutatesReceiver = memberName in MUTATING_METHOD_NAMES || callee?.writesReceiver == true
                                     if (n.function is NavigationNode) {
-                                        val recvParam = paramRoot(resolveParamPath(n.function.subject))
-                                        if (recvParam != null) {
-                                            if (memberName in MUTATING_METHOD_NAMES || callee?.writesReceiver == true) {
+                                        for (recvParam in resolveParamRoots(n.function.subject)) {
+                                            if (mutatesReceiver) {
                                                 markAccess(recvParam, MemoryAccessKind.WRITE)
                                             } else {
                                                 markAccess(recvParam, MemoryAccessKind.READ)
                                             }
                                         }
+                                        if (mutatesReceiver && (isThisRef(n.function.subject) || isThisFieldRef(n.function.subject))) {
+                                            markWritesReceiver()
+                                        }
                                         scanExpr(n.function.subject, inLambda)
+                                    } else if (n.function is VariableReferenceNode &&
+                                        mutatesReceiver &&
+                                        (n.function.ownerRef?.ownerRefName?.startsWith("this") == true || n.callableType == CallableType.ClassMemberFunction)
+                                    ) {
+                                        markWritesReceiver()
                                     }
                                     val contract = n.functionRefName?.let { env.snapshotBindingContracts()[it] }
                                     n.arguments.forEachIndexed { idx, arg ->
-                                        val argParam = paramRoot(resolveParamPath(arg.value))
-                                        if (argParam != null) {
+                                        for (argParam in resolveParamRoots(arg.value)) {
                                             if (callee != null && idx in callee.paramNames.indices) {
                                                 val cpName = callee.paramNames[idx]
                                                 callee.paramAccess[cpName]?.let { markAccess(argParam, it) }
@@ -490,13 +703,19 @@ internal object XmmSemanticVerifier {
                             }
                         }
                         is NavigationNode -> {
-                            paramRoot(resolveParamPath(n.subject))?.let { markAccess(it, MemoryAccessKind.READ) }
+                            for (p in resolveParamRoots(n.subject)) markAccess(p, MemoryAccessKind.READ)
                             scanExpr(n.subject, inLambda)
                         }
                         is BinaryOpNode -> { scanExpr(n.node1, inLambda); scanExpr(n.node2, inLambda) }
-                        is UnaryOpNode -> scanExpr(n.node, inLambda)
+                        is UnaryOpNode -> {
+                            if (n.operator.contains("++") || n.operator.contains("--")) {
+                                if (isThisFieldRef(n.node)) markWritesReceiver()
+                                for (p in resolveParamRoots(n.node)) markAccess(p, MemoryAccessKind.WRITE)
+                            }
+                            scanExpr(n.node, inLambda)
+                        }
                         is IndexOpNode -> {
-                            paramRoot(resolveParamPath(n.subject))?.let { markAccess(it, MemoryAccessKind.READ) }
+                            for (p in resolveParamRoots(n.subject)) markAccess(p, MemoryAccessKind.READ)
                             scanExpr(n.subject, inLambda)
                             n.arguments.forEach { scanExpr(it, inLambda) }
                         }
@@ -519,22 +738,33 @@ internal object XmmSemanticVerifier {
                         is ThrowNode -> scanExpr(n.value, inLambda)
                         is ElvisOpNode -> { scanExpr(n.primaryNode, inLambda); scanExpr(n.fallbackNode, inLambda) }
                         is AsOpNode -> scanExpr(n.expression, inLambda)
-                        is InfixFunctionCallNode -> { scanExpr(n.node1, inLambda); scanExpr(n.node2, inLambda) }
+                        is InfixFunctionCallNode -> {
+                            if (n.call != null) {
+                                scanExpr(n.call, inLambda)
+                            } else {
+                                scanExpr(n.node1, inLambda)
+                                scanExpr(n.node2, inLambda)
+                            }
+                        }
                         is LambdaLiteralNode -> scanExpr(n.body, true)
                         is StringNode -> n.nodes.forEach { scanExpr(it, inLambda) }
                         else -> {}
                     }
                 }
 
-                // Expression-body function implicit return alias check
+                // Scan statements FIRST so `aliasToParamPath` is populated before evaluating implicit expression-body returns
+                scanExpr(body, false)
+
                 val lastStmt = body.statements.lastOrNull()
-                if (lastStmt != null && lastStmt !is ReturnNode) {
-                    val retPath = resolveParamPath(lastStmt)
-                    if (retPath != null && !isExprPrimitive(lastStmt)) {
+                if (lastStmt != null && lastStmt !is ReturnNode && !isExprPrimitive(lastStmt)) {
+                    for (retPath in resolveParamPaths(lastStmt)) {
                         if (summary.returnAliases.add(retPath)) changed = true
                     }
+                    if (exprMayAllocate(lastStmt) && !summary.returnsFreshAllocation) {
+                        summary.returnsFreshAllocation = true
+                        changed = true
+                    }
                 }
-                scanExpr(body, false)
             }
             if (!changed) break
         }
@@ -623,6 +853,22 @@ internal object XmmSemanticVerifier {
         // Future live variable sets stacked across nested blocks so last-use analysis sees outer continuations!
         private val liveAfterStack = ArrayDeque<Set<String>>()
 
+        // Control-flow path termination and loop break/continue state tracking (H1)
+        private var pathTerminated: Boolean = false
+        private var terminatedByReturnLabel: String? = null
+        private val breakStatesStack = ArrayDeque<MutableList<Map<String, BindingState>>>()
+        private val continueStatesStack = ArrayDeque<MutableList<Map<String, BindingState>>>()
+        private val loopLabelsStack = ArrayDeque<String?>()
+
+        private fun targetLoopIndex(label: String): Int {
+            if (breakStatesStack.isEmpty()) return -1
+            if (label.isEmpty()) return breakStatesStack.lastIndex
+            for (i in loopLabelsStack.lastIndex downTo 0) {
+                if (loopLabelsStack[i] == label) return i
+            }
+            return breakStatesStack.lastIndex
+        }
+
         private fun explicitnessActiveForCurrentFile(): Boolean {
             if (!policy.anyRequired) return false
             if (policy.applyToDependencies || applicationFilePaths == null) return true
@@ -686,32 +932,64 @@ internal object XmmSemanticVerifier {
                     node.declarations.forEach { verifyDeclaration(it, enclosingState) }
                 }
                 is ClassInstanceInitializerNode -> {
-                    val localState = copyState(enclosingState)
-                    verifyBlock(node.block, localState)
+                    val savedTerm = pathTerminated
+                    val savedTermLabel = terminatedByReturnLabel
+                    pathTerminated = false
+                    terminatedByReturnLabel = null
+                    try {
+                        val localState = copyState(enclosingState)
+                        verifyBlock(node.block, localState)
+                    } finally {
+                        pathTerminated = savedTerm
+                        terminatedByReturnLabel = savedTermLabel
+                    }
                 }
                 is SecondaryConstructorNode -> {
-                    val localState = copyState(enclosingState)
-                    for (p in node.valueParameters) {
-                        val ref = p.transformedRefName ?: p.name
-                        localState[ref] = BindingState(
-                            refName = ref,
-                            displayName = p.name,
-                            isPrimitive = isPrimitiveType(p.declaredType ?: p.inferredType),
-                            isSharedOrParam = true,
-                            declReclaimDepth = 0,
-                            allocReclaimDepth = 0,
-                            ownership = OwnershipKind.OWNED,
-                        )
+                    val savedReclaim = reclaimDepth
+                    val savedBorrow = borrowDepth
+                    val savedLoop = loopDepth
+                    val savedTerm = pathTerminated
+                    val savedTermLabel = terminatedByReturnLabel
+                    reclaimDepth = 0
+                    borrowDepth = 0
+                    loopDepth = 0
+                    pathTerminated = false
+                    terminatedByReturnLabel = null
+                    try {
+                        val localState = copyState(enclosingState)
+                        for (p in node.valueParameters) {
+                            val ref = p.transformedRefName ?: p.name
+                            localState[ref] = BindingState(
+                                refName = ref,
+                                displayName = p.name,
+                                isPrimitive = isPrimitiveType(p.declaredType ?: p.inferredType),
+                                isSharedOrParam = true,
+                                declReclaimDepth = 0,
+                                declBorrowDepth = 0,
+                                allocReclaimDepth = 0,
+                                ownership = OwnershipKind.OWNED,
+                            )
+                        }
+                        node.body?.let { verifyBlock(it, localState) }
+                    } finally {
+                        reclaimDepth = savedReclaim
+                        borrowDepth = savedBorrow
+                        loopDepth = savedLoop
+                        pathTerminated = savedTerm
+                        terminatedByReturnLabel = savedTermLabel
                     }
-                    node.body?.let { verifyBlock(it, localState) }
                 }
                 is FunctionDeclarationNode -> {
                     val savedReclaim = reclaimDepth
                     val savedBorrow = borrowDepth
                     val savedLoop = loopDepth
+                    val savedTerm = pathTerminated
+                    val savedTermLabel = terminatedByReturnLabel
                     reclaimDepth = 0
                     borrowDepth = 0
                     loopDepth = 0
+                    pathTerminated = false
+                    terminatedByReturnLabel = null
                     try {
                         val fnState = LinkedHashMap<String, BindingState>()
                         for (p in node.valueParameters) {
@@ -722,6 +1000,7 @@ internal object XmmSemanticVerifier {
                                 isPrimitive = isPrimitiveType(p.declaredType ?: p.inferredType),
                                 isSharedOrParam = true,
                                 declReclaimDepth = 0,
+                                declBorrowDepth = 0,
                                 allocReclaimDepth = 0,
                                 ownership = OwnershipKind.OWNED,
                             )
@@ -731,6 +1010,8 @@ internal object XmmSemanticVerifier {
                         reclaimDepth = savedReclaim
                         borrowDepth = savedBorrow
                         loopDepth = savedLoop
+                        pathTerminated = savedTerm
+                        terminatedByReturnLabel = savedTermLabel
                     }
                 }
                 is PropertyDeclarationNode -> {
@@ -793,6 +1074,8 @@ internal object XmmSemanticVerifier {
             }
 
             var lastProv = ExprProvenance.PRIMITIVE
+            var blockTerminated = false
+            var blockTermLabel: String? = null
             for (i in stmts.indices) {
                 liveAfterStack.addLast(liveAfter[i])
                 try {
@@ -800,6 +1083,14 @@ internal object XmmSemanticVerifier {
                 } finally {
                     liveAfterStack.removeLast()
                 }
+                if (pathTerminated && !blockTerminated) {
+                    blockTerminated = true
+                    blockTermLabel = terminatedByReturnLabel
+                }
+            }
+            if (blockTerminated) {
+                pathTerminated = true
+                terminatedByReturnLabel = blockTermLabel
             }
             return lastProv
         }
@@ -901,6 +1192,7 @@ internal object XmmSemanticVerifier {
                 isPrimitive = prim,
                 isSharedOrParam = isTopLevel,
                 declReclaimDepth = if (isTopLevel) 0 else reclaimDepth,
+                declBorrowDepth = if (isTopLevel) 0 else borrowDepth,
                 allocReclaimDepth = allocDepth,
                 ownership = if (!prim && initProv.borrowedDepth > 0) OwnershipKind.BORROWED else OwnershipKind.OWNED,
                 borrowOriginDepth = if (prim) -1 else initProv.borrowedDepth,
@@ -1031,12 +1323,13 @@ internal object XmmSemanticVerifier {
 
         private fun checkEscapeToOuterTarget(
             targetDeclReclaimDepth: Int,
+            targetDeclBorrowDepth: Int,
             targetDisplay: String,
             rhs: ExprProvenance,
             pos: SourcePosition,
         ) {
             if (rhs.isPrimitive) return
-            if (rhs.borrowedDepth > 0 && targetDeclReclaimDepth < borrowDepth) {
+            if (rhs.borrowedDepth > 0 && rhs.borrowedDepth > targetDeclBorrowDepth) {
                 xmmError(
                     pos,
                     "KOTL-XMM-202",
@@ -1050,6 +1343,43 @@ internal object XmmSemanticVerifier {
                     "Value allocated within reclaim scope cannot escape into outer storage '$targetDisplay'",
                 )
             }
+        }
+
+        private fun mergeConservativeReturnProvenance(
+            provs: List<ExprProvenance>,
+            recvProv: ExprProvenance? = null,
+        ): ExprProvenance {
+            var maxReclaim = reclaimDepth
+            var maxBorrow = -1
+            val roots = LinkedHashSet<String>()
+            var fromReclaimLocal = false
+
+            fun absorb(p: ExprProvenance?) {
+                if (p == null || p.isPrimitive) return
+                maxReclaim = maxOf(maxReclaim, p.allocReclaimDepth)
+                maxBorrow = maxOf(maxBorrow, p.borrowedDepth)
+                if (!p.isExplicitSurrender) {
+                    roots.addAll(p.aliasRoots)
+                    p.directBindingRef?.let { roots.add(it) }
+                }
+                if (p.fromReclaimLocalBinding || (p.allocReclaimDepth > 0 && p.directBindingRef != null)) {
+                    fromReclaimLocal = true
+                }
+            }
+
+            absorb(recvProv)
+            for (p in provs) {
+                absorb(p)
+            }
+
+            return ExprProvenance(
+                isPrimitive = false,
+                allocReclaimDepth = maxReclaim,
+                borrowedDepth = maxBorrow,
+                aliasRoots = roots,
+                isFreshAllocation = true,
+                fromReclaimLocalBinding = fromReclaimLocal,
+            )
         }
 
         private fun verifyExpr(
@@ -1133,19 +1463,32 @@ internal object XmmSemanticVerifier {
 
                 is ElvisOpNode -> {
                     val p1 = verifyExpr(node.primaryNode, state, inSurrenderContext = false)
+                    val savedTerm = pathTerminated
+                    val savedTermLabel = terminatedByReturnLabel
                     val branchState = copyState(state)
+                    pathTerminated = false
+                    terminatedByReturnLabel = null
                     val p2 = verifyExpr(node.fallbackNode, branchState, inSurrenderContext = false)
-                    val joined = joinStates(state, branchState)
-                    state.clear()
-                    state.putAll(joined)
-                    ExprProvenance(
-                        isPrimitive = p1.isPrimitive && p2.isPrimitive,
-                        allocReclaimDepth = maxOf(p1.allocReclaimDepth, p2.allocReclaimDepth),
-                        borrowedDepth = maxOf(p1.borrowedDepth, p2.borrowedDepth),
-                        aliasRoots = p1.aliasRoots + p2.aliasRoots,
-                        isFreshAllocation = p1.isFreshAllocation || p2.isFreshAllocation,
-                        fromReclaimLocalBinding = p1.fromReclaimLocalBinding || p2.fromReclaimLocalBinding,
-                    )
+                    val fallbackTerminated = pathTerminated
+                    pathTerminated = savedTerm
+                    terminatedByReturnLabel = savedTermLabel
+                    if (!fallbackTerminated) {
+                        val joined = joinStates(state, branchState)
+                        state.clear()
+                        state.putAll(joined)
+                    }
+                    if (fallbackTerminated) {
+                        p1
+                    } else {
+                        ExprProvenance(
+                            isPrimitive = p1.isPrimitive && p2.isPrimitive,
+                            allocReclaimDepth = maxOf(p1.allocReclaimDepth, p2.allocReclaimDepth),
+                            borrowedDepth = maxOf(p1.borrowedDepth, p2.borrowedDepth),
+                            aliasRoots = p1.aliasRoots + p2.aliasRoots,
+                            isFreshAllocation = p1.isFreshAllocation || p2.isFreshAllocation,
+                            fromReclaimLocalBinding = p1.fromReclaimLocalBinding || p2.fromReclaimLocalBinding,
+                        )
+                    }
                 }
 
                 is AsOpNode -> {
@@ -1154,33 +1497,82 @@ internal object XmmSemanticVerifier {
                 }
 
                 is InfixFunctionCallNode -> {
-                    verifyExpr(node.node1, state, inSurrenderContext = false)
-                    verifyExpr(node.node2, state, inSurrenderContext = false)
-                    if (isExprPrimitive(node)) ExprProvenance.PRIMITIVE
-                    else ExprProvenance(isPrimitive = false, allocReclaimDepth = reclaimDepth, isFreshAllocation = true)
+                    val lowered = node.call
+                    if (lowered != null) {
+                        val res = verifyFunctionCall(lowered, state, inSurrenderContext)
+                        if (isExprPrimitive(node)) ExprProvenance.PRIMITIVE else res
+                    } else {
+                        val p1 = verifyExpr(node.node1, state, inSurrenderContext = false)
+                        val p2 = verifyExpr(node.node2, state, inSurrenderContext = false)
+                        if (isExprPrimitive(node)) ExprProvenance.PRIMITIVE
+                        else mergeConservativeReturnProvenance(listOf(p1, p2))
+                    }
                 }
 
                 is IfNode -> {
                     verifyExpr(node.condition, state, inSurrenderContext = false)
+                    val savedTerm = pathTerminated
+                    val savedTermLabel = terminatedByReturnLabel
+
                     val trueState = copyState(state)
+                    pathTerminated = false
+                    terminatedByReturnLabel = null
                     val pTrue = verifyExpr(node.trueBlock, trueState, inSurrenderContext = false)
+                    val trueTerminated = pathTerminated
+                    val trueTermLabel = terminatedByReturnLabel
+
                     val falseState = copyState(state)
+                    pathTerminated = false
+                    terminatedByReturnLabel = null
                     val pFalse = if (node.falseBlock != null) {
                         verifyExpr(node.falseBlock, falseState, inSurrenderContext = false)
                     } else {
                         ExprProvenance.PRIMITIVE
                     }
-                    val joined = joinStates(trueState, falseState)
-                    state.clear()
-                    state.putAll(joined)
-                    ExprProvenance(
-                        isPrimitive = pTrue.isPrimitive && pFalse.isPrimitive,
-                        allocReclaimDepth = maxOf(pTrue.allocReclaimDepth, pFalse.allocReclaimDepth),
-                        borrowedDepth = maxOf(pTrue.borrowedDepth, pFalse.borrowedDepth),
-                        aliasRoots = pTrue.aliasRoots + pFalse.aliasRoots,
-                        isFreshAllocation = pTrue.isFreshAllocation || pFalse.isFreshAllocation,
-                        fromReclaimLocalBinding = pTrue.fromReclaimLocalBinding || pFalse.fromReclaimLocalBinding,
-                    )
+                    val falseTerminated = pathTerminated
+                    val falseTermLabel = terminatedByReturnLabel
+
+                    when {
+                        trueTerminated && falseTerminated -> {
+                            val joined = joinStates(trueState, falseState)
+                            state.clear()
+                            state.putAll(joined)
+                            pathTerminated = true
+                            terminatedByReturnLabel = if (trueTermLabel == falseTermLabel) trueTermLabel else null
+                        }
+                        trueTerminated -> {
+                            state.clear()
+                            state.putAll(falseState)
+                            pathTerminated = savedTerm
+                            terminatedByReturnLabel = savedTermLabel
+                        }
+                        falseTerminated -> {
+                            state.clear()
+                            state.putAll(trueState)
+                            pathTerminated = savedTerm
+                            terminatedByReturnLabel = savedTermLabel
+                        }
+                        else -> {
+                            val joined = joinStates(trueState, falseState)
+                            state.clear()
+                            state.putAll(joined)
+                            pathTerminated = savedTerm
+                            terminatedByReturnLabel = savedTermLabel
+                        }
+                    }
+
+                    when {
+                        trueTerminated && !falseTerminated -> pFalse
+                        !trueTerminated && falseTerminated -> pTrue
+                        else -> ExprProvenance(
+                            isPrimitive = pTrue.isPrimitive && pFalse.isPrimitive,
+                            allocReclaimDepth = maxOf(pTrue.allocReclaimDepth, pFalse.allocReclaimDepth),
+                            borrowedDepth = maxOf(pTrue.borrowedDepth, pFalse.borrowedDepth),
+                            aliasRoots = pTrue.aliasRoots + pFalse.aliasRoots,
+                            isFreshAllocation = pTrue.isFreshAllocation || pFalse.isFreshAllocation,
+                            fromReclaimLocalBinding = pTrue.fromReclaimLocalBinding || pFalse.fromReclaimLocalBinding,
+                        )
+                    }
                 }
 
                 is WhenNode -> {
@@ -1194,6 +1586,7 @@ internal object XmmSemanticVerifier {
                                 isPrimitive = prim,
                                 isSharedOrParam = false,
                                 declReclaimDepth = reclaimDepth,
+                                declBorrowDepth = borrowDepth,
                                 allocReclaimDepth = if (prim) 0 else sProv.allocReclaimDepth,
                                 ownership = if (!prim && sProv.borrowedDepth > 0) OwnershipKind.BORROWED else OwnershipKind.OWNED,
                                 borrowOriginDepth = if (prim) -1 else sProv.borrowedDepth,
@@ -1201,87 +1594,212 @@ internal object XmmSemanticVerifier {
                             )
                         }
                     }
-                    val branchStates = ArrayList<Map<String, BindingState>>()
+                    val savedTerm = pathTerminated
+                    val savedTermLabel = terminatedByReturnLabel
+                    val liveBranchStates = ArrayList<Map<String, BindingState>>()
+                    val allBranchStates = ArrayList<Map<String, BindingState>>()
                     var hasElse = false
-                    var mergedProv = ExprProvenance.PRIMITIVE
+                    var mergedProv: ExprProvenance? = null
+                    var allTermLabel: String? = null
+                    var firstTerm = true
                     for (entry in node.entries) {
                         if (entry.conditions.isEmpty()) hasElse = true
                         val bState = copyState(state)
+                        pathTerminated = false
+                        terminatedByReturnLabel = null
                         for (c in entry.conditions) {
                             verifyExpr(c.expression, bState, inSurrenderContext = false)
                         }
                         val bp = verifyExpr(entry.body, bState, inSurrenderContext = false)
-                        branchStates += bState
-                        mergedProv = ExprProvenance(
-                            isPrimitive = mergedProv.isPrimitive && bp.isPrimitive,
-                            allocReclaimDepth = maxOf(mergedProv.allocReclaimDepth, bp.allocReclaimDepth),
-                            borrowedDepth = maxOf(mergedProv.borrowedDepth, bp.borrowedDepth),
-                            aliasRoots = mergedProv.aliasRoots + bp.aliasRoots,
-                            isFreshAllocation = mergedProv.isFreshAllocation || bp.isFreshAllocation,
-                            fromReclaimLocalBinding = mergedProv.fromReclaimLocalBinding || bp.fromReclaimLocalBinding,
-                        )
+                        allBranchStates += bState
+                        if (!pathTerminated) {
+                            liveBranchStates += bState
+                            mergedProv = if (mergedProv == null) bp else ExprProvenance(
+                                isPrimitive = mergedProv.isPrimitive && bp.isPrimitive,
+                                allocReclaimDepth = maxOf(mergedProv.allocReclaimDepth, bp.allocReclaimDepth),
+                                borrowedDepth = maxOf(mergedProv.borrowedDepth, bp.borrowedDepth),
+                                aliasRoots = mergedProv.aliasRoots + bp.aliasRoots,
+                                isFreshAllocation = mergedProv.isFreshAllocation || bp.isFreshAllocation,
+                                fromReclaimLocalBinding = mergedProv.fromReclaimLocalBinding || bp.fromReclaimLocalBinding,
+                            )
+                        } else {
+                            if (firstTerm) {
+                                allTermLabel = terminatedByReturnLabel
+                                firstTerm = false
+                            } else if (allTermLabel != terminatedByReturnLabel) {
+                                allTermLabel = null
+                            }
+                        }
                     }
-                    if (!hasElse) branchStates += copyState(state)
-                    if (branchStates.isNotEmpty()) {
-                        var acc = copyState(branchStates[0])
-                        for (i in 1 until branchStates.size) {
-                            acc = joinStates(acc, branchStates[i])
+                    if (!hasElse) liveBranchStates += copyState(state)
+                    if (liveBranchStates.isNotEmpty()) {
+                        var acc = copyState(liveBranchStates[0])
+                        for (i in 1 until liveBranchStates.size) {
+                            acc = joinStates(acc, liveBranchStates[i])
                         }
                         state.clear()
                         state.putAll(acc)
+                        pathTerminated = savedTerm
+                        terminatedByReturnLabel = savedTermLabel
+                    } else {
+                        if (allBranchStates.isNotEmpty()) {
+                            var acc = copyState(allBranchStates[0])
+                            for (i in 1 until allBranchStates.size) {
+                                acc = joinStates(acc, allBranchStates[i])
+                            }
+                            state.clear()
+                            state.putAll(acc)
+                        }
+                        pathTerminated = true
+                        terminatedByReturnLabel = allTermLabel
                     }
-                    mergedProv
+                    mergedProv ?: ExprProvenance.PRIMITIVE
                 }
 
-                is WhileNode -> verifyLoop(condition = node.condition, body = node.body, postCondition = false, state = state)
-                is DoWhileNode -> verifyLoop(condition = node.condition, body = node.body, postCondition = true, state = state)
+                is WhileNode -> verifyLoop(condition = node.condition, body = node.body, postCondition = false, label = node.label?.label, state = state)
+                is DoWhileNode -> verifyLoop(condition = node.condition, body = node.body, postCondition = true, label = node.label?.label, state = state)
                 is ForNode -> {
                     verifyExpr(node.subject, state, inSurrenderContext = false)
                     val preKeys = state.keys.toSet()
-                    loopDepth++
-                    try {
-                        val iter1 = copyState(state)
+                    val savedTerm = pathTerminated
+                    val savedTermLabel = terminatedByReturnLabel
+
+                    val loopRefs = LinkedHashSet<String>()
+                    collectReferencedVars(node.body, loopRefs)
+                    val backEdgeLive = loopRefs.filterTo(LinkedHashSet()) { it in preKeys }
+
+                    val breakStates = ArrayList<Map<String, BindingState>>()
+                    val continueStates = ArrayList<Map<String, BindingState>>()
+
+                    fun bindLoopVars(target: MutableMap<String, BindingState>) {
                         for (v in node.variables) {
                             val ref = v.transformedRefName ?: v.name
                             val prim = isPrimitiveType(v.declaredType ?: v.inferredType)
-                            iter1[ref] = BindingState(
+                            target[ref] = BindingState(
                                 refName = ref,
                                 displayName = v.name,
                                 isPrimitive = prim,
                                 isSharedOrParam = false,
                                 declReclaimDepth = reclaimDepth,
+                                declBorrowDepth = borrowDepth,
                                 allocReclaimDepth = if (prim) 0 else reclaimDepth,
                                 ownership = OwnershipKind.OWNED,
                             )
                         }
+                    }
+
+                    loopDepth++
+                    liveAfterStack.addLast(backEdgeLive)
+                    breakStatesStack.addLast(breakStates)
+                    continueStatesStack.addLast(continueStates)
+                    loopLabelsStack.addLast(node.label?.label)
+                    try {
+                        val headerState = copyState(state)
+                        val iter1 = copyState(headerState)
+                        bindLoopVars(iter1)
+                        pathTerminated = false
+                        terminatedByReturnLabel = null
                         verifyExpr(node.body, iter1, inSurrenderContext = false)
-                        // Second-iteration check catches outer bindings surrendered without reassignment inside loop!
-                        val iter2 = joinStates(state, iter1)
-                        for (k in preKeys) {
-                            val before = state[k] ?: continue
-                            val after = iter1[k] ?: continue
-                            if (before.ownership == OwnershipKind.OWNED &&
-                                (after.ownership == OwnershipKind.SURRENDERED || after.ownership == OwnershipKind.MAYBE_SURRENDERED)
-                            ) {
-                                // Run a second pass over body with iter2 so any second-iteration read/surrender fails cleanly!
-                                verifyExpr(node.body, copyState(iter2), inSurrenderContext = false)
+                        val bodyEndedNormally = !pathTerminated
+
+                        val backEdgeCandidates = ArrayList<Map<String, BindingState>>()
+                        if (bodyEndedNormally) backEdgeCandidates += iter1
+                        backEdgeCandidates.addAll(continueStates)
+
+                        var postHeaderState = headerState
+                        if (backEdgeCandidates.isNotEmpty()) {
+                            var backEdge = copyState(backEdgeCandidates[0])
+                            for (i in 1 until backEdgeCandidates.size) {
+                                backEdge = joinStates(backEdge, backEdgeCandidates[i])
+                            }
+                            val iter2Header = joinStates(headerState, backEdge)
+                            val changedOnBackEdge = preKeys.any { k -> headerState[k] != iter2Header[k] }
+                            if (changedOnBackEdge) {
+                                val iter2 = copyState(iter2Header)
+                                bindLoopVars(iter2)
+                                pathTerminated = false
+                                terminatedByReturnLabel = null
+                                verifyExpr(node.body, iter2, inSurrenderContext = false)
+                                val pass2EndedNormally = !pathTerminated
+                                val pass2BackEdges = ArrayList<Map<String, BindingState>>()
+                                if (pass2EndedNormally) pass2BackEdges += iter2
+                                pass2BackEdges.addAll(continueStates)
+                                if (pass2BackEdges.isNotEmpty()) {
+                                    var acc2 = copyState(pass2BackEdges[0])
+                                    for (i in 1 until pass2BackEdges.size) {
+                                        acc2 = joinStates(acc2, pass2BackEdges[i])
+                                    }
+                                    postHeaderState = joinStates(iter2Header, acc2)
+                                } else {
+                                    postHeaderState = iter2Header
+                                }
+                            } else {
+                                postHeaderState = iter2Header
                             }
                         }
+
+                        val exitStates = ArrayList<Map<String, BindingState>>()
+                        exitStates += postHeaderState
+                        exitStates.addAll(breakStates)
+                        var out = copyState(exitStates[0])
+                        for (i in 1 until exitStates.size) {
+                            out = joinStates(out, exitStates[i])
+                        }
                         state.clear()
-                        state.putAll(iter2)
+                        for (k in preKeys) {
+                            out[k]?.let { state[k] = it }
+                        }
+                        pathTerminated = savedTerm
+                        terminatedByReturnLabel = savedTermLabel
                     } finally {
+                        loopLabelsStack.removeLast()
+                        continueStatesStack.removeLast()
+                        breakStatesStack.removeLast()
+                        liveAfterStack.removeLast()
                         loopDepth--
                     }
                     ExprProvenance.PRIMITIVE
                 }
 
                 is TryNode -> {
+                    val savedTerm = pathTerminated
+                    val savedTermLabel = terminatedByReturnLabel
+
                     val preTry = copyState(state)
                     val mainState = copyState(state)
-                    val mainProv = verifyBlock(node.mainBlock, mainState)
+
+                    val catchAndFinallyRefs = LinkedHashSet<String>()
+                    for (c in node.catchBlocks) {
+                        collectReferencedVars(c.block, catchAndFinallyRefs)
+                    }
+                    collectReferencedVars(node.finallyBlock, catchAndFinallyRefs)
+
+                    val finallyRefs = LinkedHashSet<String>()
+                    collectReferencedVars(node.finallyBlock, finallyRefs)
+
+                    pathTerminated = false
+                    terminatedByReturnLabel = null
+                    liveAfterStack.addLast(catchAndFinallyRefs)
+                    val mainProv = try {
+                        verifyBlock(node.mainBlock, mainState)
+                    } finally {
+                        liveAfterStack.removeLast()
+                    }
+                    val mainTerminated = pathTerminated
+                    val mainTermLabel = terminatedByReturnLabel
+
                     // Exception could occur at ANY point in try; failure does NOT restore surrendered bindings (XMM §6)!
                     val failState = joinStates(preTry, mainState)
-                    val catchStates = ArrayList<Map<String, BindingState>>()
+                    val liveExitStates = ArrayList<Map<String, BindingState>>()
+                    val allExitStates = ArrayList<Map<String, BindingState>>()
+                    if (!mainTerminated) {
+                        liveExitStates += mainState
+                    }
+                    allExitStates += mainState
+
+                    var allTerm = mainTerminated
+                    var commonTermLabel = mainTermLabel
+
                     for (c in node.catchBlocks) {
                         val cState = copyState(failState)
                         c.valueTransformedRefName?.let { cRef ->
@@ -1291,20 +1809,83 @@ internal object XmmSemanticVerifier {
                                 isPrimitive = false,
                                 isSharedOrParam = false,
                                 declReclaimDepth = reclaimDepth,
+                                declBorrowDepth = borrowDepth,
                                 allocReclaimDepth = reclaimDepth,
                                 ownership = OwnershipKind.OWNED,
                             )
                         }
-                        verifyBlock(c.block, cState)
-                        catchStates += cState
+                        pathTerminated = false
+                        terminatedByReturnLabel = null
+                        liveAfterStack.addLast(finallyRefs)
+                        try {
+                            verifyBlock(c.block, cState)
+                        } finally {
+                            liveAfterStack.removeLast()
+                        }
+                        allExitStates += cState
+                        if (!pathTerminated) {
+                            liveExitStates += cState
+                            allTerm = false
+                        } else if (allTerm && commonTermLabel != terminatedByReturnLabel) {
+                            commonTermLabel = null
+                        }
                     }
-                    var afterTry = mainState
-                    for (cs in catchStates) {
-                        afterTry = joinStates(afterTry, cs)
+
+                    var afterTry = if (liveExitStates.isNotEmpty()) {
+                        var acc = copyState(liveExitStates[0])
+                        for (i in 1 until liveExitStates.size) {
+                            acc = joinStates(acc, liveExitStates[i])
+                        }
+                        acc
+                    } else {
+                        var acc = copyState(allExitStates[0])
+                        for (i in 1 until allExitStates.size) {
+                            acc = joinStates(acc, allExitStates[i])
+                        }
+                        acc
                     }
-                    node.finallyBlock?.let { verifyBlock(it, afterTry) }
+
+                    var finallyTerminated = false
+                    var finallyTermLabel: String? = null
+                    if (node.finallyBlock != null) {
+                        var finallyEntry = copyState(failState)
+                        for (es in allExitStates) {
+                            finallyEntry = joinStates(finallyEntry, es)
+                        }
+                        if (finallyEntry == afterTry) {
+                            pathTerminated = false
+                            terminatedByReturnLabel = null
+                            verifyBlock(node.finallyBlock, afterTry)
+                            finallyTerminated = pathTerminated
+                            finallyTermLabel = terminatedByReturnLabel
+                        } else {
+                            pathTerminated = false
+                            terminatedByReturnLabel = null
+                            verifyBlock(node.finallyBlock, finallyEntry)
+                            finallyTerminated = pathTerminated
+                            finallyTermLabel = terminatedByReturnLabel
+                            if (!finallyTerminated && liveExitStates.isNotEmpty()) {
+                                pathTerminated = false
+                                terminatedByReturnLabel = null
+                                verifyBlock(node.finallyBlock, afterTry)
+                            }
+                        }
+                    }
+
                     state.clear()
-                    state.putAll(afterTry)
+                    for (k in preTry.keys) {
+                        afterTry[k]?.let { state[k] = it }
+                    }
+                    if (finallyTerminated) {
+                        pathTerminated = true
+                        terminatedByReturnLabel = finallyTermLabel
+                    } else if (allTerm) {
+                        pathTerminated = true
+                        terminatedByReturnLabel = commonTermLabel
+                    } else {
+                        pathTerminated = savedTerm
+                        terminatedByReturnLabel = savedTermLabel
+                    }
                     mainProv
                 }
 
@@ -1326,15 +1907,37 @@ internal object XmmSemanticVerifier {
                             )
                         }
                     }
+                    pathTerminated = true
+                    terminatedByReturnLabel = node.returnToLabel.ifEmpty { null }
                     ExprProvenance.PRIMITIVE
                 }
 
                 is ThrowNode -> {
                     verifyExpr(node.value, state, inSurrenderContext = false)
+                    pathTerminated = true
+                    terminatedByReturnLabel = null
                     ExprProvenance.PRIMITIVE
                 }
 
-                is BreakNode, is ContinueNode -> ExprProvenance.PRIMITIVE
+                is BreakNode -> {
+                    val idx = targetLoopIndex(node.returnToLabel)
+                    if (idx >= 0) {
+                        breakStatesStack[idx].add(copyState(state))
+                    }
+                    pathTerminated = true
+                    terminatedByReturnLabel = null
+                    ExprProvenance.PRIMITIVE
+                }
+
+                is ContinueNode -> {
+                    val idx = targetLoopIndex(node.returnToLabel)
+                    if (idx >= 0) {
+                        continueStatesStack[idx].add(copyState(state))
+                    }
+                    pathTerminated = true
+                    terminatedByReturnLabel = null
+                    ExprProvenance.PRIMITIVE
+                }
 
                 is LambdaLiteralNode -> verifyEscapingOrNestedLambda(node, state)
 
@@ -1356,32 +1959,124 @@ internal object XmmSemanticVerifier {
             condition: ASTNode,
             body: ASTNode?,
             postCondition: Boolean,
+            label: String?,
             state: MutableMap<String, BindingState>,
         ): ExprProvenance {
             val preKeys = state.keys.toSet()
-            loopDepth++
-            try {
-                if (!postCondition) verifyExpr(condition, state, inSurrenderContext = false)
-                val bodyState = copyState(state)
-                verifyExpr(body, bodyState, inSurrenderContext = false)
-                if (postCondition) verifyExpr(condition, bodyState, inSurrenderContext = false)
+            val savedTerm = pathTerminated
+            val savedTermLabel = terminatedByReturnLabel
 
-                val joined = joinStates(state, bodyState)
-                val needsSecondPass = preKeys.any { k ->
-                    val b = state[k]
-                    val a = bodyState[k]
-                    b != null && a != null && b.ownership == OwnershipKind.OWNED &&
-                        (a.ownership == OwnershipKind.SURRENDERED || a.ownership == OwnershipKind.MAYBE_SURRENDERED)
+            val loopRefs = LinkedHashSet<String>()
+            collectReferencedVars(condition, loopRefs)
+            collectReferencedVars(body, loopRefs)
+            val backEdgeLive = loopRefs.filterTo(LinkedHashSet()) { it in preKeys }
+
+            val breakStates = ArrayList<Map<String, BindingState>>()
+            val continueStates = ArrayList<Map<String, BindingState>>()
+
+            loopDepth++
+            liveAfterStack.addLast(backEdgeLive)
+            breakStatesStack.addLast(breakStates)
+            continueStatesStack.addLast(continueStates)
+            loopLabelsStack.addLast(label)
+            try {
+                val headerState = copyState(state)
+                if (!postCondition) {
+                    pathTerminated = false
+                    terminatedByReturnLabel = null
+                    verifyExpr(condition, headerState, inSurrenderContext = false)
                 }
-                if (needsSecondPass) {
-                    val second = copyState(joined)
-                    if (!postCondition) verifyExpr(condition, second, inSurrenderContext = false)
-                    verifyExpr(body, second, inSurrenderContext = false)
-                    if (postCondition) verifyExpr(condition, second, inSurrenderContext = false)
+
+                val bodyState = copyState(headerState)
+                pathTerminated = false
+                terminatedByReturnLabel = null
+                verifyExpr(body, bodyState, inSurrenderContext = false)
+                val bodyEndedNormally = !pathTerminated
+
+                val backEdgeCandidates = ArrayList<Map<String, BindingState>>()
+                if (bodyEndedNormally) backEdgeCandidates += bodyState
+                backEdgeCandidates.addAll(continueStates)
+
+                var backEdgeState: LinkedHashMap<String, BindingState>? = null
+                if (backEdgeCandidates.isNotEmpty()) {
+                    var acc = copyState(backEdgeCandidates[0])
+                    for (i in 1 until backEdgeCandidates.size) {
+                        acc = joinStates(acc, backEdgeCandidates[i])
+                    }
+                    if (postCondition) {
+                        pathTerminated = false
+                        terminatedByReturnLabel = null
+                        verifyExpr(condition, acc, inSurrenderContext = false)
+                    }
+                    backEdgeState = acc
                 }
-                state.clear()
-                state.putAll(joined)
+
+                var postHeaderState = headerState
+                if (backEdgeState != null) {
+                    val iter2Header = joinStates(headerState, backEdgeState)
+                    val changedOnBackEdge = preKeys.any { k -> headerState[k] != iter2Header[k] }
+                    if (changedOnBackEdge) {
+                        val pass2CondState = copyState(iter2Header)
+                        if (!postCondition) {
+                            pathTerminated = false
+                            terminatedByReturnLabel = null
+                            verifyExpr(condition, pass2CondState, inSurrenderContext = false)
+                        }
+                        val pass2Body = copyState(pass2CondState)
+                        pathTerminated = false
+                        terminatedByReturnLabel = null
+                        verifyExpr(body, pass2Body, inSurrenderContext = false)
+                        val pass2EndedNormally = !pathTerminated
+                        val pass2BackEdges = ArrayList<Map<String, BindingState>>()
+                        if (pass2EndedNormally) pass2BackEdges += pass2Body
+                        pass2BackEdges.addAll(continueStates)
+                        if (pass2BackEdges.isNotEmpty()) {
+                            var acc2 = copyState(pass2BackEdges[0])
+                            for (i in 1 until pass2BackEdges.size) {
+                                acc2 = joinStates(acc2, pass2BackEdges[i])
+                            }
+                            if (postCondition) {
+                                pathTerminated = false
+                                terminatedByReturnLabel = null
+                                verifyExpr(condition, acc2, inSurrenderContext = false)
+                            }
+                            postHeaderState = joinStates(iter2Header, acc2)
+                        } else {
+                            postHeaderState = iter2Header
+                        }
+                    } else {
+                        postHeaderState = iter2Header
+                    }
+                }
+
+                val exitStates = ArrayList<Map<String, BindingState>>()
+                if (!postCondition) {
+                    exitStates += postHeaderState
+                } else if (backEdgeState != null) {
+                    exitStates += postHeaderState
+                }
+                exitStates.addAll(breakStates)
+
+                if (exitStates.isNotEmpty()) {
+                    var out = copyState(exitStates[0])
+                    for (i in 1 until exitStates.size) {
+                        out = joinStates(out, exitStates[i])
+                    }
+                    state.clear()
+                    for (k in preKeys) {
+                        out[k]?.let { state[k] = it }
+                    }
+                    pathTerminated = savedTerm
+                    terminatedByReturnLabel = savedTermLabel
+                } else {
+                    pathTerminated = true
+                    terminatedByReturnLabel = null
+                }
             } finally {
+                loopLabelsStack.removeLast()
+                continueStatesStack.removeLast()
+                breakStatesStack.removeLast()
+                liveAfterStack.removeLast()
                 loopDepth--
             }
             return ExprProvenance.PRIMITIVE
@@ -1392,8 +2087,20 @@ internal object XmmSemanticVerifier {
             state: MutableMap<String, BindingState>,
         ): ExprProvenance {
             // Non-XMM lambda: check any captured variable is usable, not escaping borrow/reclaim, and honors explicit surrender if policy requires
-            val refs = lambda.accessedRefs?.properties.orEmpty()
-            for (capRef in refs) {
+            val params = lambda.declaredValueParameters.ifEmpty { listOfNotNull(lambda.valueParameterIt) }
+            val paramRefs = params.map { it.transformedRefName ?: it.name }.toSet()
+            val bodyRefs = LinkedHashSet<String>()
+            collectReferencedVars(lambda.body, bodyRefs)
+            val capturedRefs = LinkedHashSet<String>()
+            capturedRefs.addAll(lambda.accessedRefs?.properties.orEmpty())
+            for (r in bodyRefs) {
+                if (r in state && r !in paramRefs) capturedRefs.add(r)
+            }
+
+            var maxReclaim = reclaimDepth
+            var fromReclaimLocal = false
+            val capAliasRoots = LinkedHashSet<String>()
+            for (capRef in capturedRefs) {
                 val st = state[capRef] ?: continue
                 checkBindingUsable(capRef, st.displayName, lambda.position, state)
                 if (!st.isPrimitive) {
@@ -1404,13 +2111,17 @@ internal object XmmSemanticVerifier {
                             "Closure cannot capture borrowed reference '${st.displayName}' beyond its borrow scope",
                         )
                     }
-                    if (reclaimDepth > 0 && st.allocReclaimDepth >= reclaimDepth) {
+                    if (st.allocReclaimDepth > 0) {
+                        maxReclaim = maxOf(maxReclaim, st.allocReclaimDepth)
+                        fromReclaimLocal = true
                         xmmError(
                             lambda.position,
                             "KOTL-XMM-201",
                             "Closure cannot capture reclaim-scoped value '${st.displayName}'",
                         )
                     }
+                    capAliasRoots.addAll(st.aliasRoots)
+                    capAliasRoots.add(capRef)
                     if (explicitnessActiveForCurrentFile() &&
                         policy.requireExplicitSurrender &&
                         st.ownership == OwnershipKind.OWNED &&
@@ -1424,22 +2135,37 @@ internal object XmmSemanticVerifier {
                     }
                 }
             }
-            val lamState = copyState(state)
-            val params = lambda.declaredValueParameters.ifEmpty { listOfNotNull(lambda.valueParameterIt) }
-            for (p in params) {
-                val ref = p.transformedRefName ?: p.name
-                lamState[ref] = BindingState(
-                    refName = ref,
-                    displayName = p.name,
-                    isPrimitive = isPrimitiveType(p.declaredType ?: p.inferredType),
-                    isSharedOrParam = true,
-                    declReclaimDepth = reclaimDepth,
-                    allocReclaimDepth = reclaimDepth,
-                    ownership = OwnershipKind.OWNED,
-                )
+            val savedTerm = pathTerminated
+            val savedTermLabel = terminatedByReturnLabel
+            pathTerminated = false
+            terminatedByReturnLabel = null
+            try {
+                val lamState = copyState(state)
+                for (p in params) {
+                    val ref = p.transformedRefName ?: p.name
+                    lamState[ref] = BindingState(
+                        refName = ref,
+                        displayName = p.name,
+                        isPrimitive = isPrimitiveType(p.declaredType ?: p.inferredType),
+                        isSharedOrParam = true,
+                        declReclaimDepth = reclaimDepth,
+                        declBorrowDepth = borrowDepth,
+                        allocReclaimDepth = reclaimDepth,
+                        ownership = OwnershipKind.OWNED,
+                    )
+                }
+                verifyBlock(lambda.body, lamState)
+            } finally {
+                pathTerminated = savedTerm
+                terminatedByReturnLabel = savedTermLabel
             }
-            verifyBlock(lambda.body, lamState)
-            return ExprProvenance(isPrimitive = false, allocReclaimDepth = reclaimDepth, isFreshAllocation = true)
+            return ExprProvenance(
+                isPrimitive = false,
+                allocReclaimDepth = maxReclaim,
+                aliasRoots = capAliasRoots,
+                isFreshAllocation = true,
+                fromReclaimLocalBinding = fromReclaimLocal,
+            )
         }
 
         private fun verifyAssignment(
@@ -1461,20 +2187,13 @@ internal object XmmSemanticVerifier {
                         }
                         if (!existing.isPrimitive && !rhs.isPrimitive) {
                             // Escape check: cannot store borrowed reference into outer variable, nor reclaim-scoped value into outer variable!
-                            if (rhs.borrowedDepth > 0 && existing.declReclaimDepth < borrowDepth) {
-                                xmmError(
-                                    node.position,
-                                    "KOTL-XMM-202",
-                                    "Borrowed reference cannot escape its borrow scope into '${existing.displayName}'",
-                                )
-                            }
-                            if (rhs.allocReclaimDepth > existing.declReclaimDepth) {
-                                xmmError(
-                                    node.position,
-                                    "KOTL-XMM-201",
-                                    "Value allocated within reclaim scope cannot escape into outer variable '${existing.displayName}'",
-                                )
-                            }
+                            checkEscapeToOuterTarget(
+                                existing.declReclaimDepth,
+                                existing.declBorrowDepth,
+                                existing.displayName,
+                                rhs,
+                                node.position,
+                            )
                             // Explicit surrender check when storing an owned local into longer-lived/shared storage
                             if (explicitnessActiveForCurrentFile() &&
                                 policy.requireExplicitSurrender &&
@@ -1505,7 +2224,7 @@ internal object XmmSemanticVerifier {
                         )
                     } else {
                         // Top-level/global or member field of `this`
-                        checkEscapeToOuterTarget(0, subj.variableName, rhs, node.position)
+                        checkEscapeToOuterTarget(0, 0, subj.variableName, rhs, node.position)
                         if (!rhs.isPrimitive &&
                             explicitnessActiveForCurrentFile() &&
                             policy.requireExplicitSurrender &&
@@ -1528,12 +2247,12 @@ internal object XmmSemanticVerifier {
                 is NavigationNode -> {
                     val ownerProv = verifyExpr(subj.subject, state, inSurrenderContext = false)
                     val fieldName = subj.member.name.ifEmpty { "<field>" }
-                    checkEscapeToOuterTarget(ownerProv.allocReclaimDepth, fieldName, rhs, node.position)
+                    checkEscapeToOuterTarget(ownerProv.allocReclaimDepth, 0, fieldName, rhs, node.position)
                 }
                 is IndexOpNode -> {
                     val arrProv = verifyExpr(subj.subject, state, inSurrenderContext = false)
                     subj.arguments.forEach { verifyExpr(it, state, inSurrenderContext = false) }
-                    checkEscapeToOuterTarget(arrProv.allocReclaimDepth, "element", rhs, node.position)
+                    checkEscapeToOuterTarget(arrProv.allocReclaimDepth, 0, "element", rhs, node.position)
                 }
                 else -> verifyExpr(subj, state, inSurrenderContext = false)
             }
@@ -1645,37 +2364,52 @@ internal object XmmSemanticVerifier {
 
             // Compute return provenance
             if (isExprPrimitive(node)) return ExprProvenance.PRIMITIVE
-            if (calleeSummary != null && calleeSummary.returnAliases.isNotEmpty()) {
-                var maxReclaim = 0
-                var maxBorrow = -1
-                val roots = LinkedHashSet<String>()
-                var fromReclaimLocal = false
-                for (alias in calleeSummary.returnAliases) {
-                    val rootParam = alias.substringBefore('.')
-                    val pIdx = calleeSummary.paramNames.indexOf(rootParam)
-                    if (pIdx in argProvs.indices) {
-                        val ap = argProvs[pIdx]
-                        maxReclaim = maxOf(maxReclaim, ap.allocReclaimDepth)
-                        maxBorrow = maxOf(maxBorrow, ap.borrowedDepth)
-                        roots.addAll(ap.aliasRoots)
-                        if (ap.fromReclaimLocalBinding) fromReclaimLocal = true
+            if (calleeSummary != null) {
+                if (calleeSummary.returnAliases.isNotEmpty()) {
+                    var maxReclaim = if (calleeSummary.returnsFreshAllocation) reclaimDepth else 0
+                    var maxBorrow = -1
+                    val roots = LinkedHashSet<String>()
+                    var fromReclaimLocal = false
+                    for (alias in calleeSummary.returnAliases) {
+                        val rootParam = alias.substringBefore('.')
+                        val ap = if (rootParam == "this") {
+                            recvProv
+                        } else {
+                            val pIdx = calleeSummary.paramNames.indexOf(rootParam)
+                            if (pIdx in argProvs.indices) argProvs[pIdx] else null
+                        }
+                        if (ap != null && !ap.isPrimitive) {
+                            maxReclaim = maxOf(maxReclaim, ap.allocReclaimDepth)
+                            maxBorrow = maxOf(maxBorrow, ap.borrowedDepth)
+                            if (!ap.isExplicitSurrender) {
+                                roots.addAll(ap.aliasRoots)
+                                ap.directBindingRef?.let { roots.add(it) }
+                            }
+                            if (ap.fromReclaimLocalBinding || (ap.allocReclaimDepth > 0 && ap.directBindingRef != null)) {
+                                fromReclaimLocal = true
+                            }
+                        }
                     }
+                    return ExprProvenance(
+                        isPrimitive = false,
+                        allocReclaimDepth = maxReclaim,
+                        borrowedDepth = maxBorrow,
+                        aliasRoots = roots,
+                        isFreshAllocation = calleeSummary.returnsFreshAllocation,
+                        fromReclaimLocalBinding = fromReclaimLocal,
+                    )
                 }
+                // User function with a computed summary whose return value does not alias any parameter or receiver
                 return ExprProvenance(
                     isPrimitive = false,
-                    allocReclaimDepth = maxReclaim,
-                    borrowedDepth = maxBorrow,
-                    aliasRoots = roots,
-                    fromReclaimLocalBinding = fromReclaimLocal,
+                    allocReclaimDepth = reclaimDepth,
+                    isFreshAllocation = true,
                 )
             }
 
-            // Non-primitive constructor or factory call creates a fresh allocation in current reclaim scope
-            return ExprProvenance(
-                isPrimitive = false,
-                allocReclaimDepth = reclaimDepth,
-                isFreshAllocation = true,
-            )
+            // Constructor call or opaque/stdlib call without a summary proving return independence:
+            // conservatively propagate provenance from all non-primitive arguments and receiver.
+            return mergeConservativeReturnProvenance(argProvs, recvProv)
         }
 
         private fun verifyReclaimCall(node: FunctionCallNode, state: MutableMap<String, BindingState>): ExprProvenance {
@@ -1683,12 +2417,23 @@ internal object XmmSemanticVerifier {
                 ?: xmmError(node.position, "KOTL-XMM-208", "reclaim { } requires an inline synchronous lambda block")
 
             val enteredDepth = reclaimDepth + 1
+            val savedTerm = pathTerminated
+            val savedTermLabel = terminatedByReturnLabel
             reclaimDepth = enteredDepth
+            pathTerminated = false
+            terminatedByReturnLabel = null
             val innerState = copyState(state)
             val resultProv = try {
                 verifyBlock(lam.body, innerState)
             } finally {
                 reclaimDepth = enteredDepth - 1
+            }
+            if (pathTerminated && terminatedByReturnLabel != null && terminatedByReturnLabel == lam.labelName) {
+                pathTerminated = savedTerm
+                terminatedByReturnLabel = savedTermLabel
+            } else if (!pathTerminated) {
+                pathTerminated = savedTerm
+                terminatedByReturnLabel = savedTermLabel
             }
 
             // Propagate state changes (e.g. surrenders or legal reassignments) to outer bindings only
@@ -1714,13 +2459,15 @@ internal object XmmSemanticVerifier {
                     "Borrowed reference cannot escape reclaim { } boundary",
                 )
             }
-            // Independent return value produced directly as reclaim result belongs to the outer scope
+            // Independent return value produced directly as reclaim result belongs to the outer scope;
+            // preserve `fromReclaimLocalBinding` if it came from an enclosing outer reclaim scope!
             return if (resultProv.isPrimitive) {
                 ExprProvenance.PRIMITIVE
             } else {
+                val outReclaimDepth = minOf(resultProv.allocReclaimDepth, reclaimDepth)
                 resultProv.copy(
-                    allocReclaimDepth = minOf(resultProv.allocReclaimDepth, reclaimDepth),
-                    fromReclaimLocalBinding = false,
+                    allocReclaimDepth = outReclaimDepth,
+                    fromReclaimLocalBinding = resultProv.fromReclaimLocalBinding && outReclaimDepth > 0,
                 )
             }
         }
@@ -1749,7 +2496,13 @@ internal object XmmSemanticVerifier {
             }
 
             val enteredBorrowDepth = borrowDepth + 1
+            val savedTerm = pathTerminated
+            val savedTermLabel = terminatedByReturnLabel
+            val breakStarts = IntArray(breakStatesStack.size) { breakStatesStack[it].size }
+            val continueStarts = IntArray(continueStatesStack.size) { continueStatesStack[it].size }
             borrowDepth = enteredBorrowDepth
+            pathTerminated = false
+            terminatedByReturnLabel = null
             insideExplicitBorrowTargetRefs.addLast(pinnedRefs)
             val innerState = copyState(state)
             val paramNode = lam.declaredValueParameters.firstOrNull() ?: lam.valueParameterIt
@@ -1762,6 +2515,7 @@ internal object XmmSemanticVerifier {
                     isPrimitive = paramPrim,
                     isSharedOrParam = false,
                     declReclaimDepth = reclaimDepth,
+                    declBorrowDepth = enteredBorrowDepth,
                     allocReclaimDepth = if (paramPrim) 0 else targetProv.allocReclaimDepth,
                     ownership = if (paramPrim) OwnershipKind.OWNED else OwnershipKind.BORROWED,
                     borrowOriginDepth = if (paramPrim) -1 else enteredBorrowDepth,
@@ -1774,12 +2528,41 @@ internal object XmmSemanticVerifier {
             } finally {
                 insideExplicitBorrowTargetRefs.removeLast()
                 borrowDepth = enteredBorrowDepth - 1
-                // Release borrow pin counts on outer state
+                // Release borrow pin counts on outer state and on any break/continue snapshots captured inside this borrow
                 for (outerKey in state.keys.toList()) {
                     val updated = innerState[outerKey] ?: continue
                     val dec = if (outerKey in pinnedRefs) 1 else 0
                     state[outerKey] = updated.copy(activeBorrows = (updated.activeBorrows - dec).coerceAtLeast(0))
                 }
+                if (pinnedRefs.isNotEmpty()) {
+                    fun releasePinsInSnapshots(stack: ArrayDeque<MutableList<Map<String, BindingState>>>, starts: IntArray) {
+                        for (i in starts.indices) {
+                            if (i >= stack.size) break
+                            val list = stack[i]
+                            for (j in starts[i] until list.size) {
+                                val snap = list[j]
+                                val adjusted = LinkedHashMap<String, BindingState>(snap.size)
+                                for ((k, v) in snap) {
+                                    adjusted[k] = if (k in pinnedRefs) {
+                                        v.copy(activeBorrows = (v.activeBorrows - 1).coerceAtLeast(0))
+                                    } else {
+                                        v
+                                    }
+                                }
+                                list[j] = adjusted
+                            }
+                        }
+                    }
+                    releasePinsInSnapshots(breakStatesStack, breakStarts)
+                    releasePinsInSnapshots(continueStatesStack, continueStarts)
+                }
+            }
+            if (pathTerminated && terminatedByReturnLabel != null && terminatedByReturnLabel == lam.labelName) {
+                pathTerminated = savedTerm
+                terminatedByReturnLabel = savedTermLabel
+            } else if (!pathTerminated) {
+                pathTerminated = savedTerm
+                terminatedByReturnLabel = savedTermLabel
             }
 
             if (!resultProv.isPrimitive && resultProv.borrowedDepth >= enteredBorrowDepth) {
@@ -1820,6 +2603,7 @@ internal object XmmSemanticVerifier {
                     isPrimitive = paramPrim,
                     isSharedOrParam = false,
                     declReclaimDepth = reclaimDepth,
+                    declBorrowDepth = borrowDepth,
                     allocReclaimDepth = if (paramPrim) 0 else surrenderedProv.allocReclaimDepth,
                     ownership = OwnershipKind.OWNED,
                     borrowOriginDepth = -1,
@@ -1827,7 +2611,18 @@ internal object XmmSemanticVerifier {
                 )
             }
 
+            val savedTerm = pathTerminated
+            val savedTermLabel = terminatedByReturnLabel
+            pathTerminated = false
+            terminatedByReturnLabel = null
             val resultProv = verifyBlock(lam.body, innerState)
+            if (pathTerminated && terminatedByReturnLabel != null && terminatedByReturnLabel == lam.labelName) {
+                pathTerminated = savedTerm
+                terminatedByReturnLabel = savedTermLabel
+            } else if (!pathTerminated) {
+                pathTerminated = savedTerm
+                terminatedByReturnLabel = savedTermLabel
+            }
 
             // Propagate outer changes (original binding remains SURRENDERED unless explicitly reassigned in block)
             for (outerKey in state.keys.toList()) {

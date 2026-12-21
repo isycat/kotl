@@ -9,11 +9,15 @@ import com.sunnychung.lib.multiplatform.kotlite.sourceindex.ExpectedComponentBin
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.IndexedModuleInput
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.KotlManifest
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.LocalIndexCache
+import com.sunnychung.lib.multiplatform.kotlite.sourceindex.MANIFEST_FORMAT_VERSION_V2
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.ManifestCheck
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.ManifestDeclaration
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.ManifestEmitter
+import com.sunnychung.lib.multiplatform.kotlite.sourceindex.ManifestFunctionMemoryEffect
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.ManifestHashes
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.ManifestHintPolicy
+import com.sunnychung.lib.multiplatform.kotlite.sourceindex.ManifestMemoryMetadata
+import com.sunnychung.lib.multiplatform.kotlite.sourceindex.ManifestParameterMemoryEffect
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.ManifestStatus
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.ManifestValidator
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.MetricsCollector
@@ -795,12 +799,21 @@ abstract class VerifyKotlCompatibilityTask : DefaultTask() {
         val base = manifests.first()
         if (manifests.size == 1) return base.copy(checks = checks)
         val checkedDeclsById = LinkedHashMap<String, ManifestDeclaration>()
+        val mergedMemoryFns = LinkedHashMap<String, ManifestFunctionMemoryEffect>()
+        var hasAnyMemory = false
         for (m in manifests) {
             for (f in m.files) {
                 for (d in f.declarations) {
                     if (d.status == ManifestStatus.CHECKED) {
                         checkedDeclsById[d.id] = d
                     }
+                }
+            }
+            m.memory?.let { mem ->
+                hasAnyMemory = true
+                for ((fnId, eff) in mem.functions) {
+                    val existing = mergedMemoryFns[fnId]
+                    mergedMemoryFns[fnId] = if (existing == null) eff else mergeFunctionMemoryEffect(existing, eff)
                 }
             }
         }
@@ -813,11 +826,48 @@ abstract class VerifyKotlCompatibilityTask : DefaultTask() {
             )
         }
         val allFilesChecked = mergedFiles.all { it.status == ManifestStatus.CHECKED }
+        val mergedMemory = if (hasAnyMemory) ManifestMemoryMetadata(mergedMemoryFns).canonicalized() else null
+        val effectiveFormat = if (mergedMemory != null) MANIFEST_FORMAT_VERSION_V2 else base.format
         return base.copy(
+            format = effectiveFormat,
             status = if (allFilesChecked) ManifestStatus.CHECKED else ManifestStatus.INDEXED,
             files = mergedFiles,
             checks = checks,
+            memory = mergedMemory,
         )
+    }
+
+    private fun mergeFunctionMemoryEffect(
+        a: ManifestFunctionMemoryEffect,
+        b: ManifestFunctionMemoryEffect,
+    ): ManifestFunctionMemoryEffect {
+        val cmp = ManifestHashes.UNSIGNED_UTF8_COMPARATOR
+        val allParams = (a.parameters.keys + b.parameters.keys).sortedWith(cmp)
+        val mergedParams = LinkedHashMap<String, ManifestParameterMemoryEffect>(allParams.size)
+        for (p in allParams) {
+            val pa = a.parameters[p]
+            val pb = b.parameters[p]
+            mergedParams[p] = when {
+                pa == null -> pb!!
+                pb == null -> pa
+                else -> ManifestParameterMemoryEffect(
+                    access = if (accessRank(pb.access) > accessRank(pa.access)) pb.access else pa.access,
+                    retained = pa.retained || pb.retained,
+                    consumed = pa.consumed || pb.consumed,
+                )
+            }
+        }
+        return ManifestFunctionMemoryEffect(
+            parameters = mergedParams,
+            returnAliases = (a.returnAliases + b.returnAliases).distinct().sortedWith(cmp),
+        )
+    }
+
+    private fun accessRank(access: String): Int = when (access) {
+        "none" -> 0
+        "read" -> 1
+        "write" -> 2
+        else -> -1
     }
 }
 
@@ -865,12 +915,56 @@ abstract class GenerateKotlMetadataTask : DefaultTask() {
             ),
         )
         val targetCoords = publicationCoordinates.orNull?.takeIf { it.isNotBlank() } ?: moduleCoordinates.get()
-        val rebound = if (targetCoords != validated.component.coordinates) {
-            validated.copy(component = validated.component.copy(coordinates = targetCoords))
+        val oldCoords = validated.component.coordinates
+        val rebound = if (targetCoords != oldCoords) {
+            val oldPrefix = "$oldCoords#"
+            val newPrefix = "$targetCoords#"
+            fun rewriteCoordId(id: String): String =
+                if (id.startsWith(oldPrefix)) newPrefix + id.removePrefix(oldPrefix) else id
+
+            val rewrittenFiles = validated.files.map { f ->
+                f.copy(
+                    declarations = f.declarations.map { d ->
+                        d.copy(
+                            id = rewriteCoordId(d.id),
+                            references = d.references.map(::rewriteCoordId),
+                        )
+                    },
+                )
+            }
+            val rewrittenChecks = validated.checks.map { c ->
+                val newRoots = c.rootIds.map(::rewriteCoordId)
+                c.copy(
+                    rootIds = newRoots,
+                    scopeSha256 = ManifestHashes.computeScopeSha256(c.scope.wireValue, newRoots),
+                )
+            }
+            val rewrittenMemory = validated.memory?.let { mem ->
+                val newFns = LinkedHashMap<String, ManifestFunctionMemoryEffect>(mem.functions.size)
+                for ((fnId, eff) in mem.functions) {
+                    newFns[rewriteCoordId(fnId)] = eff
+                }
+                ManifestMemoryMetadata(newFns)
+            }
+            validated.copy(
+                component = validated.component.copy(coordinates = targetCoords),
+                files = rewrittenFiles,
+                checks = rewrittenChecks,
+                memory = rewrittenMemory,
+            )
         } else {
             validated
         }
-        val canonicalBytes = ManifestEmitter.emitBytes(ManifestEmitter.canonicalize(rebound))
+        val canonicalized = ManifestEmitter.canonicalize(rebound)
+        ManifestValidator.validateInvariants(
+            manifest = canonicalized,
+            expectedBinding = ExpectedComponentBinding(
+                coordinates = targetCoords,
+                variant = variantName.get(),
+                archiveSha256 = archiveSha,
+            ),
+        )
+        val canonicalBytes = ManifestEmitter.emitBytes(canonicalized)
         LocalIndexCache.writeBytesAtomically(metadataFile.get().asFile, canonicalBytes)
     }
 }

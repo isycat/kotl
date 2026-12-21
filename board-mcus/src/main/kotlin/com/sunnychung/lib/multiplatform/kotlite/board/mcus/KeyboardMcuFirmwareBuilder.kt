@@ -736,9 +736,9 @@ static volatile uint32_t g_wdt_feeds = 0u;
 
 $vecBlock
 _Noreturn void kotl_fault(uint32_t file_id, uint32_t line, uint32_t code) {
-    KOTL_MMIO_MAILBOX[0] = 0xFA010000u | (code & 0xFFFFu);
     KOTL_MMIO_MAILBOX[1] = file_id;
     KOTL_MMIO_MAILBOX[2] = line;
+    KOTL_MMIO_MAILBOX[0] = 0xFA010000u | (code & 0xFFFFu);
     for (;;) {
         $idleAsm
     }
@@ -800,9 +800,9 @@ void _start(void) {
         *bss++ = 0u;
     }
     kotl_init_globals();
-$callMain    KOTL_MMIO_MAILBOX[0] = 0xC0DE0000u | ((uint32_t)g_kotl_exit_code & 0xFFFFu);
-    KOTL_MMIO_MAILBOX[1] = g_hid_count;
+$callMain    KOTL_MMIO_MAILBOX[1] = g_hid_count;
     KOTL_MMIO_MAILBOX[2] = g_wdt_feeds;
+    KOTL_MMIO_MAILBOX[0] = 0xC0DE0000u | ((uint32_t)g_kotl_exit_code & 0xFFFFu);
     for (;;) {
         $idleAsm
     }

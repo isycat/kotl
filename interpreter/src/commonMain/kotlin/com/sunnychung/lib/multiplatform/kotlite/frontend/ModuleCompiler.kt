@@ -1602,8 +1602,28 @@ internal object ModuleCompiler {
             }
 
             if (analyzer.hasXmmIntrinsicCalls || programEnv.policy.memoryExplicitness.anyRequired) {
-                val appFiles = orderedModules.lastOrNull()?.let { appMod ->
-                    filesByModule[appMod.moduleId].orEmpty().map { it.path }.toSet()
+                val dependedOnIds = HashSet<String>(modules.size)
+                for (mod in modules) {
+                    dependedOnIds.addAll(mod.dependencies)
+                }
+                val rootConsumerModules = modules.filter { it.moduleId !in dependedOnIds }
+                val lastCallerModule = modules.lastOrNull()
+                val baseAppFiles = when {
+                    lastCallerModule != null && lastCallerModule.moduleId !in dependedOnIds ->
+                        filesByModule[lastCallerModule.moduleId].orEmpty().map { it.path }.toSet()
+                    rootConsumerModules.isNotEmpty() ->
+                        rootConsumerModules.flatMap { mod ->
+                            filesByModule[mod.moduleId].orEmpty().map { it.path }
+                        }.toSet()
+                    else ->
+                        orderedModules.lastOrNull()?.let { appMod ->
+                            filesByModule[appMod.moduleId].orEmpty().map { it.path }.toSet()
+                        }
+                }
+                val appFiles = if (baseAppFiles != null && entryExpression != null) {
+                    baseAppFiles + "<entry>"
+                } else {
+                    baseAppFiles
                 }
                 XmmSemanticVerifier.verify(
                     rootNode = programNode,

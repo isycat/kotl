@@ -925,8 +925,9 @@ add_executable(baseline_c_blink
     baseline_blink.c
 )
 target_compile_definitions(baseline_c_blink PRIVATE KOTL_PICO_SDK=1)
-target_compile_options(baseline_c_blink PRIVATE -Os -ffunction-sections -fdata-sections -Wall -Wextra -Werror)
-target_link_options(baseline_c_blink PRIVATE -Wl,--gc-sections -Wl,-Map=baseline_c_blink.map)
+target_compile_options(baseline_c_blink PRIVATE -Os -ffunction-sections -fdata-sections -Wall -Wextra)
+set_source_files_properties(baseline_blink.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
+target_link_options(baseline_c_blink PRIVATE -Wl,--gc-sections)
 target_link_libraries(baseline_c_blink pico_stdlib hardware_adc hardware_watchdog)
 pico_add_extra_outputs(baseline_c_blink)
 """
@@ -955,8 +956,9 @@ add_executable(kotl_app
     kotl_app.c
 )
 target_compile_definitions(kotl_app PRIVATE KOTL_PICO_SDK=1)
-target_compile_options(kotl_app PRIVATE -Os -ffunction-sections -fdata-sections -Wall -Wextra -Werror)
-target_link_options(kotl_app PRIVATE -Wl,--gc-sections -Wl,-Map=kotl_app.map)
+target_compile_options(kotl_app PRIVATE -Os -ffunction-sections -fdata-sections -Wall -Wextra)
+set_source_files_properties(kotl_app.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
+target_link_options(kotl_app PRIVATE -Wl,--gc-sections)
 target_link_libraries(kotl_app pico_stdlib hardware_adc hardware_watchdog)
 pico_add_extra_outputs(kotl_app)
 $baselineBlock"""

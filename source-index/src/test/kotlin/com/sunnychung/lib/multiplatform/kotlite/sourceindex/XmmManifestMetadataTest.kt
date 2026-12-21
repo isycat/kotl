@@ -838,4 +838,79 @@ class XmmManifestMetadataTest {
         val v2Validator = Draft202012Validator.BUNDLED_MANIFEST_V2_VALIDATOR
         assertNotNull(v2Validator)
     }
+
+    @Test
+    fun verifyPublishedMemoryContractsRejectsOmittedFunctionWithNonTrivialEffects() {
+        // Regression test for L4: deleting a checked function with non-trivial effects from `memory.functions`
+        // must fail both direct ManifestValidator.verifyPublishedMemoryContracts and ReachabilityVerifier.verifyConsumption.
+        val libBase = moduleFromSources(
+            moduleId = "com.example:packets:1.0.0",
+            files = mapOf("lib/Packets.kt" to packetLibrarySource),
+        )
+        val pub = ReachabilityVerifier.verifyPublication(
+            libraryModuleId = "com.example:packets:1.0.0",
+            modules = listOf(libBase),
+            profile = CompatibilityProfiles.SANDBOX_V1,
+        )
+        assertTrue(pub.success, pub.diagnostics.joinToString { it.format() })
+        val honestManifest = assertNotNull(pub.manifest)
+
+        val omittedFns = honestManifest.memory!!.functions.toMutableMap()
+        assertNotNull(omittedFns.remove("lib.retainOnly(lib.Packet)"))
+        val omittedManifest = ManifestEmitter.canonicalize(
+            honestManifest.copy(memory = ManifestMemoryMetadata(omittedFns))
+        )
+        val omittedBytes = ManifestEmitter.emitBytes(omittedManifest)
+
+        // Direct validator check
+        val directActual = mapOf(
+            "lib.retainOnly(lib.Packet)" to FunctionMemoryEffectV1(
+                functionId = "lib.retainOnly(lib.Packet)",
+                parameters = mapOf(
+                    "packet" to ParameterMemoryEffectV1("packet", MemoryAccessKind.READ, retained = true, consumed = false),
+                ),
+                returnAliases = emptyList(),
+            ),
+        )
+        val directViolations = ManifestValidator.verifyPublishedMemoryContracts(omittedManifest.memory!!, directActual)
+        assertTrue(
+            directViolations.any {
+                it.functionId == "lib.retainOnly(lib.Packet)" &&
+                    it.kind == MemoryContractViolationKind.MISSING_FUNCTION_CONTRACT
+            },
+            "Expected MISSING_FUNCTION_CONTRACT violation, got: $directViolations",
+        )
+
+        // End-to-end consumption check must fail closed with MEMORY_CONTRACT_MISMATCH
+        val app = moduleFromSources(
+            moduleId = ":app",
+            files = mapOf(
+                "app/App.kt" to """
+                    package app
+                    import lib.Packet
+                    import lib.Payload
+                    import lib.retainOnly
+
+                    fun runApp() {
+                        val p = Packet(1, Payload(2))
+                        retainOnly(p)
+                    }
+                """.trimIndent() + "\n",
+            ),
+            dependencies = listOf("com.example:packets:1.0.0"),
+        )
+        val res = ReachabilityVerifier.verifyConsumption(
+            consumerModuleId = ":app",
+            modules = listOf(libBase.copy(optionalManifestBytes = omittedBytes), app),
+            profile = CompatibilityProfiles.SANDBOX_V1,
+        )
+        assertFalse(res.success, "Omitting retaining function from published v2 memory metadata must fail closed")
+        assertTrue(
+            res.diagnostics.any {
+                it.code == "MEMORY_CONTRACT_MISMATCH" &&
+                    it.message.contains("retainOnly")
+            },
+            "Expected MEMORY_CONTRACT_MISMATCH mentioning retainOnly, got: ${res.diagnostics.map { it.format() }}",
+        )
+    }
 }

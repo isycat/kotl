@@ -20,9 +20,12 @@ import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.SourceSpan
  *   (via `StoreGlobal`, `Return`, `RegisterCallback`, `PINNED_DMA`/`RETAIN`, outer field/cell write,
  *   or post-exit use).
  * - `KOTL-XMM-202`: values tracked under `BeginBorrow` cannot escape past `EndBorrow` (via
- *   `StoreGlobal`, `Return`, `RegisterCallback`, `PINNED_DMA`/`RETAIN`, or retaining calls).
+ *   `StoreGlobal`, `Return`, `RegisterCallback`, `PINNED_DMA`/`RETAIN`, outer local/field/cell
+ *   stores, retaining calls, or post-`EndBorrow` use).
  * - `KOTL-XMM-203`: values under an active `BeginBorrow` cannot be passed to `SurrenderValue`.
  * - `KOTL-XMM-204`: actively borrowed storage slots cannot be invalidated/reallocated while borrowed.
+ * - `KOTL-XMM-206`: surrendered bindings cannot be used or re-surrendered until reassigned.
+ * - `KOTL-XMM-207`: pre-surrender aliases pointing to surrendered storage cannot be used after surrender.
  * - `KOTL-XMM-101`: when `requireExplicitSurrender` is enabled, storing a non-scalar value into a
  *   global or passing it to a retaining/`PINNED_DMA` sink requires a preceding `SurrenderValue`.
  * - `KOTL-XMM-102`: when `requireExplicitReclaim` is enabled, loop-local allocations
@@ -32,6 +35,12 @@ import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.SourceSpan
  */
 internal object IrXmmVerifier {
 
+    private data class PendingSurrenderTransfer(
+        val targetAtom: IrAtom,
+        val token: String,
+        val origins: Set<String>,
+    )
+
     private data class BlockState(
         val pts: LinkedHashMap<String, LinkedHashSet<String>>,
         val mayActiveReclaim: LinkedHashSet<Int>,
@@ -39,7 +48,15 @@ internal object IrXmmVerifier {
         val exitedReclaim: LinkedHashSet<Int>,
         val mayActiveBorrows: LinkedHashMap<Int, LinkedHashSet<String>>,
         val mustActiveBorrows: LinkedHashMap<Int, LinkedHashSet<String>>,
+        val endedBorrows: LinkedHashSet<Int>,
+        val borrowOriginIds: LinkedHashMap<String, LinkedHashSet<Int>>,
+        val mustInitializedLocals: LinkedHashSet<Int>,
+        val borrowOuterLocals: LinkedHashMap<Int, LinkedHashSet<Int>>,
         val mustSurrendered: LinkedHashSet<String>,
+        val surrenderedVars: LinkedHashSet<String>,
+        val originSurrenderEpoch: LinkedHashMap<String, LinkedHashSet<String>>,
+        val varEpoch: LinkedHashMap<String, LinkedHashSet<String>>,
+        var pendingSurrenderTransfer: PendingSurrenderTransfer? = null,
     ) {
         fun deepCopy(): BlockState = BlockState(
             pts = pts.mapValuesTo(LinkedHashMap(pts.size * 2)) { LinkedHashSet(it.value) },
@@ -48,7 +65,15 @@ internal object IrXmmVerifier {
             exitedReclaim = LinkedHashSet(exitedReclaim),
             mayActiveBorrows = mayActiveBorrows.mapValuesTo(LinkedHashMap(mayActiveBorrows.size * 2)) { LinkedHashSet(it.value) },
             mustActiveBorrows = mustActiveBorrows.mapValuesTo(LinkedHashMap(mustActiveBorrows.size * 2)) { LinkedHashSet(it.value) },
+            endedBorrows = LinkedHashSet(endedBorrows),
+            borrowOriginIds = borrowOriginIds.mapValuesTo(LinkedHashMap(borrowOriginIds.size * 2)) { LinkedHashSet(it.value) },
+            mustInitializedLocals = LinkedHashSet(mustInitializedLocals),
+            borrowOuterLocals = borrowOuterLocals.mapValuesTo(LinkedHashMap(borrowOuterLocals.size * 2)) { LinkedHashSet(it.value) },
             mustSurrendered = LinkedHashSet(mustSurrendered),
+            surrenderedVars = LinkedHashSet(surrenderedVars),
+            originSurrenderEpoch = originSurrenderEpoch.mapValuesTo(LinkedHashMap(originSurrenderEpoch.size * 2)) { LinkedHashSet(it.value) },
+            varEpoch = varEpoch.mapValuesTo(LinkedHashMap(varEpoch.size * 2)) { LinkedHashSet(it.value) },
+            pendingSurrenderTransfer = null,
         )
     }
 
@@ -59,7 +84,15 @@ internal object IrXmmVerifier {
         exitedReclaim = LinkedHashSet(),
         mayActiveBorrows = LinkedHashMap(),
         mustActiveBorrows = LinkedHashMap(),
+        endedBorrows = LinkedHashSet(),
+        borrowOriginIds = LinkedHashMap(),
+        mustInitializedLocals = LinkedHashSet(),
+        borrowOuterLocals = LinkedHashMap(),
         mustSurrendered = LinkedHashSet(),
+        surrenderedVars = LinkedHashSet(),
+        originSurrenderEpoch = LinkedHashMap(),
+        varEpoch = LinkedHashMap(),
+        pendingSurrenderTransfer = null,
     )
 
     private fun isNonScalarType(type: IrType): Boolean = when (type) {
@@ -133,7 +166,36 @@ internal object IrXmmVerifier {
                 changed = true
             }
         }
+        if (target.endedBorrows.addAll(incoming.endedBorrows)) changed = true
+        for ((k, bids) in incoming.borrowOriginIds) {
+            if (bids.isEmpty()) continue
+            val dst = target.borrowOriginIds.getOrPut(k) { LinkedHashSet() }
+            if (dst.addAll(bids)) changed = true
+        }
+        if (target.mustInitializedLocals.retainAll(incoming.mustInitializedLocals)) changed = true
+        val outerLocIt = target.borrowOuterLocals.entries.iterator()
+        while (outerLocIt.hasNext()) {
+            val (bid, lids) = outerLocIt.next()
+            val incLids = incoming.borrowOuterLocals[bid]
+            if (incLids == null) {
+                outerLocIt.remove()
+                changed = true
+            } else if (lids.retainAll(incLids)) {
+                changed = true
+            }
+        }
         if (target.mustSurrendered.retainAll(incoming.mustSurrendered)) changed = true
+        if (target.surrenderedVars.addAll(incoming.surrenderedVars)) changed = true
+        for ((orig, toks) in incoming.originSurrenderEpoch) {
+            if (toks.isEmpty()) continue
+            val dst = target.originSurrenderEpoch.getOrPut(orig) { LinkedHashSet() }
+            if (dst.addAll(toks)) changed = true
+        }
+        for ((k, toks) in incoming.varEpoch) {
+            if (toks.isEmpty()) continue
+            val dst = target.varEpoch.getOrPut(k) { LinkedHashSet() }
+            if (dst.addAll(toks)) changed = true
+        }
         return changed
     }
 
@@ -205,9 +267,11 @@ internal object IrXmmVerifier {
         val blockById = blocks.associateBy { it.id }
         val entryId = blocks.first().id
 
-        // Maps allocation origin -> reclaim scopeIds active when allocated, and struct/cell origin -> embedded origins.
+        // Maps allocation origin -> reclaim/borrow scopeIds active when allocated, and struct/cell origin -> embedded origins/borrows.
         val allocReclaimScopes = LinkedHashMap<String, LinkedHashSet<Int>>()
+        val allocBorrowScopes = LinkedHashMap<String, LinkedHashSet<Int>>()
         val embeddedOrigins = LinkedHashMap<String, LinkedHashSet<String>>()
+        val embeddedBorrowIds = LinkedHashMap<String, LinkedHashSet<Int>>()
 
         fun expandOrigins(raw: Set<String>): Set<String> {
             if (raw.isEmpty() || embeddedOrigins.isEmpty()) return raw
@@ -219,6 +283,58 @@ internal object IrXmmVerifier {
                 val kids = embeddedOrigins[cur] ?: continue
                 for (k in kids) {
                     if (out.add(k)) q.addLast(k)
+                }
+            }
+            return out
+        }
+
+        fun storedBorrowOriginIds(atom: IrAtom, st: BlockState): Set<Int> {
+            if (!isNonScalarType(atom.type) || atom is IrAtom.ConstNull) return emptySet()
+            val out = LinkedHashSet<Int>()
+            val k = atomKey(atom)
+            if (k != null) {
+                st.borrowOriginIds[k]?.let { out.addAll(it) }
+            }
+            val localCellPrefix = "localcell:${fn.id}:l"
+            for (o in expandOrigins(atomOrigins(atom, st.pts))) {
+                st.borrowOriginIds[o]?.let { out.addAll(it) }
+                embeddedBorrowIds[o]?.let { out.addAll(it) }
+                if (o.startsWith(localCellPrefix)) {
+                    val lid = o.removePrefix(localCellPrefix).toIntOrNull()
+                    if (lid != null) {
+                        st.borrowOriginIds["l:$lid"]?.let { out.addAll(it) }
+                    }
+                }
+            }
+            return out
+        }
+
+        fun effectiveBorrowIds(atom: IrAtom, st: BlockState): Set<Int> {
+            if (!isNonScalarType(atom.type) || atom is IrAtom.ConstNull) return emptySet()
+            val out = LinkedHashSet<Int>(storedBorrowOriginIds(atom, st))
+            val k = atomKey(atom)
+            val origs = expandOrigins(atomOrigins(atom, st.pts))
+            for ((bid, keys) in st.mayActiveBorrows) {
+                if ((k != null && k in keys) || origs.any { it in keys }) {
+                    out += bid
+                }
+            }
+            return out
+        }
+
+        fun copyEpochFromAtom(atom: IrAtom, st: BlockState): LinkedHashSet<String> {
+            val out = LinkedHashSet<String>()
+            val k = atomKey(atom)
+            if (k != null) {
+                st.varEpoch[k]?.let { out.addAll(it) }
+            }
+            val localCellPrefix = "localcell:${fn.id}:l"
+            for (o in atomOrigins(atom, st.pts)) {
+                if (o.startsWith(localCellPrefix)) {
+                    val lid = o.removePrefix(localCellPrefix).toIntOrNull()
+                    if (lid != null) {
+                        st.varEpoch["l:$lid"]?.let { out.addAll(it) }
+                    }
                 }
             }
             return out
@@ -251,13 +367,17 @@ internal object IrXmmVerifier {
         }
 
         fun stepStmt(
-            blkId: Int,
+            blk: IrBlock,
             stmtIdx: Int,
             stmt: IrStmt,
             st: BlockState,
             emitDiags: Boolean,
             emittedKeys: MutableSet<String>,
         ) {
+            val blkId = blk.id
+            val pendingTransfer = st.pendingSurrenderTransfer
+            st.pendingSurrenderTransfer = null
+
             fun report(
                 code: String,
                 span: SourceSpan,
@@ -303,6 +423,61 @@ internal object IrXmmVerifier {
                 }
             }
 
+            fun checkPostEndBorrowUse(atom: IrAtom, span: SourceSpan, context: String) {
+                if (!emitDiags || !isNonScalarType(atom.type) || atom is IrAtom.ConstNull) return
+                for (bid in storedBorrowOriginIds(atom, st)) {
+                    if (bid in st.endedBorrows && bid !in st.mustActiveBorrows) {
+                        report(
+                            code = StorageDiagnosticCodes.BORROW_SCOPE_ESCAPE,
+                            span = span,
+                            summary = "Borrowed value from borrow #$bid escapes past EndBorrow at $context",
+                            originDetail = "value derives from scoped borrow #$bid",
+                            retentionDetail = "borrow #$bid has already ended before $context",
+                            remediationHint = "Keep all uses of borrowed references inside the enclosing borrow(...) { } block.",
+                        )
+                    }
+                }
+            }
+
+            fun checkSurrenderUse(atom: IrAtom, span: SourceSpan, context: String) {
+                if (!emitDiags || !isNonScalarType(atom.type) || atom is IrAtom.ConstNull || atom is IrAtom.ConstStr) return
+                val k = atomKey(atom)
+                if (k != null && k in st.surrenderedVars) {
+                    report(
+                        code = StorageDiagnosticCodes.USE_AFTER_SURRENDER,
+                        span = span,
+                        summary = "Surrendered value '$k' cannot be used after surrender at $context",
+                        originDetail = "ownership of '$k' was previously surrendered",
+                        retentionDetail = "use occurs at $context without intervening reassignment",
+                        remediationHint = "Use the transferred result of surrender(...) or reassign the variable before reading it again.",
+                    )
+                    return
+                }
+                val heldEpochs = if (k != null) st.varEpoch[k].orEmpty() else emptySet()
+                for (o in expandOrigins(atomOrigins(atom, st.pts))) {
+                    if (o.startsWith("conststr:")) continue
+                    val activeEpochs = st.originSurrenderEpoch[o]
+                    if (!activeEpochs.isNullOrEmpty() && activeEpochs.any { it !in heldEpochs }) {
+                        report(
+                            code = StorageDiagnosticCodes.SURRENDER_WITH_LIVE_ALIAS,
+                            span = span,
+                            summary = "Live alias referencing surrendered storage '$o' cannot be used at $context",
+                            originDetail = "storage '$o' was surrendered through another binding",
+                            retentionDetail = "pre-surrender alias remains read at $context",
+                            remediationHint = "Eliminate live aliases before calling surrender(...), or borrow instead of surrendering.",
+                            siteId = if (o.startsWith("alloc:") || o.startsWith("structalloc:") || o.startsWith("sbuf:")) o else null,
+                        )
+                        return
+                    }
+                }
+            }
+
+            fun checkAtomRead(atom: IrAtom, span: SourceSpan, context: String) {
+                checkPostExitReclaimUse(atom, span, context)
+                checkPostEndBorrowUse(atom, span, context)
+                checkSurrenderUse(atom, span, context)
+            }
+
             fun checkReclaimEscapeSink(atom: IrAtom, span: SourceSpan, sinkDesc: String) {
                 if (!emitDiags) return
                 for (o in expandOrigins(atomOrigins(atom, st.pts))) {
@@ -324,14 +499,16 @@ internal object IrXmmVerifier {
 
             fun checkBorrowEscapeSink(atom: IrAtom, span: SourceSpan, sinkDesc: String) {
                 if (!emitDiags || !isNonScalarType(atom.type) || atom is IrAtom.ConstNull) return
-                val bid = matchingActiveBorrow(atom, st) ?: return
+                val bids = effectiveBorrowIds(atom, st)
+                if (bids.isEmpty()) return
+                val bid = bids.first()
                 report(
                     code = StorageDiagnosticCodes.BORROW_SCOPE_ESCAPE,
                     span = span,
                     summary = "Borrowed value from borrow #$bid escapes into $sinkDesc",
-                    originDetail = "value is actively borrowed under borrow #$bid",
+                    originDetail = "value is borrowed under borrow #$bid",
                     retentionDetail = "$sinkDesc outlives borrow #$bid",
-                    remediationHint = "Do not return, store into a global, or pass a borrowed reference to a retaining/DMA sink.",
+                    remediationHint = "Do not return, store into a global/outer variable, or pass a borrowed reference to a retaining/DMA sink.",
                 )
             }
 
@@ -377,19 +554,23 @@ internal object IrXmmVerifier {
                     st.exitedReclaim += stmt.scopeId
                 }
                 is IrStmt.BeginBorrow -> {
-                    checkPostExitReclaimUse(stmt.target, stmt.span, "borrow #${stmt.borrowId}")
+                    checkAtomRead(stmt.target, stmt.span, "borrow #${stmt.borrowId}")
                     val keys = LinkedHashSet<String>()
                     atomKey(stmt.target)?.let { keys += it }
                     keys.addAll(atomOrigins(stmt.target, st.pts))
                     st.mayActiveBorrows[stmt.borrowId] = LinkedHashSet(keys)
                     st.mustActiveBorrows[stmt.borrowId] = LinkedHashSet(keys)
+                    st.endedBorrows -= stmt.borrowId
+                    st.borrowOuterLocals[stmt.borrowId] = LinkedHashSet(st.mustInitializedLocals)
                 }
                 is IrStmt.EndBorrow -> {
                     st.mayActiveBorrows.remove(stmt.borrowId)
                     st.mustActiveBorrows.remove(stmt.borrowId)
+                    st.borrowOuterLocals.remove(stmt.borrowId)
+                    st.endedBorrows += stmt.borrowId
                 }
                 is IrStmt.SurrenderValue -> {
-                    checkPostExitReclaimUse(stmt.target, stmt.span, "surrender")
+                    checkAtomRead(stmt.target, stmt.span, "surrender")
                     val activeBid = matchingActiveBorrow(stmt.target, st)
                     if (activeBid != null) {
                         val directBorrowed = atomKey(stmt.target)?.let { k -> st.mayActiveBorrows[activeBid]?.contains(k) == true } == true
@@ -405,9 +586,39 @@ internal object IrXmmVerifier {
                             originDetail = "borrow #$activeBid holds an active scoped reference to this storage",
                             remediationHint = "End the borrow(...) { } scope before surrendering ownership.",
                         )
+                    } else {
+                        val derivedBids = storedBorrowOriginIds(stmt.target, st)
+                        if (derivedBids.isNotEmpty()) {
+                            val bid = derivedBids.first()
+                            report(
+                                code = StorageDiagnosticCodes.SURRENDER_OF_BORROWED,
+                                span = stmt.span,
+                                summary = "Cannot surrender borrowed reference derived from borrow #$bid",
+                                originDetail = "value derives from scoped borrow #$bid",
+                                remediationHint = "Only owned storage (not borrowed aliases) may be surrendered.",
+                            )
+                        }
                     }
-                    atomKey(stmt.target)?.let { st.mustSurrendered += it }
+                    val targetKey = atomKey(stmt.target)
+                    targetKey?.let { st.mustSurrendered += it }
                     st.mustSurrendered.addAll(atomOrigins(stmt.target, st.pts))
+                    if (isNonScalarType(stmt.target.type) && stmt.target !is IrAtom.ConstNull && stmt.target !is IrAtom.ConstStr) {
+                        val token = "surr:${blkId}:${stmtIdx}"
+                        val targetOrigs = expandOrigins(atomOrigins(stmt.target, st.pts))
+                        if (targetKey != null) {
+                            st.surrenderedVars += targetKey
+                        }
+                        for (o in targetOrigs) {
+                            if (!o.startsWith("conststr:")) {
+                                st.originSurrenderEpoch[o] = linkedSetOf(token)
+                            }
+                        }
+                        st.pendingSurrenderTransfer = PendingSurrenderTransfer(
+                            targetAtom = stmt.target,
+                            token = token,
+                            origins = targetOrigs,
+                        )
+                    }
                 }
                 is IrStmt.AllocIntArray -> {
                     val siteId = "alloc:${fn.id}:slot_${stmt.slotId}"
@@ -435,16 +646,27 @@ internal object IrXmmVerifier {
                     if (st.mayActiveReclaim.isNotEmpty()) {
                         allocReclaimScopes.getOrPut(siteId) { LinkedHashSet() }.addAll(st.mayActiveReclaim)
                     }
+                    if (st.mayActiveBorrows.isNotEmpty()) {
+                        allocBorrowScopes.getOrPut(siteId) { LinkedHashSet() }.addAll(st.mayActiveBorrows.keys)
+                    }
                     st.pts["t:${stmt.destTempId}"] = linkedSetOf(siteId)
+                    st.borrowOriginIds.remove("t:${stmt.destTempId}")
+                    st.varEpoch.remove("t:${stmt.destTempId}")
+                    st.surrenderedVars.remove("t:${stmt.destTempId}")
+                    st.originSurrenderEpoch.remove(siteId)
                     st.mustSurrendered.remove("t:${stmt.destTempId}")
                     st.mustSurrendered.remove(siteId)
                 }
                 is IrStmt.AllocStruct -> {
                     val siteId = "structalloc:${fn.id}:slot_${stmt.slotId}"
                     for (fv in stmt.fieldValues) {
-                        checkPostExitReclaimUse(fv, stmt.span, "struct '${stmt.structId}' construction")
+                        checkAtomRead(fv, stmt.span, "struct '${stmt.structId}' construction")
                         if (isNonScalarType(fv.type)) {
                             embeddedOrigins.getOrPut(siteId) { LinkedHashSet() }.addAll(atomOrigins(fv, st.pts))
+                            val fvBids = effectiveBorrowIds(fv, st)
+                            if (fvBids.isNotEmpty()) {
+                                embeddedBorrowIds.getOrPut(siteId) { LinkedHashSet() }.addAll(fvBids)
+                            }
                         }
                     }
                     for ((bid, keys) in st.mayActiveBorrows) {
@@ -471,14 +693,21 @@ internal object IrXmmVerifier {
                     if (st.mayActiveReclaim.isNotEmpty()) {
                         allocReclaimScopes.getOrPut(siteId) { LinkedHashSet() }.addAll(st.mayActiveReclaim)
                     }
+                    if (st.mayActiveBorrows.isNotEmpty()) {
+                        allocBorrowScopes.getOrPut(siteId) { LinkedHashSet() }.addAll(st.mayActiveBorrows.keys)
+                    }
                     st.pts["t:${stmt.destTempId}"] = linkedSetOf(siteId)
+                    st.borrowOriginIds.remove("t:${stmt.destTempId}")
+                    st.varEpoch.remove("t:${stmt.destTempId}")
+                    st.surrenderedVars.remove("t:${stmt.destTempId}")
+                    st.originSurrenderEpoch.remove(siteId)
                     st.mustSurrendered.remove("t:${stmt.destTempId}")
                     st.mustSurrendered.remove(siteId)
                 }
                 is IrStmt.FormatString -> {
                     val siteId = "sbuf:${fn.id}:slot_${stmt.slotId}"
                     for (p in stmt.parts) {
-                        checkPostExitReclaimUse(p, stmt.span, "string formatting")
+                        checkAtomRead(p, stmt.span, "string formatting")
                     }
                     for ((bid, keys) in st.mayActiveBorrows) {
                         if (siteId in keys) {
@@ -504,46 +733,98 @@ internal object IrXmmVerifier {
                     if (st.mayActiveReclaim.isNotEmpty()) {
                         allocReclaimScopes.getOrPut(siteId) { LinkedHashSet() }.addAll(st.mayActiveReclaim)
                     }
+                    if (st.mayActiveBorrows.isNotEmpty()) {
+                        allocBorrowScopes.getOrPut(siteId) { LinkedHashSet() }.addAll(st.mayActiveBorrows.keys)
+                    }
                     st.pts["t:${stmt.destTempId}"] = linkedSetOf(siteId)
+                    st.borrowOriginIds.remove("t:${stmt.destTempId}")
+                    st.varEpoch.remove("t:${stmt.destTempId}")
+                    st.surrenderedVars.remove("t:${stmt.destTempId}")
+                    st.originSurrenderEpoch.remove(siteId)
                     st.mustSurrendered.remove("t:${stmt.destTempId}")
                     st.mustSurrendered.remove(siteId)
                 }
                 is IrStmt.EvalTemp -> {
                     when (val e = stmt.expr) {
-                        is IrExpr.Atom -> checkPostExitReclaimUse(e.atom, stmt.span, "value read")
-                        is IrExpr.Unary -> checkPostExitReclaimUse(e.operand, stmt.span, "unary op")
+                        is IrExpr.Atom -> checkAtomRead(e.atom, stmt.span, "value read")
+                        is IrExpr.Unary -> checkAtomRead(e.operand, stmt.span, "unary op")
                         is IrExpr.Binary -> {
-                            checkPostExitReclaimUse(e.left, stmt.span, "binary op")
-                            checkPostExitReclaimUse(e.right, stmt.span, "binary op")
+                            checkAtomRead(e.left, stmt.span, "binary op")
+                            checkAtomRead(e.right, stmt.span, "binary op")
                         }
-                        is IrExpr.Cast -> checkPostExitReclaimUse(e.operand, stmt.span, "cast")
-                        is IrExpr.ArrayLen -> checkPostExitReclaimUse(e.array, stmt.span, "array length")
+                        is IrExpr.Cast -> checkAtomRead(e.operand, stmt.span, "cast")
+                        is IrExpr.ArrayLen -> checkAtomRead(e.array, stmt.span, "array length")
                         is IrExpr.ArrayGet -> {
-                            checkPostExitReclaimUse(e.array, stmt.span, "array read")
-                            checkPostExitReclaimUse(e.index, stmt.span, "array index")
+                            checkAtomRead(e.array, stmt.span, "array read")
+                            checkAtomRead(e.index, stmt.span, "array index")
                         }
-                        is IrExpr.WrapNullable -> checkPostExitReclaimUse(e.value, stmt.span, "nullable wrap")
-                        is IrExpr.IsNull -> checkPostExitReclaimUse(e.operand, stmt.span, "null check")
-                        is IrExpr.UnwrapNullable -> checkPostExitReclaimUse(e.operand, stmt.span, "nullable unwrap")
-                        is IrExpr.FieldGet -> checkPostExitReclaimUse(e.target, stmt.span, "field read")
-                        is IrExpr.ConstructStructVal -> e.fieldValues.forEach { checkPostExitReclaimUse(it, stmt.span, "struct value") }
+                        is IrExpr.WrapNullable -> checkAtomRead(e.value, stmt.span, "nullable wrap")
+                        is IrExpr.IsNull -> checkAtomRead(e.operand, stmt.span, "null check")
+                        is IrExpr.UnwrapNullable -> checkAtomRead(e.operand, stmt.span, "nullable unwrap")
+                        is IrExpr.FieldGet -> checkAtomRead(e.target, stmt.span, "field read")
+                        is IrExpr.ConstructStructVal -> e.fieldValues.forEach { checkAtomRead(it, stmt.span, "struct value") }
                         is IrExpr.AddrOfLocal -> Unit
-                        is IrExpr.LoadCell -> checkPostExitReclaimUse(e.cell, stmt.span, "cell read")
-                        is IrExpr.StrUtf16Len -> checkPostExitReclaimUse(e.str, stmt.span, "string length")
-                        is IrExpr.StrByteLen -> checkPostExitReclaimUse(e.str, stmt.span, "string byte length")
+                        is IrExpr.LoadCell -> checkAtomRead(e.cell, stmt.span, "cell read")
+                        is IrExpr.StrUtf16Len -> checkAtomRead(e.str, stmt.span, "string length")
+                        is IrExpr.StrByteLen -> checkAtomRead(e.str, stmt.span, "string byte length")
                         is IrExpr.StrEq -> {
-                            checkPostExitReclaimUse(e.left, stmt.span, "string equality")
-                            checkPostExitReclaimUse(e.right, stmt.span, "string equality")
+                            checkAtomRead(e.left, stmt.span, "string equality")
+                            checkAtomRead(e.right, stmt.span, "string equality")
                         }
                         is IrExpr.SliceView -> {
-                            checkPostExitReclaimUse(e.array, stmt.span, "slice view")
-                            checkPostExitReclaimUse(e.length, stmt.span, "slice length")
+                            checkAtomRead(e.array, stmt.span, "slice view")
+                            checkAtomRead(e.length, stmt.span, "slice length")
                         }
                     }
                     val origs = exprOrigins(stmt.expr, st.pts, fn.id, stmt.tempId)
                     if (origs.isEmpty()) st.pts.remove("t:${stmt.tempId}")
                     else st.pts["t:${stmt.tempId}"] = LinkedHashSet(origs)
                     val expr = stmt.expr
+                    val outBids = LinkedHashSet<Int>()
+                    val outEpochs = LinkedHashSet<String>()
+                    if (isNonScalarType(stmt.type)) {
+                        when (expr) {
+                            is IrExpr.Atom -> {
+                                outBids.addAll(effectiveBorrowIds(expr.atom, st))
+                                outEpochs.addAll(copyEpochFromAtom(expr.atom, st))
+                            }
+                            is IrExpr.WrapNullable -> {
+                                outBids.addAll(effectiveBorrowIds(expr.value, st))
+                                outEpochs.addAll(copyEpochFromAtom(expr.value, st))
+                            }
+                            is IrExpr.UnwrapNullable -> {
+                                outBids.addAll(effectiveBorrowIds(expr.operand, st))
+                                outEpochs.addAll(copyEpochFromAtom(expr.operand, st))
+                            }
+                            is IrExpr.SliceView -> {
+                                outBids.addAll(effectiveBorrowIds(expr.array, st))
+                                outEpochs.addAll(copyEpochFromAtom(expr.array, st))
+                            }
+                            is IrExpr.FieldGet -> {
+                                outBids.addAll(effectiveBorrowIds(expr.target, st))
+                                outEpochs.addAll(copyEpochFromAtom(expr.target, st))
+                            }
+                            is IrExpr.LoadCell -> {
+                                outBids.addAll(effectiveBorrowIds(expr.cell, st))
+                                outEpochs.addAll(copyEpochFromAtom(expr.cell, st))
+                            }
+                            is IrExpr.ConstructStructVal -> {
+                                for (fv in expr.fieldValues) {
+                                    if (isNonScalarType(fv.type)) {
+                                        outBids.addAll(effectiveBorrowIds(fv, st))
+                                        outEpochs.addAll(copyEpochFromAtom(fv, st))
+                                    }
+                                }
+                                st.originSurrenderEpoch.remove("val:${fn.id}:t_${stmt.tempId}")
+                            }
+                            else -> Unit
+                        }
+                    }
+                    if (outBids.isEmpty()) st.borrowOriginIds.remove("t:${stmt.tempId}")
+                    else st.borrowOriginIds["t:${stmt.tempId}"] = outBids
+                    if (outEpochs.isEmpty()) st.varEpoch.remove("t:${stmt.tempId}")
+                    else st.varEpoch["t:${stmt.tempId}"] = outEpochs
+                    st.surrenderedVars.remove("t:${stmt.tempId}")
                     if (expr is IrExpr.Atom && isSurrendered(expr.atom, st)) {
                         st.mustSurrendered += "t:${stmt.tempId}"
                     } else {
@@ -551,21 +832,66 @@ internal object IrXmmVerifier {
                     }
                 }
                 is IrStmt.AssignTemp -> {
-                    checkPostExitReclaimUse(stmt.value, stmt.span, "temp assignment")
+                    val isSurrenderTransfer = pendingTransfer != null && stmt.value == pendingTransfer.targetAtom
+                    if (isSurrenderTransfer) {
+                        checkPostExitReclaimUse(stmt.value, stmt.span, "surrender transfer")
+                        checkPostEndBorrowUse(stmt.value, stmt.span, "surrender transfer")
+                    } else {
+                        checkAtomRead(stmt.value, stmt.span, "temp assignment")
+                    }
                     val origs = atomOrigins(stmt.value, st.pts)
                     if (origs.isEmpty()) st.pts.remove("t:${stmt.tempId}")
                     else st.pts["t:${stmt.tempId}"] = LinkedHashSet(origs)
-                    if (isSurrendered(stmt.value, st)) {
+                    val valBids = if (isNonScalarType(stmt.type)) effectiveBorrowIds(stmt.value, st) else emptySet()
+                    if (valBids.isEmpty()) st.borrowOriginIds.remove("t:${stmt.tempId}")
+                    else st.borrowOriginIds["t:${stmt.tempId}"] = LinkedHashSet(valBids)
+                    st.surrenderedVars.remove("t:${stmt.tempId}")
+                    if (isSurrenderTransfer) {
+                        st.varEpoch["t:${stmt.tempId}"] = linkedSetOf(pendingTransfer!!.token)
                         st.mustSurrendered += "t:${stmt.tempId}"
                     } else {
-                        st.mustSurrendered.remove("t:${stmt.tempId}")
+                        val valEpochs = copyEpochFromAtom(stmt.value, st)
+                        if (valEpochs.isEmpty()) st.varEpoch.remove("t:${stmt.tempId}")
+                        else st.varEpoch["t:${stmt.tempId}"] = valEpochs
+                        if (isSurrendered(stmt.value, st)) {
+                            st.mustSurrendered += "t:${stmt.tempId}"
+                        } else {
+                            st.mustSurrendered.remove("t:${stmt.tempId}")
+                        }
                     }
                 }
                 is IrStmt.StoreLocal -> {
-                    checkPostExitReclaimUse(stmt.value, stmt.span, "local store")
+                    checkAtomRead(stmt.value, stmt.span, "local store")
+                    st.mustInitializedLocals += stmt.localId
                     val origs = atomOrigins(stmt.value, st.pts)
                     if (origs.isEmpty()) st.pts.remove("l:${stmt.localId}")
                     else st.pts["l:${stmt.localId}"] = LinkedHashSet(origs)
+                    st.surrenderedVars.remove("l:${stmt.localId}")
+                    val valEpochs = copyEpochFromAtom(stmt.value, st)
+                    if (valEpochs.isEmpty()) st.varEpoch.remove("l:${stmt.localId}")
+                    else st.varEpoch["l:${stmt.localId}"] = valEpochs
+                    if (isNonScalarType(stmt.value.type) && stmt.value !is IrAtom.ConstNull) {
+                        val valBids = effectiveBorrowIds(stmt.value, st)
+                        if (valBids.isEmpty()) {
+                            st.borrowOriginIds.remove("l:${stmt.localId}")
+                        } else {
+                            st.borrowOriginIds["l:${stmt.localId}"] = LinkedHashSet(valBids)
+                            for (bid in valBids) {
+                                if (stmt.localId in st.borrowOuterLocals[bid].orEmpty()) {
+                                    report(
+                                        code = StorageDiagnosticCodes.BORROW_SCOPE_ESCAPE,
+                                        span = stmt.span,
+                                        summary = "Borrowed value from borrow #$bid escapes into outer local variable",
+                                        originDetail = "value is borrowed under borrow #$bid",
+                                        retentionDetail = "target local variable outlives borrow #$bid",
+                                        remediationHint = "Do not assign a borrowed reference into a variable declared outside borrow(...) { }.",
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        st.borrowOriginIds.remove("l:${stmt.localId}")
+                    }
                     if (isSurrendered(stmt.value, st)) {
                         st.mustSurrendered += "l:${stmt.localId}"
                     } else {
@@ -575,18 +901,21 @@ internal object IrXmmVerifier {
                 is IrStmt.StoreGlobal -> {
                     val gName = globalById[stmt.globalId]?.kotlinName ?: stmt.globalId
                     val sinkDesc = "global '$gName'"
+                    checkAtomRead(stmt.value, stmt.span, sinkDesc)
                     checkReclaimEscapeSink(stmt.value, stmt.span, sinkDesc)
                     checkBorrowEscapeSink(stmt.value, stmt.span, sinkDesc)
                     checkSurrenderRequired(stmt.value, stmt.span, sinkDesc)
+                    st.surrenderedVars.remove("g:${stmt.globalId}")
+                    st.originSurrenderEpoch.remove("global:${stmt.globalId}")
                 }
                 is IrStmt.ArraySet -> {
-                    checkPostExitReclaimUse(stmt.array, stmt.span, "array write")
-                    checkPostExitReclaimUse(stmt.index, stmt.span, "array index")
-                    checkPostExitReclaimUse(stmt.value, stmt.span, "array element write")
+                    checkAtomRead(stmt.array, stmt.span, "array write")
+                    checkAtomRead(stmt.index, stmt.span, "array index")
+                    checkAtomRead(stmt.value, stmt.span, "array element write")
                 }
                 is IrStmt.FieldSet -> {
-                    checkPostExitReclaimUse(stmt.target, stmt.span, "field write target")
-                    checkPostExitReclaimUse(stmt.value, stmt.span, "field write value")
+                    checkAtomRead(stmt.target, stmt.span, "field write target")
+                    checkAtomRead(stmt.value, stmt.span, "field write value")
                     val ownerOrigs = atomOrigins(stmt.target, st.pts)
                     val valOrigs = expandOrigins(atomOrigins(stmt.value, st.pts))
                     if (isNonScalarType(stmt.value.type)) {
@@ -609,22 +938,57 @@ internal object IrXmmVerifier {
                                 }
                             }
                         }
-                        if (ownerOrigs.any { it.startsWith("global:") || it.startsWith("param:") }) {
-                            checkBorrowEscapeSink(stmt.value, stmt.span, "outer struct field")
+                        if (stmt.value !is IrAtom.ConstNull) {
+                            val valBids = effectiveBorrowIds(stmt.value, st)
+                            if (valBids.isNotEmpty()) {
+                                for (ow in ownerOrigs) {
+                                    embeddedBorrowIds.getOrPut(ow) { LinkedHashSet() }.addAll(valBids)
+                                }
+                                for (bid in valBids) {
+                                    if (ownerOrigs.isEmpty() || ownerOrigs.any { ow -> bid !in allocBorrowScopes[ow].orEmpty() }) {
+                                        report(
+                                            code = StorageDiagnosticCodes.BORROW_SCOPE_ESCAPE,
+                                            span = stmt.span,
+                                            summary = "Borrowed value from borrow #$bid escapes into outer struct field",
+                                            originDetail = "value is borrowed under borrow #$bid",
+                                            retentionDetail = "target struct outlives borrow #$bid",
+                                            remediationHint = "Do not store a borrowed reference into a struct field that outlives borrow(...) { }.",
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
                 is IrStmt.StoreCell -> {
-                    checkPostExitReclaimUse(stmt.cell, stmt.span, "captured cell write")
-                    checkPostExitReclaimUse(stmt.value, stmt.span, "captured cell value")
+                    checkAtomRead(stmt.cell, stmt.span, "captured cell write")
+                    checkAtomRead(stmt.value, stmt.span, "captured cell value")
                     val cellOrigs = atomOrigins(stmt.cell, st.pts)
                     val valOrigs = expandOrigins(atomOrigins(stmt.value, st.pts))
+                    val valBids = if (isNonScalarType(stmt.value.type) && stmt.value !is IrAtom.ConstNull) {
+                        effectiveBorrowIds(stmt.value, st)
+                    } else {
+                        emptySet()
+                    }
+                    val valEpochs = copyEpochFromAtom(stmt.value, st)
                     val localCellPrefix = "localcell:${fn.id}:l"
                     for (co in cellOrigs) {
+                        if (valBids.isNotEmpty()) {
+                            embeddedBorrowIds.getOrPut(co) { LinkedHashSet() }.addAll(valBids)
+                        }
                         if (co.startsWith(localCellPrefix)) {
                             val lid = co.removePrefix(localCellPrefix).toIntOrNull()
-                            if (lid != null && valOrigs.isNotEmpty()) {
-                                st.pts.getOrPut("l:$lid") { LinkedHashSet() }.addAll(valOrigs)
+                            if (lid != null) {
+                                if (valOrigs.isNotEmpty()) {
+                                    st.pts.getOrPut("l:$lid") { LinkedHashSet() }.addAll(valOrigs)
+                                }
+                                st.surrenderedVars.remove("l:$lid")
+                                if (valBids.isNotEmpty()) {
+                                    st.borrowOriginIds.getOrPut("l:$lid") { LinkedHashSet() }.addAll(valBids)
+                                }
+                                if (valEpochs.isNotEmpty()) {
+                                    st.varEpoch.getOrPut("l:$lid") { LinkedHashSet() }.addAll(valEpochs)
+                                }
                             }
                         }
                     }
@@ -645,11 +1009,32 @@ internal object IrXmmVerifier {
                                 }
                             }
                         }
+                        for (bid in valBids) {
+                            val escapesCell = cellOrigs.isEmpty() || cellOrigs.any { co ->
+                                if (co.startsWith(localCellPrefix)) {
+                                    val lid = co.removePrefix(localCellPrefix).toIntOrNull()
+                                    lid == null || lid in st.borrowOuterLocals[bid].orEmpty() || bid !in allocBorrowScopes[co].orEmpty()
+                                } else {
+                                    bid !in allocBorrowScopes[co].orEmpty()
+                                }
+                            }
+                            if (escapesCell) {
+                                report(
+                                    code = StorageDiagnosticCodes.BORROW_SCOPE_ESCAPE,
+                                    span = stmt.span,
+                                    summary = "Borrowed value from borrow #$bid escapes into outer captured cell",
+                                    originDetail = "value is borrowed under borrow #$bid",
+                                    retentionDetail = "captured cell outlives borrow #$bid",
+                                    remediationHint = "Do not assign a borrowed reference into an outer captured variable.",
+                                )
+                            }
+                        }
                     }
                 }
                 is IrStmt.RegisterCallback -> {
                     val sinkDesc = "callback slot '${stmt.slotId}'"
                     for (ca in stmt.capturedAtoms) {
+                        checkAtomRead(ca, stmt.span, sinkDesc)
                         checkReclaimEscapeSink(ca, stmt.span, sinkDesc)
                         checkBorrowEscapeSink(ca, stmt.span, sinkDesc)
                         checkSurrenderRequired(ca, stmt.span, sinkDesc)
@@ -661,7 +1046,7 @@ internal object IrXmmVerifier {
                     val retained = retainedParamsByFn[stmt.targetFunctionId].orEmpty()
                     for (i in stmt.args.indices) {
                         val arg = stmt.args[i]
-                        checkPostExitReclaimUse(arg, stmt.span, "call '$calleeName'")
+                        checkAtomRead(arg, stmt.span, "call '$calleeName'")
                         if (i in retained) {
                             val sinkDesc = "retaining parameter #$i of '$calleeName'"
                             checkReclaimEscapeSink(arg, stmt.span, sinkDesc)
@@ -674,21 +1059,57 @@ internal object IrXmmVerifier {
                     val dest = stmt.destTempId
                     if (dest != null) {
                         val out = LinkedHashSet<String>()
+                        val retBids = LinkedHashSet<Int>()
+                        val retEpochs = LinkedHashSet<String>()
                         for (ra in returnAliasesByFn[stmt.targetFunctionId].orEmpty()) {
                             if (ra.startsWith("param:")) {
                                 val pIdx = ra.removePrefix("param:").toIntOrNull()
                                 if (pIdx != null) {
-                                    stmt.args.getOrNull(pIdx)?.let { out.addAll(atomOrigins(it, st.pts)) }
+                                    stmt.args.getOrNull(pIdx)?.let { arg ->
+                                        out.addAll(atomOrigins(arg, st.pts))
+                                        retBids.addAll(effectiveBorrowIds(arg, st))
+                                        retEpochs.addAll(copyEpochFromAtom(arg, st))
+                                    }
                                 }
                             } else if (ra.startsWith("global:")) {
                                 out += ra
                             }
                         }
                         if (out.isEmpty() && isNonScalarType(stmt.returnType)) {
-                            out += "callres:${fn.id}:b${blkId}_s$stmtIdx"
+                            val callOrigin = "callres:${fn.id}:b${blkId}_s$stmtIdx"
+                            out += callOrigin
+                            // C10: Attach active reclaim scopes to fresh CALLER_SLOT / non-scalar returns,
+                            // except when this call is the direct independent final return expression immediately
+                            // exiting a single reclaim scope (e.g. `val cfg = reclaim { val j = parse(); buildConfig(j) }`).
+                            val immediatelyExitsScopeId: Int? = when (val next = blk.statements.getOrNull(stmtIdx + 1)) {
+                                is IrStmt.ExitReclaimScope -> next.scopeId
+                                is IrStmt.AssignTemp -> if (next.value is IrAtom.TempRef && next.value.tempId == dest) {
+                                    (blk.statements.getOrNull(stmtIdx + 2) as? IrStmt.ExitReclaimScope)?.scopeId
+                                } else {
+                                    null
+                                }
+                                else -> null
+                            }
+                            val attachedReclaim = if (immediatelyExitsScopeId != null) {
+                                st.mayActiveReclaim.filter { it != immediatelyExitsScopeId }
+                            } else {
+                                st.mayActiveReclaim
+                            }
+                            if (attachedReclaim.isNotEmpty()) {
+                                allocReclaimScopes.getOrPut(callOrigin) { LinkedHashSet() }.addAll(attachedReclaim)
+                            }
+                            if (st.mayActiveBorrows.isNotEmpty()) {
+                                allocBorrowScopes.getOrPut(callOrigin) { LinkedHashSet() }.addAll(st.mayActiveBorrows.keys)
+                            }
+                            st.originSurrenderEpoch.remove(callOrigin)
                         }
                         if (out.isEmpty()) st.pts.remove("t:$dest")
                         else st.pts["t:$dest"] = out
+                        if (retBids.isEmpty()) st.borrowOriginIds.remove("t:$dest")
+                        else st.borrowOriginIds["t:$dest"] = retBids
+                        if (retEpochs.isEmpty()) st.varEpoch.remove("t:$dest")
+                        else st.varEpoch["t:$dest"] = retEpochs
+                        st.surrenderedVars.remove("t:$dest")
                         st.mustSurrendered.remove("t:$dest")
                     }
                 }
@@ -696,7 +1117,7 @@ internal object IrXmmVerifier {
                     val contract = contracts[stmt.intrinsicId]
                     for (i in stmt.args.indices) {
                         val arg = stmt.args[i]
-                        checkPostExitReclaimUse(arg, stmt.span, "intrinsic '${stmt.intrinsicId}'")
+                        checkAtomRead(arg, stmt.span, "intrinsic '${stmt.intrinsicId}'")
                         val mode = contract?.paramModes?.getOrNull(i) ?: ParamAccessMode.READ
                         val isRetaining = (contract != null && i in contract.retainedParamIndices) ||
                             mode == ParamAccessMode.RETAIN || mode == ParamAccessMode.PINNED_DMA
@@ -712,10 +1133,21 @@ internal object IrXmmVerifier {
                     val dest = stmt.destTempId
                     if (dest != null) {
                         if (isNonScalarType(stmt.returnType)) {
-                            st.pts["t:$dest"] = linkedSetOf("intrres:${fn.id}:b${blkId}_s$stmtIdx")
+                            val intrOrigin = "intrres:${fn.id}:b${blkId}_s$stmtIdx"
+                            st.pts["t:$dest"] = linkedSetOf(intrOrigin)
+                            if (st.mayActiveReclaim.isNotEmpty()) {
+                                allocReclaimScopes.getOrPut(intrOrigin) { LinkedHashSet() }.addAll(st.mayActiveReclaim)
+                            }
+                            if (st.mayActiveBorrows.isNotEmpty()) {
+                                allocBorrowScopes.getOrPut(intrOrigin) { LinkedHashSet() }.addAll(st.mayActiveBorrows.keys)
+                            }
+                            st.originSurrenderEpoch.remove(intrOrigin)
                         } else {
                             st.pts.remove("t:$dest")
                         }
+                        st.borrowOriginIds.remove("t:$dest")
+                        st.varEpoch.remove("t:$dest")
+                        st.surrenderedVars.remove("t:$dest")
                         st.mustSurrendered.remove("t:$dest")
                     }
                 }
@@ -736,7 +1168,7 @@ internal object IrXmmVerifier {
                 val curIn = inState[blk.id] ?: continue
                 val st = curIn.deepCopy()
                 for ((idx, stmt) in blk.statements.withIndex()) {
-                    stepStmt(blk.id, idx, stmt, st, emitDiags = false, emittedKeys = dummyDedup)
+                    stepStmt(blk, idx, stmt, st, emitDiags = false, emittedKeys = dummyDedup)
                 }
                 for (sId in succs[blk.id].orEmpty()) {
                     if (sId !in blockById) continue
@@ -757,7 +1189,7 @@ internal object IrXmmVerifier {
             val curIn = inState[blk.id] ?: continue
             val st = curIn.deepCopy()
             for ((idx, stmt) in blk.statements.withIndex()) {
-                stepStmt(blk.id, idx, stmt, st, emitDiags = true, emittedKeys = emittedKeys)
+                stepStmt(blk, idx, stmt, st, emitDiags = true, emittedKeys = emittedKeys)
             }
             when (val term = blk.terminator) {
                 is IrTerminator.Return -> {
@@ -783,19 +1215,59 @@ internal object IrXmmVerifier {
                             }
                         }
                         if (isNonScalarType(rv.type) && rv !is IrAtom.ConstNull) {
-                            val bid = matchingActiveBorrow(rv, st)
-                            if (bid != null) {
+                            val bids = effectiveBorrowIds(rv, st)
+                            if (bids.isNotEmpty()) {
+                                val bid = bids.first()
                                 val dedupKey = "${StorageDiagnosticCodes.BORROW_SCOPE_ESCAPE}|${term.span.file}:${term.span.line}:${term.span.col}|return:$bid"
                                 if (emittedKeys.add(dedupKey)) {
                                     diagnostics += StorageDiagnostic(
                                         code = StorageDiagnosticCodes.BORROW_SCOPE_ESCAPE,
                                         span = term.span,
                                         summary = "Borrowed value from borrow #$bid cannot escape via function return",
-                                        originDetail = "value is actively borrowed under borrow #$bid",
+                                        originDetail = "value is borrowed under borrow #$bid",
                                         retentionDetail = "returning from '${fn.kotlinName}' outlives borrow #$bid",
                                         callPath = callPath,
-                                        remediationHint = "Do not return a borrowed reference from inside borrow(...) { }.",
+                                        remediationHint = "Do not return a borrowed reference from inside or after borrow(...) { }.",
                                     )
+                                }
+                            }
+                            if (rv !is IrAtom.ConstStr) {
+                                val rvKey = atomKey(rv)
+                                if (rvKey != null && rvKey in st.surrenderedVars) {
+                                    val dedupKey = "${StorageDiagnosticCodes.USE_AFTER_SURRENDER}|${term.span.file}:${term.span.line}:${term.span.col}|return:$rvKey"
+                                    if (emittedKeys.add(dedupKey)) {
+                                        diagnostics += StorageDiagnostic(
+                                            code = StorageDiagnosticCodes.USE_AFTER_SURRENDER,
+                                            span = term.span,
+                                            summary = "Surrendered value '$rvKey' cannot be returned after surrender",
+                                            originDetail = "ownership of '$rvKey' was previously surrendered",
+                                            retentionDetail = "returned from '${fn.kotlinName}' without intervening reassignment",
+                                            callPath = callPath,
+                                            remediationHint = "Return the transferred value from surrender(...) or reassign before returning.",
+                                        )
+                                    }
+                                } else {
+                                    val heldEpochs = if (rvKey != null) st.varEpoch[rvKey].orEmpty() else emptySet()
+                                    for (o in expandOrigins(atomOrigins(rv, st.pts))) {
+                                        if (o.startsWith("conststr:")) continue
+                                        val activeEpochs = st.originSurrenderEpoch[o]
+                                        if (!activeEpochs.isNullOrEmpty() && activeEpochs.any { it !in heldEpochs }) {
+                                            val dedupKey = "${StorageDiagnosticCodes.SURRENDER_WITH_LIVE_ALIAS}|${term.span.file}:${term.span.line}:${term.span.col}|return:$o"
+                                            if (emittedKeys.add(dedupKey)) {
+                                                diagnostics += StorageDiagnostic(
+                                                    code = StorageDiagnosticCodes.SURRENDER_WITH_LIVE_ALIAS,
+                                                    span = term.span,
+                                                    summary = "Live alias referencing surrendered storage '$o' cannot be returned",
+                                                    originDetail = "storage '$o' was surrendered through another binding",
+                                                    retentionDetail = "pre-surrender alias returned from '${fn.kotlinName}'",
+                                                    callPath = callPath,
+                                                    remediationHint = "Eliminate live aliases before calling surrender(...).",
+                                                    siteId = if (o.startsWith("alloc:") || o.startsWith("structalloc:") || o.startsWith("sbuf:")) o else null,
+                                                )
+                                            }
+                                            break
+                                        }
+                                    }
                                 }
                             }
                         }

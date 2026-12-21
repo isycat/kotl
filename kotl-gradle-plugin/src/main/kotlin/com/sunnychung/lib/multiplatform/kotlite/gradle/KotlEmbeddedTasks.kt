@@ -3,6 +3,7 @@ package com.sunnychung.lib.multiplatform.kotlite.gradle
 import com.sunnychung.lib.multiplatform.kotlite.board.esp32.Esp32C3BoardProfile
 import com.sunnychung.lib.multiplatform.kotlite.board.esp32.Esp32C6BoardProfile
 import com.sunnychung.lib.multiplatform.kotlite.board.esp32.Esp32ComponentBuilder
+import com.sunnychung.lib.multiplatform.kotlite.board.esp32.EspIdfTaskStackBudget
 import com.sunnychung.lib.multiplatform.kotlite.board.pico.BoardTargetDefinition
 import com.sunnychung.lib.multiplatform.kotlite.board.pico.EvidenceScope
 import com.sunnychung.lib.multiplatform.kotlite.board.pico.PicoFirmwareBuilder
@@ -87,6 +88,18 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
     @get:Input
     @get:Optional
     abstract val applicationRamBytesLimit: Property<Long>
+
+    @get:Input
+    @get:Optional
+    abstract val allowRecursion: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val allowExceptions: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val allowFloatingPoint: Property<Boolean>
 
     @get:Input
     @get:Optional
@@ -236,18 +249,52 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
             cache = cache,
             metrics = metrics,
         )
-        if (localMod.files.isEmpty()) {
-            throw GradleException(
-                "No Kotlin source files found for RP2040 build of '${moduleCoordinates.get()}'"
-            )
-        }
-
-        val baseProfile = when (targetProfileKind.orNull?.lowercase(Locale.ROOT) ?: "rp2040") {
+        val profileKind = targetProfileKind.orNull?.lowercase(Locale.ROOT) ?: "rp2040"
+        val isRp2040 = profileKind == "rp2040"
+        val baseProfile = when (profileKind) {
             "rp2040" -> Rp2040BoardProfile.DEFINITION
             "rp2350-arm", "rp2350" -> Rp2350ArmBoardProfile.DEFINITION
             "rp2350-riscv" -> Rp2350RiscvBoardProfile.DEFINITION
             else -> throw GradleException("Unknown Pico targetProfileKind '${targetProfileKind.orNull}' (expected rp2040, rp2350-arm, or rp2350-riscv)")
         }
+        val chipLabel = baseProfile.chip
+        val evidenceFileName = if (isRp2040) {
+            "rp2040-qualification-evidence.yaml"
+        } else {
+            "${baseProfile.boardId}-qualification-evidence.yaml"
+        }
+        val evidenceKind = if (isRp2040) {
+            "kotl-rp2040-qualification-evidence"
+        } else {
+            "kotl-${baseProfile.boardId}-qualification-evidence"
+        }
+
+        // H5: Enforce embedded feature policy fail-closed before compiling
+        if (allowFloatingPoint.orNull == true && baseProfile.noFloat) {
+            throw GradleException(
+                "Configured features.floatingPoint = true is forbidden on no-float embedded target '${baseProfile.boardId}' ($chipLabel); " +
+                    "floating-point arithmetic is disabled on strict no-float targets."
+            )
+        }
+        if (allowRecursion.orNull == true) {
+            throw GradleException(
+                "Configured features.recursion = true is forbidden on strict bounded-stack embedded target '${baseProfile.boardId}' ($chipLabel); " +
+                    "Phase 6 bounded-stack verification forbids unbounded recursion (use 'tailrec' for verified constant-stack loops)."
+            )
+        }
+        if (allowExceptions.orNull == true) {
+            throw GradleException(
+                "Configured features.exceptions = true is forbidden on strict bounded-stack embedded target '${baseProfile.boardId}' ($chipLabel); " +
+                    "Phase 6 bounded-stack verification forbids unwound exceptions and dynamic exception objects."
+            )
+        }
+
+        if (localMod.files.isEmpty()) {
+            throw GradleException(
+                "No Kotlin source files found for $chipLabel build of '${moduleCoordinates.get()}'"
+            )
+        }
+
         val customStack = stackBytesLimit.orNull
         if (customStack != null && (customStack <= 0L || customStack > baseProfile.mainStackReservationBytes)) {
             throw GradleException(
@@ -269,7 +316,7 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
                 baseProfile.boardReservedRamBytes
             },
         )
-        val parsedScope = parseEvidenceScope(evidenceScope.get())
+        val parsedScope = parseEvidenceScope(evidenceScope.get(), chipLabel)
         val extComponents = excludedExternalComponents.get()
         val extPrefixes = excludedExternalSymbolPrefixes.get()
 
@@ -281,18 +328,18 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
                 excludedExternalSymbolPrefixes = extPrefixes,
             )
         } catch (e: IllegalArgumentException) {
-            throw GradleException("Invalid RP2040 post-link policy: ${e.message}", e)
+            throw GradleException("Invalid $chipLabel post-link policy: ${e.message}", e)
         }
         if (parsedScope == EvidenceScope.APPLICATION_ONLY && extComponents.isEmpty()) {
             throw GradleException(
-                "RP2040 evidenceScope 'application-only' requires non-empty excludedExternalComponents"
+                "$chipLabel evidenceScope 'application-only' requires non-empty excludedExternalComponents"
             )
         }
         if (parsedScope == EvidenceScope.WHOLE_IMAGE_STRICT &&
             (extComponents.isNotEmpty() || extPrefixes.isNotEmpty())
         ) {
             throw GradleException(
-                "RP2040 evidenceScope 'whole-image-strict' forbids excludedExternalComponents / excludedExternalSymbolPrefixes"
+                "$chipLabel evidenceScope 'whole-image-strict' forbids excludedExternalComponents / excludedExternalSymbolPrefixes"
             )
         }
 
@@ -300,7 +347,7 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
             verifyHints = verifyManifestHints.get(),
             failOnIntegrityMismatch = failOnManifestIntegrityMismatch.get(),
         )
-        val modules = prepareEmbeddedModules(localMod, depModules, profile, hintPolicy)
+        val modules = EmbeddedModulePreparer.prepareEmbeddedModules(localMod, depModules, profile, hintPolicy)
 
         val outDirFile = outputDir.get().asFile
         if (outDirFile.exists()) {
@@ -324,7 +371,7 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
                 memoryExplicitness = xmmPolicy,
             )
         } catch (e: RuntimeException) {
-            throw GradleException("RP2040 firmware build failed: ${e.message}", e)
+            throw GradleException("$chipLabel firmware build failed: ${e.message}", e)
         }
 
         fun purgeUnverifiedArtifacts() {
@@ -335,7 +382,7 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
                 "kotl_app.map",
                 "kotl_pico_runtime.o",
                 "pico-build-report.yaml",
-                "rp2040-qualification-evidence.yaml",
+                evidenceFileName,
             ).forEach { File(outDirFile, it).delete() }
         }
 
@@ -358,7 +405,7 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
             storageRes.requirePassed()
         } catch (e: StorageVerificationException) {
             purgeUnverifiedArtifacts()
-            throw GradleException("RP2040 storage analysis failed:\n${e.message}", e)
+            throw GradleException("$chipLabel storage analysis failed:\n${e.message}", e)
         }
 
         val validationRes = StoragePlanValidator.validate(
@@ -373,16 +420,17 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
             validationRes.requireValid()
         } catch (e: StorageVerificationException) {
             purgeUnverifiedArtifacts()
-            throw GradleException("RP2040 storage plan validation failed:\n${e.message}", e)
+            throw GradleException("$chipLabel storage plan validation failed:\n${e.message}", e)
         }
 
         val tier1 = fw.tier1
         if (tier1 == null && requireTier1PostLink.get()) {
             purgeUnverifiedArtifacts()
+            val targetDslName = if (isRp2040) "rp2040" else "rp2350"
             throw GradleException(
-                "RP2040 strict qualification requires Tier 1 Clang + ld.lld post-link verification, " +
+                "$chipLabel strict qualification requires Tier 1 Clang + ld.lld post-link verification, " +
                     "but no Clang/ld.lld toolchain was discovered on this host. " +
-                    "(Set kotl.embedded.rp2040.requireTier1PostLink.set(false) only for non-qualifying C emission.)"
+                    "(Set kotl.embedded.$targetDslName.requireTier1PostLink.set(false) only for non-qualifying C emission.)"
             )
         }
         var tier1Verified = false
@@ -409,7 +457,7 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
                 postLink.requireVerified()
             } catch (e: StorageVerificationException) {
                 purgeUnverifiedArtifacts()
-                throw GradleException("RP2040 post-link verification failed:\n${e.message}", e)
+                throw GradleException("$chipLabel post-link verification failed:\n${e.message}", e)
             }
             tier1Verified = true
         }
@@ -419,7 +467,7 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
         val pinningPolicy = if (requireLockOrDigests.get()) "locked-or-digest-pinned" else "standard"
         val evidenceNode = YamlVal.Map.of(
             "format" to YamlVal.Num(1),
-            "kind" to YamlVal.Str("kotl-rp2040-qualification-evidence"),
+            "kind" to YamlVal.Str(evidenceKind),
             "board_id" to YamlVal.Str(profile.boardId),
             "profile_sha256" to YamlVal.Str(profile.profileSha256),
             "contracts_sha256" to YamlVal.Str(plan.contractsFingerprint),
@@ -432,28 +480,29 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
             "tier2_status" to YamlVal.Str(fw.tier2.status),
         )
         LocalIndexCache.writeBytesAtomically(
-            File(outDirFile, "rp2040-qualification-evidence.yaml"),
+            File(outDirFile, evidenceFileName),
             Yaml12Writer.emitBytes(evidenceNode),
         )
     }
 
-    private fun parseEvidenceScope(raw: String): EvidenceScope = when (raw.trim().lowercase(Locale.ROOT)) {
+    private fun parseEvidenceScope(raw: String, chipLabel: String): EvidenceScope = when (raw.trim().lowercase(Locale.ROOT)) {
         EvidenceScope.WHOLE_IMAGE_STRICT.wireValue -> EvidenceScope.WHOLE_IMAGE_STRICT
         EvidenceScope.APPLICATION_ONLY.wireValue -> EvidenceScope.APPLICATION_ONLY
         else -> throw GradleException(
-            "Unsupported RP2040 evidenceScope '$raw'; expected '${EvidenceScope.WHOLE_IMAGE_STRICT.wireValue}' " +
+            "Unsupported $chipLabel evidenceScope '$raw'; expected '${EvidenceScope.WHOLE_IMAGE_STRICT.wireValue}' " +
                 "or '${EvidenceScope.APPLICATION_ONLY.wireValue}'"
         )
     }
+}
 
-    /**
-     * Converts resolved modules into deterministic [ModuleUnit]s for [PicoFirmwareBuilder].
-     * When external/project dependencies exist, runs [ReachabilityVerifier.verifyConsumption] in
-     * [VerificationMode.SELECTIVE] (with temporary check-only board intrinsic stubs scoped cleanly
-     * against consumer declarations) so unused JVM-only dependency declarations are excluded while
-     * preserving original line numbers.
-     */
-    private fun prepareEmbeddedModules(
+/**
+ * Shared embedded dependency preparation enforcing [ReachabilityVerifier.verifyConsumption] and
+ * [ManifestHintPolicy] across RP2040, RP2350, ESP32-C3, and ESP32-C6 targets.
+ */
+internal object EmbeddedModulePreparer {
+    private const val BOARD_STUB_MODULE_ID: String = ":kotl-embedded-board-stubs"
+
+    fun prepareEmbeddedModules(
         localMod: IndexedModuleInput,
         depModules: List<IndexedModuleInput>,
         profile: BoardTargetDefinition,
@@ -527,7 +576,7 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
                 val code = lines.joinToString("\n") + "\n"
                 val bytes = code.toByteArray(Charsets.UTF_8)
                 stubEntries += SourceFileEntry(
-                    path = "kotl_rp2040_stubs/BoardStubs${stubIndex++}.kt",
+                    path = "kotl_embedded_stubs/BoardStubs${stubIndex++}.kt",
                     sourceSet = "main",
                     bytes = bytes,
                     text = code,
@@ -545,10 +594,10 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
             val stubArchiveSha = ManifestHashes.sha256Hex(stubEntries.joinToString("|") { "${it.path}:${it.sha256}" })
             val stubModule = IndexedModuleInput(
                 moduleId = BOARD_STUB_MODULE_ID,
-                variant = "rp2040-board-stubs",
+                variant = "${profile.boardId}-board-stubs",
                 archiveSha256 = stubArchiveSha,
                 sourceSets = listOf("main"),
-                selectionReason = "rp2040-board-intrinsics",
+                selectionReason = "${profile.boardId}-board-intrinsics",
                 dependencies = emptyList(),
                 files = stubEntries,
                 scannedFiles = scannedStubs,
@@ -576,7 +625,7 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
         if (!verification.success || approvedBundle == null) {
             val details = verification.diagnostics.joinToString("\n  - ") { it.format() }
             throw GradleException(
-                "RP2040 selective dependency verification failed for '${localMod.moduleId}':\n  - $details"
+                "${profile.chip} selective dependency verification failed for '${localMod.moduleId}':\n  - $details"
             )
         }
         return approvedBundle.toModuleUnits()
@@ -601,10 +650,6 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
             else -> " {}"
         }
         return "fun ${contract.kotlinName}($params)$retSuffix"
-    }
-
-    companion object {
-        private const val BOARD_STUB_MODULE_ID: String = ":kotl-rp2040-board-stubs"
     }
 }
 
@@ -931,6 +976,14 @@ abstract class BuildKotlEsp32Task : DefaultTask() {
 
     @get:Input
     @get:Optional
+    abstract val stackBytesLimit: Property<Long>
+
+    @get:Input
+    @get:Optional
+    abstract val applicationRamBytesLimit: Property<Long>
+
+    @get:Input
+    @get:Optional
     abstract val requireExplicitReclaim: Property<Boolean>
 
     @get:Input
@@ -992,29 +1045,44 @@ abstract class BuildKotlEsp32Task : DefaultTask() {
         if (localMod.files.isEmpty()) {
             throw GradleException("No Kotlin source files found for ${chipKind.get()} build of '${moduleCoordinates.get()}'")
         }
-        val profile = when (chipKind.get().lowercase(Locale.ROOT)) {
+        val baseProfile = when (chipKind.get().lowercase(Locale.ROOT)) {
             "esp32c3", "esp32-c3" -> Esp32C3BoardProfile.DEFINITION
             "esp32c6", "esp32-c6" -> Esp32C6BoardProfile.DEFINITION
             else -> throw GradleException("Unsupported ESP32 chipKind '${chipKind.get()}' (expected esp32c3 or esp32c6)")
         }
-        val modules = buildList {
-            for (dep in depModules) {
-                add(
-                    ModuleUnit(
-                        moduleId = dep.moduleId,
-                        dependencies = dep.dependencies,
-                        sources = dep.files.map { SourceUnit(it.path, it.text) },
-                    ),
+        val usableSram = baseProfile.sramSizeBytes - baseProfile.boardReservedRamBytes
+        val customStack = stackBytesLimit.orNull
+        if (customStack != null && (
+                customStack <= 0L ||
+                    customStack < EspIdfTaskStackBudget.MINIMUM_TASK_STACK_BYTES ||
+                    customStack > usableSram ||
+                    (customStack % baseProfile.stackAlignmentBytes) != 0L
                 )
-            }
-            add(
-                ModuleUnit(
-                    moduleId = localMod.moduleId,
-                    dependencies = localMod.dependencies,
-                    sources = localMod.files.map { SourceUnit(it.path, it.text) },
-                ),
+        ) {
+            throw GradleException(
+                "Configured limits.stackBytes ($customStack B) must be ${baseProfile.stackAlignmentBytes}-byte aligned " +
+                    "and in ${EspIdfTaskStackBudget.MINIMUM_TASK_STACK_BYTES}..$usableSram B for ${baseProfile.boardId}"
             )
         }
+        val customAppRam = applicationRamBytesLimit.orNull
+        if (customAppRam != null && (customAppRam <= 0L || customAppRam > usableSram)) {
+            throw GradleException(
+                "Configured limits.applicationRamBytes ($customAppRam B) must be in 1..$usableSram B for ${baseProfile.boardId}"
+            )
+        }
+        val profile = baseProfile.copy(
+            mainStackReservationBytes = customStack ?: baseProfile.mainStackReservationBytes,
+            boardReservedRamBytes = if (customAppRam != null) {
+                baseProfile.sramSizeBytes - customAppRam
+            } else {
+                baseProfile.boardReservedRamBytes
+            },
+        )
+        val hintPolicy = ManifestHintPolicy(
+            verifyHints = verifyManifestHints.get(),
+            failOnIntegrityMismatch = failOnManifestIntegrityMismatch.get(),
+        )
+        val modules = EmbeddedModulePreparer.prepareEmbeddedModules(localMod, depModules, profile, hintPolicy)
         val outDirFile = outputDir.get().asFile
         if (outDirFile.exists()) {
             outDirFile.listFiles()?.forEach { it.deleteRecursively() }
@@ -1034,6 +1102,7 @@ abstract class BuildKotlEsp32Task : DefaultTask() {
                 toolchains = ToolchainDiscovery.discover(),
                 taskPriority = taskPriority.get(),
                 boundedQueueCapacity = boundedQueueCapacity.get(),
+                configuredTaskStackBytes = customStack,
                 requireTier1PostLink = requireTier1PostLink.get(),
                 profile = profile,
                 emitStandaloneIdfProject = emitStandaloneIdfProject.get(),

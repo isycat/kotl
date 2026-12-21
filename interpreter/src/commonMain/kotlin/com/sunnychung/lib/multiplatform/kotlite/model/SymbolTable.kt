@@ -652,6 +652,52 @@ open class SymbolTable(
         return rs.builtinResolvers.getOrPut(clazz, make)
     }
 
+    /**
+     * Returns true if [type] or any of its nested type arguments (including function-type
+     * receiver, parameter, and return types) resolves through an active type parameter or
+     * user typealias visible from this scope.
+     */
+    internal fun containsScopedTypeParamOrAlias(type: TypeNode): Boolean {
+        val rs = rootState
+        if (!hasCustomAliasLookup && rs != null && !rs.hasAnyTypeAliasDeclared && !rs.hasAnyUserTypeAliasDeclared) {
+            return false
+        }
+        fun check(t: TypeNode): Boolean {
+            if (t is FunctionTypeNode) {
+                if (t.receiverType != null && check(t.receiverType)) return true
+                t.parameterTypes?.forEach { if (check(it)) return true }
+                if (t.returnType != null && check(t.returnType)) return true
+                return false
+            }
+            val name = t.name
+            if (name != "*" && name != "<Repeated>" && name != TypeNode.IGNORE.name) {
+                if (hasAnyAliasForName(name) || hasAnyAliasForName("$name?")) return true
+                val ref = t.transformedRefName
+                if (ref != null && ref != name && (hasAnyAliasForName(ref) || hasAnyAliasForName("$ref?"))) return true
+            }
+            val args = t.arguments
+            if (args != null) {
+                for (i in args.indices) {
+                    if (check(args[i])) return true
+                }
+            }
+            return false
+        }
+        return check(type)
+    }
+
+    internal fun containsScopedTypeParamOrAlias(typeArguments: List<TypeNode>?): Boolean {
+        if (typeArguments.isNullOrEmpty()) return false
+        val rs = rootState
+        if (!hasCustomAliasLookup && rs != null && !rs.hasAnyTypeAliasDeclared && !rs.hasAnyUserTypeAliasDeclared) {
+            return false
+        }
+        for (i in typeArguments.indices) {
+            if (containsScopedTypeParamOrAlias(typeArguments[i])) return true
+        }
+        return false
+    }
+
     /** Cached resolver for `(clazz, typeArguments)` on the root scope once the type cache is open. */
     internal fun parameterizedResolver(
         clazz: ClassDefinition,
@@ -659,7 +705,7 @@ open class SymbolTable(
         make: () -> ClassMemberResolver,
     ): ClassMemberResolver {
         val rs = rootState ?: return make()
-        if (!rs.isTypeCacheOpen) return make()
+        if (!rs.isTypeCacheOpen || containsScopedTypeParamOrAlias(typeArguments)) return make()
         return rs.parameterizedResolvers.getOrPut(ResolverCacheKey(clazz, typeArguments), make)
     }
 

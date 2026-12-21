@@ -70,17 +70,45 @@ jobs:
       - name: Install ARM & CMake toolchains
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build python3 git gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+          sudo apt-get install -y build-essential cmake ninja-build python3 git pkg-config libusb-1.0-0-dev gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
       - name: Install official Raspberry Pi Pico RISC-V Hazard3 toolchain
         if: matrix.platform == 'rp2350-riscv'
         run: |
+          set -euo pipefail
           mkdir -p /tmp/pico-riscv
-          curl -fsSL -o /tmp/pico-riscv/riscv.tar.gz \
-            https://github.com/raspberrypi/pico-sdk-tools/releases/download/v2.1.0-0/riscv-toolchain-14-x64-lin.tar.gz || \
-          curl -fsSL -o /tmp/pico-riscv/riscv.tar.gz \
-            https://github.com/raspberrypi/pico-sdk-tools/releases/download/v2.0.0-5/riscv-toolchain-14-x64-lin.tar.gz
+          if ! curl -fsSL -o /tmp/pico-riscv/riscv.tar.gz \
+            https://github.com/raspberrypi/pico-sdk-tools/releases/download/v2.1.0-0/riscv-toolchain-14-x86_64-lin.tar.gz && \
+            ! curl -fsSL -o /tmp/pico-riscv/riscv.tar.gz \
+            https://github.com/raspberrypi/pico-sdk-tools/releases/download/v2.0.0-5/riscv-toolchain-14-x86_64-lin.tar.gz; then
+            RV_URL="$(python3 - <<'PY'
+          import json, re, urllib.request
+          for api_url in (
+              "https://api.github.com/repos/raspberrypi/pico-sdk-tools/releases/latest",
+              "https://api.github.com/repos/raspberrypi/pico-sdk-tools/releases?per_page=10",
+          ):
+              req = urllib.request.Request(
+                  api_url,
+                  headers={"Accept": "application/vnd.github+json", "User-Agent": "kotl-ci"},
+              )
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  payload = json.loads(resp.read().decode("utf-8"))
+              releases = payload if isinstance(payload, list) else [payload]
+              for rel in releases:
+                  for asset in rel.get("assets", []):
+                      if re.match(r"^riscv-toolchain-.*-x86_64-lin\.tar\.gz$", asset.get("name", "")):
+                          print(asset["browser_download_url"])
+                          raise SystemExit(0)
+          raise SystemExit("No x86_64 Linux riscv-toolchain tarball found in raspberrypi/pico-sdk-tools releases")
+          PY
+          )"
+            curl -fsSL -o /tmp/pico-riscv/riscv.tar.gz "$RV_URL"
+          fi
           tar -xzf /tmp/pico-riscv/riscv.tar.gz -C /tmp/pico-riscv
-          RV_BIN="$(dirname "$(find /tmp/pico-riscv -name 'riscv32-corev-elf-gcc' -o -name 'riscv32-unknown-elf-gcc' | head -n 1)")"
+          RV_GCC="$(find /tmp/pico-riscv \( -type f -o -type l \) -name 'riscv32-*-elf-gcc' | head -n 1)"
+          test -n "$RV_GCC"
+          RV_BIN="$(dirname "$RV_GCC")"
+          echo "Found RISC-V GCC: $RV_GCC"
+          "$RV_GCC" --version
           echo "$RV_BIN" >> "$GITHUB_PATH"
           echo "PICO_TOOLCHAIN_PATH=$(dirname "$RV_BIN")" >> "$GITHUB_ENV"
       - name: Checkout official Raspberry Pi Pico SDK 2.1.0
@@ -106,10 +134,27 @@ jobs:
           with open("build-tier2/kotl_app.uf2", "rb") as f:
               data = f.read()
           assert len(data) > 0 and len(data) % 512 == 0, f"Bad UF2 size {len(data)}"
-          m0, m1, flags, addr, psz, bno, nblk, fam = struct.unpack_from("<8I", data, 0)
-          mend, = struct.unpack_from("<I", data, 508)
-          assert m0 == 0x0A324655 and m1 == 0x9E5D5157 and mend == 0x0AB16F30
-          print(f"VERIFIED Tier 2 UF2: blocks={nblk} addr=0x{addr:08x} family=0x{fam:08x}")
+          expected_fam = int("${{ matrix.expected_uf2_family }}", 16)
+          RP2XXX_ABSOLUTE = 0xE48BFF57
+          total_blocks = len(data) // 512
+          families = {}
+          app_addr = None
+          app_blocks = 0
+          for i in range(total_blocks):
+              off = i * 512
+              m0, m1, flags, addr, psz, bno, nblk, fam = struct.unpack_from("<8I", data, off)
+              mend, = struct.unpack_from("<I", data, off + 508)
+              assert m0 == 0x0A324655 and m1 == 0x9E5D5157 and mend == 0x0AB16F30, f"Bad UF2 magic at block {i}"
+              families[fam] = families.get(fam, 0) + 1
+              if fam == expected_fam:
+                  if app_addr is None:
+                      app_addr = addr
+                  app_blocks += 1
+          unexpected = {hex(k) for k in families if k not in (expected_fam, RP2XXX_ABSOLUTE)}
+          assert not unexpected, f"Unexpected UF2 family IDs {unexpected} (expected 0x{expected_fam:08x})"
+          assert app_blocks > 0, f"Missing expected UF2 family 0x{expected_fam:08x}; found {[hex(k) for k in families]}"
+          fam_summary = ", ".join(f"0x{k:08x}:{v}" for k, v in families.items())
+          print(f"VERIFIED Tier 2 UF2: total_blocks={total_blocks} app_blocks={app_blocks} addr=0x{app_addr:08x} family=0x{expected_fam:08x} ({fam_summary})")
           PY
       - uses: actions/upload-artifact@v4
         with:
@@ -117,7 +162,7 @@ jobs:
           path: |
             embedded-ci-export/${{ matrix.dir }}/build-tier2/kotl_app.elf
             embedded-ci-export/${{ matrix.dir }}/build-tier2/kotl_app.uf2
-            embedded-ci-export/${{ matrix.dir }}/build-tier2/kotl_app.map
+            embedded-ci-export/${{ matrix.dir }}/build-tier2/kotl_app*.map
 
   esp-idf-tier2-and-qemu:
     needs: export-projects
@@ -145,23 +190,41 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export IDF_PATH="${IDF_PATH:-/opt/esp/idf}"
+          python3 "$IDF_PATH/tools/idf_tools.py" install qemu-riscv32 || true
+          set +u
           source /opt/esp/idf/export.sh
+          set -u
           cd "embedded-ci-export/${{ matrix.dir }}"
           idf.py set-target "${{ matrix.target }}"
           idf.py build
-          esptool.py --chip "${{ matrix.target }}" merge_bin -o build/flash_image.bin --fill-flash-size 4MB @build/flash_args
+          (cd build && esptool.py --chip "${{ matrix.target }}" merge_bin -o flash_image.bin --fill-flash-size 4MB @flash_args)
           ls -lh build/*.elf build/flash_image.bin
-          if command -v qemu-system-riscv32 >/dev/null 2>&1 && qemu-system-riscv32 -machine help | grep -q "${{ matrix.target }}"; then
+          if [[ "${{ matrix.target }}" == "esp32c3" ]]; then
+            command -v qemu-system-riscv32 >/dev/null 2>&1 || { echo "ERROR: qemu-system-riscv32 unavailable after idf_tools.py install qemu-riscv32" >&2; exit 1; }
+            qemu-system-riscv32 -M help | grep -qw "esp32c3" || { echo "ERROR: qemu-system-riscv32 does not list machine esp32c3" >&2; exit 1; }
             echo "=== Booting real ${{ matrix.chip_label }} flash image in official Espressif QEMU ==="
-            timeout 25s qemu-system-riscv32 -nographic -machine "${{ matrix.target }}" \
-              -drive file=build/flash_image.bin,if=mtd,format=raw \
-              | tee build/qemu-uart.log || true
+            timeout 25s qemu-system-riscv32 -nographic -M "${{ matrix.target }}" -icount 3 \
+              -drive file=build/flash_image.bin,if=mtd,format=raw </dev/null \
+              2>&1 | tee build/qemu-uart.log || true
+            grep -q "KOTL_ESP32_BOOT chip=${{ matrix.chip_label }}" build/qemu-uart.log
+            grep -q "KOTL_ESP32_RESULT=160" build/qemu-uart.log
+            grep -q "KOTL_ESP32_DONE" build/qemu-uart.log
+            echo "=== VERIFIED REAL ESP-IDF v5.3.2 + QEMU EXECUTION TRACE FOR ${{ matrix.chip_label }} ==="
+          elif command -v qemu-system-riscv32 >/dev/null 2>&1 && qemu-system-riscv32 -M help | grep -qw "${{ matrix.target }}"; then
+            echo "=== Booting real ${{ matrix.chip_label }} flash image in official Espressif QEMU ==="
+            timeout 25s qemu-system-riscv32 -nographic -M "${{ matrix.target }}" -icount 3 \
+              -drive file=build/flash_image.bin,if=mtd,format=raw </dev/null \
+              2>&1 | tee build/qemu-uart.log || true
             grep -q "KOTL_ESP32_BOOT chip=${{ matrix.chip_label }}" build/qemu-uart.log
             grep -q "KOTL_ESP32_RESULT=160" build/qemu-uart.log
             grep -q "KOTL_ESP32_DONE" build/qemu-uart.log
             echo "=== VERIFIED REAL ESP-IDF v5.3.2 + QEMU EXECUTION TRACE FOR ${{ matrix.chip_label }} ==="
           else
-            echo "QEMU machine ${{ matrix.target }} not bundled in this container; Tier 2 ESP-IDF v5.3.2 ELF + merged flash build VERIFIED." | tee build/qemu-uart.log
+            echo "ESP-IDF v5.3.2 qemu-system-riscv32 build does not support machine '${{ matrix.target }}'; Tier 2 ESP-IDF v5.3.2 ELF + 4MB merged flash build VERIFIED." | tee build/qemu-uart.log
+            if command -v qemu-system-riscv32 >/dev/null 2>&1; then
+              qemu-system-riscv32 -M help | tee -a build/qemu-uart.log || true
+            fi
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -183,9 +246,12 @@ jobs:
           name: embedded-ci-export
           path: embedded-ci-export
       - name: Install Unicorn Engine & pyelftools
-        run: python3 -m pip install --upgrade unicorn pyelftools pyyaml
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/kotl-emu-venv || (sudo apt-get update && sudo apt-get install -y python3-venv && python3 -m venv /tmp/kotl-emu-venv)
+          /tmp/kotl-emu-venv/bin/pip install --upgrade pip unicorn pyelftools pyyaml
       - name: Execute real ARM & RISC-V machine-code traces for all 9 bare-metal MCUs
-        run: python3 scripts/emulate_mcus.py embedded-ci-export embedded-ci-export/unicorn-emulation-report.yaml
+        run: /tmp/kotl-emu-venv/bin/python3 scripts/emulate_mcus.py embedded-ci-export embedded-ci-export/unicorn-emulation-report.yaml
       - uses: actions/upload-artifact@v4
         with:
           name: unicorn-machine-code-traces

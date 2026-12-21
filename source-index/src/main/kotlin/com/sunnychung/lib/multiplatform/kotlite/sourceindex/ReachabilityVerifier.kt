@@ -1032,15 +1032,35 @@ object ReachabilityVerifier {
         if (parsedManifestsByModule.isEmpty()) return emptyList()
         val errors = ArrayList<DependencyDiagnostic>()
         for (mod in orderedModules) {
-            val publishedMemory = parsedManifestsByModule[mod.moduleId]?.memory ?: continue
+            val parsedManifest = parsedManifestsByModule[mod.moduleId] ?: continue
+            val publishedMemory = parsedManifest.memory ?: continue
             val modFnDecls = checkedView.declarations.filter {
                 it.moduleId == mod.moduleId && it.kind == DeclarationKind.FUNCTION
             }
             val modDeclById = modFnDecls.associateBy { it.id }
             val modActualEffects = checkedView.memoryEffects.filterKeys { it in modDeclById }
+            val checkedFnIds: Set<String>? = if (parsedManifest.status == ManifestStatus.CHECKED) {
+                null
+            } else {
+                val checkedByFile = parsedManifest.files.associate { f ->
+                    f.path to f.declarations.filter { it.status == ManifestStatus.CHECKED }
+                }
+                val ids = HashSet<String>()
+                for (fnDecl in modFnDecls) {
+                    val fileChecked = checkedByFile[fnDecl.file].orEmpty()
+                    val matchesChecked = fileChecked.any { md ->
+                        val mdSuffix = md.id.substringAfter('#', md.id)
+                        md.id == fnDecl.id || mdSuffix == fnDecl.id ||
+                            mdSuffix.replace("kotlin.", "") == fnDecl.id.replace("kotlin.", "")
+                    }
+                    if (matchesChecked) ids += fnDecl.id
+                }
+                ids
+            }
             val violations = ManifestValidator.verifyPublishedMemoryContracts(
                 published = publishedMemory,
                 actual = modActualEffects,
+                checkedFunctionIds = checkedFnIds,
             )
             for (v in violations) {
                 val decl = modDeclById[v.functionId]
