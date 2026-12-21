@@ -1,8 +1,11 @@
 package com.sunnychung.lib.multiplatform.kotlite.sourceindex
 
 import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CORE_REGISTRY_ID
+import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.FunctionMemoryEffectV1
+import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.MemoryAccessKind
 
 const val MANIFEST_FORMAT_VERSION: Int = 1
+const val MANIFEST_FORMAT_VERSION_V2: Int = 2
 const val MANIFEST_REGISTRY_CORE_1: String = CORE_REGISTRY_ID
 const val DEFAULT_PRODUCER_COMPILER: String = "kotl-1"
 const val DEFAULT_PRODUCER_LANGUAGE: String = "kotl-1"
@@ -140,6 +143,82 @@ data class ManifestCheck(
     val assumptions: List<String>,
 )
 
+/** Published or inferred memory-effect summary for a single function parameter (manifest format 2, XMM §10). */
+data class ManifestParameterMemoryEffect(
+    val access: String,
+    val retained: Boolean,
+    val consumed: Boolean,
+)
+
+/** Published or inferred memory-effect summary for a single function (manifest format 2, XMM §10). */
+data class ManifestFunctionMemoryEffect(
+    val parameters: Map<String, ManifestParameterMemoryEffect>,
+    val returnAliases: List<String> = emptyList(),
+) {
+    fun canonicalized(): ManifestFunctionMemoryEffect {
+        val cmp = ManifestHashes.UNSIGNED_UTF8_COMPARATOR
+        val sortedParams = LinkedHashMap<String, ManifestParameterMemoryEffect>(parameters.size)
+        for (paramName in parameters.keys.sortedWith(cmp)) {
+            sortedParams[paramName] = parameters.getValue(paramName)
+        }
+        return ManifestFunctionMemoryEffect(
+            parameters = sortedParams,
+            returnAliases = returnAliases.distinct().sortedWith(cmp),
+        )
+    }
+}
+
+/** Optional `memory:` metadata block carried by Kotl Manifest format 2 (XMM §10). */
+data class ManifestMemoryMetadata(
+    val functions: Map<String, ManifestFunctionMemoryEffect>,
+) {
+    fun canonicalized(): ManifestMemoryMetadata {
+        val cmp = ManifestHashes.UNSIGNED_UTF8_COMPARATOR
+        val sortedFns = LinkedHashMap<String, ManifestFunctionMemoryEffect>(functions.size)
+        for (fnId in functions.keys.sortedWith(cmp)) {
+            sortedFns[fnId] = functions.getValue(fnId).canonicalized()
+        }
+        return ManifestMemoryMetadata(functions = sortedFns)
+    }
+
+    companion object {
+        val VALID_ACCESS_VALUES: Set<String> = setOf(
+            MemoryAccessKind.NONE.wireValue,
+            MemoryAccessKind.READ.wireValue,
+            MemoryAccessKind.WRITE.wireValue,
+        )
+
+        /**
+         * Lowers frontend-inferred [FunctionMemoryEffectV1] summaries into a canonically sorted
+         * [ManifestMemoryMetadata] block (unsigned UTF-8 order on function IDs, parameter names,
+         * and return aliases).
+         */
+        fun fromFrontendEffects(
+            effects: Map<String, FunctionMemoryEffectV1>,
+        ): ManifestMemoryMetadata {
+            val cmp = ManifestHashes.UNSIGNED_UTF8_COMPARATOR
+            val sortedFns = LinkedHashMap<String, ManifestFunctionMemoryEffect>(effects.size)
+            for (fnId in effects.keys.sortedWith(cmp)) {
+                val fnEffect = effects.getValue(fnId)
+                val sortedParams = LinkedHashMap<String, ManifestParameterMemoryEffect>(fnEffect.parameters.size)
+                for (paramName in fnEffect.parameters.keys.sortedWith(cmp)) {
+                    val param = fnEffect.parameters.getValue(paramName)
+                    sortedParams[paramName] = ManifestParameterMemoryEffect(
+                        access = param.access.wireValue,
+                        retained = param.retained,
+                        consumed = param.consumed,
+                    )
+                }
+                sortedFns[fnId] = ManifestFunctionMemoryEffect(
+                    parameters = sortedParams,
+                    returnAliases = fnEffect.returnAliases.distinct().sortedWith(cmp),
+                )
+            }
+            return ManifestMemoryMetadata(functions = sortedFns)
+        }
+    }
+}
+
 data class KotlManifest(
     val format: Int = MANIFEST_FORMAT_VERSION,
     val registry: String = MANIFEST_REGISTRY_CORE_1,
@@ -150,4 +229,5 @@ data class KotlManifest(
     val dependencies: List<String>,
     val files: List<ManifestFile>,
     val checks: List<ManifestCheck>,
+    val memory: ManifestMemoryMetadata? = null,
 )

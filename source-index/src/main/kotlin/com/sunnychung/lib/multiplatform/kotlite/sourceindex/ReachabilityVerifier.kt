@@ -165,8 +165,8 @@ object ReachabilityVerifier {
         }
 
         // 1. Validate optional manifest hints & reject missing/JAR-only source dependencies
-        val hintDiagnostics = validateModuleHintsAndSources(modules, profile, hintPolicy)
-        diagnostics += hintDiagnostics
+        val hintValidation = validateModuleHintsAndSources(modules, profile, hintPolicy)
+        diagnostics += hintValidation.diagnostics
         if (diagnostics.any { it.severity == DependencyDiagnosticSeverity.ERROR }) {
             return failConsumption(mode, profile, "", diagnostics)
         }
@@ -280,15 +280,23 @@ object ReachabilityVerifier {
             return failConsumption(mode, profile, graphSha, diagnostics, closure.includedDeclIds, excludedDeclIds)
         }
 
-        // 6. Enforce profile feature set, capability grants, and zero unknowns
+        // 6. Enforce profile feature set, capability grants, zero unknowns, and published v2 memory contracts
         val policyErrors = checkProgramAgainstProfile(
             checkedView = checkedView,
             orderedModules = orderedModules,
             callPaths = closure.callPaths,
             profile = profile,
         )
-        if (policyErrors.isNotEmpty()) {
+        val memoryContractErrors = verifyPublishedMemoryContractsForModules(
+            parsedManifestsByModule = hintValidation.parsedManifestsByModule,
+            checkedView = checkedView,
+            orderedModules = orderedModules,
+            callPaths = closure.callPaths,
+            profile = profile,
+        )
+        if (policyErrors.isNotEmpty() || memoryContractErrors.isNotEmpty()) {
             diagnostics += policyErrors
+            diagnostics += memoryContractErrors
             return failConsumption(
                 mode = mode,
                 profile = profile,
@@ -335,6 +343,7 @@ object ReachabilityVerifier {
         testSnippets: List<String> = emptyList(),
         producer: ManifestProducer = ManifestProducer(),
         hintPolicy: ManifestHintPolicy = ManifestHintPolicy(),
+        includeMemoryMetadata: Boolean = true,
     ): PublicationVerificationResult {
         val diagnostics = ArrayList<DependencyDiagnostic>()
         val moduleById = modules.associateBy { it.moduleId }
@@ -360,7 +369,8 @@ object ReachabilityVerifier {
         val method = if (testSnippets.isEmpty()) CheckMethod.STATIC else CheckMethod.STATIC_AND_EXECUTED
 
         // Validate sources & hints across graph
-        diagnostics += validateModuleHintsAndSources(modules, profile, hintPolicy)
+        val hintValidation = validateModuleHintsAndSources(modules, profile, hintPolicy)
+        diagnostics += hintValidation.diagnostics
         if (diagnostics.any { it.severity == DependencyDiagnosticSeverity.ERROR }) {
             return PublicationVerificationResult(false, profile.id, scope, method, null, null, 0, diagnostics)
         }
@@ -550,8 +560,16 @@ object ReachabilityVerifier {
             callPaths = closure.callPaths,
             profile = profile,
         )
-        if (policyErrors.isNotEmpty()) {
+        val memoryContractErrors = verifyPublishedMemoryContractsForModules(
+            parsedManifestsByModule = hintValidation.parsedManifestsByModule,
+            checkedView = checkedView,
+            orderedModules = orderedModules,
+            callPaths = closure.callPaths,
+            profile = profile,
+        )
+        if (policyErrors.isNotEmpty() || memoryContractErrors.isNotEmpty()) {
             diagnostics += policyErrors
+            diagnostics += memoryContractErrors
             return PublicationVerificationResult(false, profile.id, scope, method, null, null, checkedView.declarations.size, diagnostics)
         }
 
@@ -647,6 +665,7 @@ object ReachabilityVerifier {
             checkedDeclIds = closure.includedDeclIds,
             checks = listOf(checkEntry),
             producer = producer,
+            includeMemoryMetadata = includeMemoryMetadata,
         )
         ManifestValidator.validateInvariants(
             manifest = manifest,
@@ -718,9 +737,10 @@ object ReachabilityVerifier {
         checkedDeclIds: Set<String>,
         checks: List<ManifestCheck>,
         producer: ManifestProducer = ManifestProducer(),
+        includeMemoryMetadata: Boolean = true,
     ): KotlManifest {
         val manifest = if (checkedView != null) {
-            buildManifestFromVerification(libMod, checkedView, checkedDeclIds, checks, producer)
+            buildManifestFromVerification(libMod, checkedView, checkedDeclIds, checks, producer, includeMemoryMetadata)
         } else {
             buildDiscoveryManifest(libMod, producer)
         }
@@ -742,6 +762,7 @@ object ReachabilityVerifier {
         checkedDeclIds: Set<String>,
         checks: List<ManifestCheck>,
         producer: ManifestProducer,
+        includeMemoryMetadata: Boolean = true,
     ): KotlManifest {
         val cmp = ManifestHashes.UNSIGNED_UTF8_COMPARATOR
         // Match CheckedProgramView declarations back to scanned declarations by (file, name, startOffset)
@@ -874,8 +895,18 @@ object ReachabilityVerifier {
             )
         }
         val allChecked = manifestFiles.all { it.status == ManifestStatus.CHECKED }
+        val memoryMetadata: ManifestMemoryMetadata? = if (includeMemoryMetadata) {
+            val libFunctionIds = checkedView.declarations
+                .filter { it.moduleId == libMod.moduleId && it.kind == DeclarationKind.FUNCTION }
+                .map { it.id }
+                .toSet()
+            val libEffects = checkedView.memoryEffects.filterKeys { it in libFunctionIds }
+            ManifestMemoryMetadata.fromFrontendEffects(libEffects)
+        } else {
+            null
+        }
         val raw = KotlManifest(
-            format = MANIFEST_FORMAT_VERSION,
+            format = if (memoryMetadata != null) MANIFEST_FORMAT_VERSION_V2 else MANIFEST_FORMAT_VERSION,
             registry = MANIFEST_REGISTRY_CORE_1,
             producer = producer,
             component = ManifestComponent(
@@ -889,6 +920,7 @@ object ReachabilityVerifier {
             dependencies = libMod.dependencies,
             files = manifestFiles,
             checks = checks,
+            memory = memoryMetadata,
         )
         return ManifestEmitter.canonicalize(raw)
     }
@@ -905,12 +937,18 @@ object ReachabilityVerifier {
             ?: byName.minByOrNull { kotlin.math.abs(it.span.startOffset - scanned.startChar) }
     }
 
+    private data class HintValidationResult(
+        val diagnostics: List<DependencyDiagnostic>,
+        val parsedManifestsByModule: Map<String, KotlManifest>,
+    )
+
     private fun validateModuleHintsAndSources(
         modules: List<IndexedModuleInput>,
         profile: CompatibilityProfile,
         hintPolicy: ManifestHintPolicy,
-    ): List<DependencyDiagnostic> {
+    ): HintValidationResult {
         val diagnostics = ArrayList<DependencyDiagnostic>()
+        val parsedManifests = LinkedHashMap<String, KotlManifest>()
         for (mod in modules) {
             if (mod.files.isEmpty() && mod.hasJavaFiles) {
                 diagnostics += diag(
@@ -944,10 +982,11 @@ object ReachabilityVerifier {
                     fileBytesByPath = mod.files.associate { it.path to it.bytes },
                 )
                 try {
-                    ManifestValidator.parseAndValidate(
+                    val parsed = ManifestValidator.parseAndValidate(
                         bytes = mod.optionalManifestBytes,
                         expectedBinding = binding,
                     )
+                    parsedManifests[mod.moduleId] = parsed
                 } catch (e: ManifestIntegrityException) {
                     if (hintPolicy.failOnIntegrityMismatch) {
                         diagnostics += diag(
@@ -980,7 +1019,50 @@ object ReachabilityVerifier {
                 }
             }
         }
-        return diagnostics
+        return HintValidationResult(diagnostics = diagnostics, parsedManifestsByModule = parsedManifests)
+    }
+
+    private fun verifyPublishedMemoryContractsForModules(
+        parsedManifestsByModule: Map<String, KotlManifest>,
+        checkedView: CheckedProgramView,
+        orderedModules: List<IndexedModuleInput>,
+        callPaths: Map<String, List<String>>,
+        profile: CompatibilityProfile,
+    ): List<DependencyDiagnostic> {
+        if (parsedManifestsByModule.isEmpty()) return emptyList()
+        val errors = ArrayList<DependencyDiagnostic>()
+        for (mod in orderedModules) {
+            val publishedMemory = parsedManifestsByModule[mod.moduleId]?.memory ?: continue
+            val modFnDecls = checkedView.declarations.filter {
+                it.moduleId == mod.moduleId && it.kind == DeclarationKind.FUNCTION
+            }
+            val modDeclById = modFnDecls.associateBy { it.id }
+            val modActualEffects = checkedView.memoryEffects.filterKeys { it in modDeclById }
+            val violations = ManifestValidator.verifyPublishedMemoryContracts(
+                published = publishedMemory,
+                actual = modActualEffects,
+            )
+            for (v in violations) {
+                val decl = modDeclById[v.functionId]
+                    ?: v.functionId.indexOf('#').takeIf { it > 0 && it < v.functionId.lastIndex }
+                        ?.let { modDeclById[v.functionId.substring(it + 1)] }
+                errors += diag(
+                    code = "MEMORY_CONTRACT_MISMATCH",
+                    severity = DependencyDiagnosticSeverity.ERROR,
+                    moduleId = mod.moduleId,
+                    variant = mod.variant,
+                    file = decl?.file,
+                    line = decl?.span?.line,
+                    col = decl?.span?.col,
+                    callPath = decl?.let { findCallPathForDecl(it, callPaths) }.orEmpty(),
+                    unavailableItem = if (v.parameterName != null) "${v.functionId}#${v.parameterName}" else v.functionId,
+                    profile = profile.id,
+                    alternatives = mod.consideredAlternatives,
+                    message = v.message,
+                )
+            }
+        }
+        return errors
     }
 
     private data class ClosureResult(

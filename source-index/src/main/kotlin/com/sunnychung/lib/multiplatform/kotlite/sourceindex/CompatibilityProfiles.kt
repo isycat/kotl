@@ -1,6 +1,7 @@
 package com.sunnychung.lib.multiplatform.kotlite.sourceindex
 
 import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
+import com.sunnychung.lib.multiplatform.kotlite.model.MemoryExplicitnessPolicy
 import com.sunnychung.lib.multiplatform.kotlite.model.SandboxPolicy
 import com.sunnychung.lib.multiplatform.kotlite.model.TrustMode
 import com.sunnychung.lib.multiplatform.kotlite.stdlib.AllStdLibModules
@@ -85,6 +86,35 @@ class CompatibilityProfile(
             includeStdlib = includeStdlib,
             allowedApiIds = allowedApiIds,
         )
+
+    /**
+     * Returns a copy of this profile whose [sandboxPolicy] is monotonically narrowed with
+     * [policy], deterministically updating `policyFingerprint` and [profileSha256].
+     */
+    fun withMemoryExplicitness(policy: MemoryExplicitnessPolicy): CompatibilityProfile {
+        val narrowedPolicy = sandboxPolicy.narrow {
+            memoryExplicitness = memoryExplicitness.narrowFrom(policy)
+        }
+        if (narrowedPolicy == sandboxPolicy) return this
+        val eff = narrowedPolicy.memoryExplicitness
+        val suffix = buildString {
+            if (eff.requireExplicitReclaim) append('r')
+            if (eff.requireExplicitBorrow) append('b')
+            if (eff.requireExplicitSurrender) append('s')
+            if (eff.applyToDependencies) append('d')
+        }
+        val baseId = id.substringBefore("+xmm-")
+        val newId = if (suffix.isEmpty()) baseId else "$baseId+xmm-$suffix"
+        return CompatibilityProfile(
+            id = newId,
+            registryId = registryId,
+            allowedFeatures = allowedFeatures,
+            allowedCapabilities = allowedCapabilities,
+            sandboxPolicy = narrowedPolicy,
+            includeStdlib = includeStdlib,
+            allowedApiIds = allowedApiIds,
+        )
+    }
 
     override fun toString(): String = "CompatibilityProfile(id=$id, sha256=${profileSha256.take(12)})"
 }

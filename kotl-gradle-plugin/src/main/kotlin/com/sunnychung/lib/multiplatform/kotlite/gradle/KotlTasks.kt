@@ -1,5 +1,6 @@
 package com.sunnychung.lib.multiplatform.kotlite.gradle
 
+import com.sunnychung.lib.multiplatform.kotlite.model.MemoryExplicitnessPolicy
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.ArchiveLimits
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.BoundedZipReader
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.CheckScope
@@ -301,6 +302,22 @@ abstract class CheckKotlTask : DefaultTask() {
     abstract val entryExpression: Property<String>
 
     @get:Input
+    @get:Optional
+    abstract val requireExplicitReclaim: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val requireExplicitBorrow: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val requireExplicitSurrender: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val applyMemoryPolicyToDependencies: Property<Boolean>
+
+    @get:Input
     abstract val moduleCoordinates: Property<String>
 
     @get:Input
@@ -433,7 +450,18 @@ abstract class CheckKotlTask : DefaultTask() {
 
         val baseProfile = CompatibilityProfiles.resolve(baseProfileId.get())
         val extraCaps = grantedCapabilities.get()
-        val profile = if (extraCaps.isEmpty()) baseProfile else baseProfile.withGrantedCapabilities(baseProfile.allowedCapabilities + extraCaps)
+        val withCaps = if (extraCaps.isEmpty()) baseProfile else baseProfile.withGrantedCapabilities(baseProfile.allowedCapabilities + extraCaps)
+        val xmmPolicy = MemoryExplicitnessPolicy.of(
+            requireExplicitReclaim = requireExplicitReclaim.orNull == true,
+            requireExplicitBorrow = requireExplicitBorrow.orNull == true,
+            requireExplicitSurrender = requireExplicitSurrender.orNull == true,
+            applyToDependencies = applyMemoryPolicyToDependencies.orNull == true,
+        )
+        val profile = if (xmmPolicy.anyRequired || xmmPolicy.applyToDependencies) {
+            withCaps.withMemoryExplicitness(xmmPolicy)
+        } else {
+            withCaps
+        }
         val mode = when (verificationMode.get().lowercase()) {
             "full-reference", "full" -> VerificationMode.FULL_REFERENCE
             else -> VerificationMode.SELECTIVE

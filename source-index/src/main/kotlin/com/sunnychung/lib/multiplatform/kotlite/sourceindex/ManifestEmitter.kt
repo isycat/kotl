@@ -56,7 +56,10 @@ object ManifestEmitter {
                     .thenBy(cmp) { it.scope.wireValue }
                     .thenBy(cmp) { it.scopeSha256 }
             )
+        val canonicalMemory = manifest.memory?.canonicalized()
+        val effectiveFormat = if (canonicalMemory != null) MANIFEST_FORMAT_VERSION_V2 else manifest.format
         return manifest.copy(
+            format = effectiveFormat,
             component = manifest.component.copy(
                 sourceSets = manifest.component.sourceSets.distinct().sortedWith(cmp),
             ),
@@ -64,6 +67,7 @@ object ManifestEmitter {
             dependencies = manifest.dependencies.distinct().sortedWith(cmp),
             files = canonicalFiles,
             checks = canonicalChecks,
+            memory = canonicalMemory,
         )
     }
 
@@ -91,6 +95,9 @@ object ManifestEmitter {
         root["dependencies"] = stringSeq(manifest.dependencies)
         root["files"] = YamlNode.Sequence(manifest.files.map { fileNode(it) })
         root["checks"] = YamlNode.Sequence(manifest.checks.map { checkNode(it) })
+        manifest.memory?.let { mem ->
+            root["memory"] = memoryNode(mem)
+        }
         return YamlNode.Mapping(root)
     }
 
@@ -143,6 +150,37 @@ object ManifestEmitter {
             "assumptions" to stringSeq(check.assumptions),
         )
     )
+
+    private fun memoryNode(memory: ManifestMemoryMetadata): YamlNode.Mapping {
+        val fnEntries = LinkedHashMap<String, YamlNode>(memory.functions.size)
+        for ((fnId, fnEffect) in memory.functions) {
+            val paramEntries = LinkedHashMap<String, YamlNode>(fnEffect.parameters.size)
+            for ((paramName, paramEffect) in fnEffect.parameters) {
+                paramEntries[paramName] = YamlNode.Mapping(
+                    linkedMapOf(
+                        "access" to YamlNode.StringValue(paramEffect.access),
+                        "retained" to YamlNode.BoolValue(paramEffect.retained),
+                        "consumed" to YamlNode.BoolValue(paramEffect.consumed),
+                    )
+                )
+            }
+            val fnMap = LinkedHashMap<String, YamlNode>()
+            fnMap["parameters"] = YamlNode.Mapping(paramEntries)
+            if (fnEffect.returnAliases.isNotEmpty()) {
+                fnMap["returns"] = YamlNode.Mapping(
+                    linkedMapOf(
+                        "aliases" to stringSeq(fnEffect.returnAliases),
+                    )
+                )
+            }
+            fnEntries[fnId] = YamlNode.Mapping(fnMap)
+        }
+        return YamlNode.Mapping(
+            linkedMapOf(
+                "functions" to YamlNode.Mapping(fnEntries),
+            )
+        )
+    }
 
     private fun stringSeq(values: List<String>): YamlNode.Sequence =
         YamlNode.Sequence(values.map { YamlNode.StringValue(it) })

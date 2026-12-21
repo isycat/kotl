@@ -201,6 +201,9 @@ class KotlGradlePlugin : Plugin<Project> {
             task.requireExplicitSurrender.set(
                 extension.embedded.rp2040.memory.requireExplicitSurrender.zip(extension.embedded.memory.requireExplicitSurrender) { a, b -> a || b }
             )
+            task.applyMemoryPolicyToDependencies.set(
+                extension.embedded.rp2040.memory.applyToDependencies.zip(extension.embedded.memory.applyToDependencies) { a, b -> a || b }
+            )
             task.outputDir.set(project.layout.buildDirectory.dir("kotl/rp2040"))
         }
 
@@ -249,6 +252,9 @@ class KotlGradlePlugin : Plugin<Project> {
             task.requireExplicitSurrender.set(
                 extension.embedded.rp2350.memory.requireExplicitSurrender.zip(extension.embedded.memory.requireExplicitSurrender) { a, b -> a || b }
             )
+            task.applyMemoryPolicyToDependencies.set(
+                extension.embedded.rp2350.memory.applyToDependencies.zip(extension.embedded.memory.applyToDependencies) { a, b -> a || b }
+            )
             task.outputDir.set(project.layout.buildDirectory.dir("kotl/rp2350"))
         }
 
@@ -280,6 +286,18 @@ class KotlGradlePlugin : Plugin<Project> {
                 task.taskPriority.set(spec.taskPriority)
                 task.requireTier1PostLink.set(spec.requireTier1PostLink)
                 task.emitStandaloneIdfProject.set(spec.emitStandaloneIdfProject)
+                task.requireExplicitReclaim.set(
+                    spec.memory.requireExplicitReclaim.zip(extension.embedded.memory.requireExplicitReclaim) { a, b -> a || b }
+                )
+                task.requireExplicitBorrow.set(
+                    spec.memory.requireExplicitBorrow.zip(extension.embedded.memory.requireExplicitBorrow) { a, b -> a || b }
+                )
+                task.requireExplicitSurrender.set(
+                    spec.memory.requireExplicitSurrender.zip(extension.embedded.memory.requireExplicitSurrender) { a, b -> a || b }
+                )
+                task.applyMemoryPolicyToDependencies.set(
+                    spec.memory.applyToDependencies.zip(extension.embedded.memory.applyToDependencies) { a, b -> a || b }
+                )
                 task.outputDir.set(project.layout.buildDirectory.dir("kotl/$chipKind"))
             }
 
@@ -335,6 +353,10 @@ class KotlGradlePlugin : Plugin<Project> {
                 task.grantedCapabilities.set(spec.grantedCapabilities)
                 task.verificationMode.set(spec.verificationMode)
                 task.entryExpression.set(spec.entryExpression)
+                task.requireExplicitReclaim.set(spec.memory.requireExplicitReclaim)
+                task.requireExplicitBorrow.set(spec.memory.requireExplicitBorrow)
+                task.requireExplicitSurrender.set(spec.memory.requireExplicitSurrender)
+                task.applyMemoryPolicyToDependencies.set(spec.memory.applyToDependencies)
                 task.variantName.set(extension.variantName)
                 task.graphSnapshot.set(views.graphProvider)
                 task.jvmSourcesMap.set(views.jvmSourcesMapProvider)

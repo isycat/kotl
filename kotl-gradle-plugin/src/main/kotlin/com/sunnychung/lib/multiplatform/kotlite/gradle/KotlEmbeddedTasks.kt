@@ -20,6 +20,7 @@ import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.YamlVal
 import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StorageAnalyzer
 import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StoragePlanValidator
 import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StorageVerificationException
+import com.sunnychung.lib.multiplatform.kotlite.model.MemoryExplicitnessPolicy
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.CompatibilityProfiles
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.IndexedModuleInput
 import com.sunnychung.lib.multiplatform.kotlite.sourceindex.LocalIndexCache
@@ -98,6 +99,10 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
     @get:Input
     @get:Optional
     abstract val requireExplicitSurrender: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val applyMemoryPolicyToDependencies: Property<Boolean>
 
     @get:Input
     abstract val moduleCoordinates: Property<String>
@@ -303,12 +308,20 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
         }
         outDirFile.mkdirs()
 
+        val xmmPolicy = MemoryExplicitnessPolicy.of(
+            requireExplicitReclaim = requireExplicitReclaim.orNull == true,
+            requireExplicitBorrow = requireExplicitBorrow.orNull == true,
+            requireExplicitSurrender = requireExplicitSurrender.orNull == true,
+            applyToDependencies = applyMemoryPolicyToDependencies.orNull == true,
+        )
+
         val fw = try {
             PicoFirmwareBuilder.build(
                 modules = modules,
                 outputDir = outDirFile.toPath(),
                 entryFunctionName = entryFunction.get(),
                 profile = profile,
+                memoryExplicitness = xmmPolicy,
             )
         } catch (e: RuntimeException) {
             throw GradleException("RP2040 firmware build failed: ${e.message}", e)
@@ -328,7 +341,7 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
 
         val compiledIr = fw.compiledIr
             ?: throw GradleException("Internal error: PicoFirmwareBuilder did not return CompiledIrResult")
-        val budgets = profile.toStorageBudgetConfig(fw.actualClangFlags)
+        val budgets = profile.toStorageBudgetConfig(fw.actualClangFlags).copy(memoryExplicitness = xmmPolicy)
 
         val storageRes = StorageAnalyzer.analyze(
             module = compiledIr.module,
@@ -916,6 +929,22 @@ abstract class BuildKotlEsp32Task : DefaultTask() {
     @get:Input
     abstract val emitStandaloneIdfProject: Property<Boolean>
 
+    @get:Input
+    @get:Optional
+    abstract val requireExplicitReclaim: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val requireExplicitBorrow: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val requireExplicitSurrender: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val applyMemoryPolicyToDependencies: Property<Boolean>
+
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
@@ -991,6 +1020,12 @@ abstract class BuildKotlEsp32Task : DefaultTask() {
             outDirFile.listFiles()?.forEach { it.deleteRecursively() }
         }
         outDirFile.mkdirs()
+        val xmmPolicy = MemoryExplicitnessPolicy.of(
+            requireExplicitReclaim = requireExplicitReclaim.orNull == true,
+            requireExplicitBorrow = requireExplicitBorrow.orNull == true,
+            requireExplicitSurrender = requireExplicitSurrender.orNull == true,
+            applyToDependencies = applyMemoryPolicyToDependencies.orNull == true,
+        )
         try {
             Esp32ComponentBuilder.build(
                 modules = modules,
@@ -1002,6 +1037,7 @@ abstract class BuildKotlEsp32Task : DefaultTask() {
                 requireTier1PostLink = requireTier1PostLink.get(),
                 profile = profile,
                 emitStandaloneIdfProject = emitStandaloneIdfProject.get(),
+                memoryExplicitness = xmmPolicy,
             )
         } catch (e: RuntimeException) {
             throw GradleException("${profile.chip} component build failed: ${e.message}", e)

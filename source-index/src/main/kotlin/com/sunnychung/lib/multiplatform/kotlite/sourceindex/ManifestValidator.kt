@@ -1,5 +1,7 @@
 package com.sunnychung.lib.multiplatform.kotlite.sourceindex
 
+import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.FunctionMemoryEffectV1
+import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.MemoryAccessKind
 import java.util.Locale
 
 /** Raised when a manifest fails schema validation or semantic invariant verification. */
@@ -24,11 +26,56 @@ data class ExpectedComponentBinding(
     val fileBytesByPath: Map<String, ByteArray>? = null,
 )
 
+/** Category of a mismatch where published v2 memory metadata weakens actual inferred safety effects. */
+enum class MemoryContractViolationKind {
+    WEAKER_ACCESS,
+    UNDECLARED_RETENTION,
+    UNDECLARED_CONSUMPTION,
+    OMITTED_RETURN_ALIAS,
+    MISSING_PARAMETER_CONTRACT,
+}
+
+/** Single published-vs-actual memory-effect violation detected by [ManifestValidator.verifyPublishedMemoryContracts]. */
+data class MemoryContractViolation(
+    val functionId: String,
+    val parameterName: String?,
+    val kind: MemoryContractViolationKind,
+    val publishedValue: String,
+    val actualValue: String,
+    val message: String,
+)
+
+/** Category of a compatibility-relevant memory-effect change between two manifest versions. */
+enum class MemoryContractChangeKind {
+    ACCESS_CHANGED,
+    RETENTION_CHANGED,
+    CONSUMPTION_CHANGED,
+    RETURN_ALIAS_ADDED,
+    RETURN_ALIAS_REMOVED,
+    PARAMETER_ADDED,
+    PARAMETER_REMOVED,
+    FUNCTION_ADDED,
+    FUNCTION_REMOVED,
+}
+
+/** Single compatibility diff entry emitted by [ManifestValidator.diffMemoryContracts]. */
+data class MemoryContractChange(
+    val code: String = "MEMORY_CONTRACT_CHANGED",
+    val functionId: String,
+    val parameterName: String?,
+    val kind: MemoryContractChangeKind,
+    val breaking: Boolean,
+    val previousValue: String?,
+    val currentValue: String?,
+    val message: String,
+)
+
 /**
- * Parses and validates Kotl manifest documents through three strict layers:
- * 1. [StrictYaml12.parseManifest] (wire framing, limits, anti-injection subset, duplicate keys)
- * 2. [Draft202012Validator] (bundled YAML-encoded Draft 2020-12 schema)
- * 3. Semantic invariants & integrity binding beyond JSON Schema.
+ * Parses and validates Kotl manifest documents (format 1 and format 2) through three strict layers:
+ * 1. [StrictYaml12] (wire framing, limits, anti-injection subset, duplicate keys; format 1 strictly
+ *    forbids all booleans while format 2 permits only lowercase YAML 1.2 `true`/`false`)
+ * 2. [Draft202012Validator] (bundled YAML-encoded Draft 2020-12 v1 or v2 schema)
+ * 3. Semantic invariants, XMM memory-effect contract verification, and integrity binding beyond JSON Schema.
  */
 object ManifestValidator {
 
@@ -36,10 +83,26 @@ object ManifestValidator {
         bytes: ByteArray,
         limits: YamlLimits = YamlLimits(),
         expectedBinding: ExpectedComponentBinding? = null,
-        schemaValidator: Draft202012Validator = Draft202012Validator.BUNDLED_MANIFEST_VALIDATOR,
+        schemaValidator: Draft202012Validator? = null,
     ): KotlManifest {
-        val rootNode = StrictYaml12.parseManifest(bytes, limits)
-        val schemaViolations = schemaValidator.validate(rootNode)
+        val rootNode = StrictYaml12.parseManifestV2(bytes, limits)
+        val rootMap = rootNode as? YamlNode.Mapping
+        val formatVal = (rootMap?.get("format") as? YamlNode.IntValue)?.value
+        val isV2 = formatVal == MANIFEST_FORMAT_VERSION_V2.toLong()
+        if (!isV2 || schemaValidator === Draft202012Validator.BUNDLED_MANIFEST_VALIDATOR) {
+            val boolPath = findFirstBoolPath(rootNode, "")
+            if (boolPath != null) {
+                throw StrictYamlException(
+                    "Boolean scalar at '$boolPath' is forbidden in manifest format ${formatVal ?: MANIFEST_FORMAT_VERSION} (quote it if a string)"
+                )
+            }
+        }
+        val effectiveValidator = schemaValidator ?: if (isV2) {
+            Draft202012Validator.BUNDLED_MANIFEST_V2_VALIDATOR
+        } else {
+            Draft202012Validator.BUNDLED_MANIFEST_VALIDATOR
+        }
+        val schemaViolations = effectiveValidator.validate(rootNode)
         if (schemaViolations.isNotEmpty()) {
             throw ManifestValidationException(schemaViolations.map { it.toString() })
         }
@@ -52,7 +115,7 @@ object ManifestValidator {
         text: String,
         limits: YamlLimits = YamlLimits(),
         expectedBinding: ExpectedComponentBinding? = null,
-        schemaValidator: Draft202012Validator = Draft202012Validator.BUNDLED_MANIFEST_VALIDATOR,
+        schemaValidator: Draft202012Validator? = null,
     ): KotlManifest = parseAndValidate(
         bytes = text.toByteArray(Charsets.UTF_8),
         limits = limits,
@@ -131,8 +194,11 @@ object ManifestValidator {
             checkSortedUnique(req.unknown, "$label.unknown")
         }
 
-        if (manifest.format != MANIFEST_FORMAT_VERSION) {
-            errors += "Unsupported manifest format ${manifest.format} (expected $MANIFEST_FORMAT_VERSION)"
+        if (manifest.format != MANIFEST_FORMAT_VERSION && manifest.format != MANIFEST_FORMAT_VERSION_V2) {
+            errors += "Unsupported manifest format ${manifest.format} (expected $MANIFEST_FORMAT_VERSION or $MANIFEST_FORMAT_VERSION_V2)"
+        }
+        if (manifest.format == MANIFEST_FORMAT_VERSION && manifest.memory != null) {
+            errors += "Manifest format $MANIFEST_FORMAT_VERSION must not contain 'memory' metadata (requires format $MANIFEST_FORMAT_VERSION_V2)"
         }
         if (!ManifestHashes.isValidSha256Hex(manifest.component.archiveSha256)) {
             errors += "Invalid component.archiveSha256 '${manifest.component.archiveSha256}'"
@@ -341,9 +407,307 @@ object ManifestValidator {
             }
         }
 
+        // 6. Optional format-2 XMM memory metadata ordering, access enum, and alias invariants
+        manifest.memory?.let { mem ->
+            val fnIds = mem.functions.keys.toList()
+            for (fnId in fnIds) {
+                if (fnId.isEmpty()) {
+                    errors += "memory.functions contains an empty function key"
+                }
+            }
+            checkSortedUnique(fnIds, "memory.functions")
+            for ((fnId, fnEffect) in mem.functions) {
+                val paramNames = fnEffect.parameters.keys.toList()
+                for (paramName in paramNames) {
+                    if (paramName.isEmpty()) {
+                        errors += "memory.functions['$fnId'].parameters contains an empty parameter name"
+                    }
+                }
+                checkSortedUnique(paramNames, "memory.functions['$fnId'].parameters")
+                for ((paramName, paramEffect) in fnEffect.parameters) {
+                    if (paramEffect.access !in ManifestMemoryMetadata.VALID_ACCESS_VALUES) {
+                        errors += "memory.functions['$fnId'].parameters['$paramName'].access has invalid value '${paramEffect.access}' " +
+                            "(expected one of ${ManifestMemoryMetadata.VALID_ACCESS_VALUES.sorted()})"
+                    }
+                }
+                for (alias in fnEffect.returnAliases) {
+                    if (alias.isEmpty()) {
+                        errors += "memory.functions['$fnId'].returns.aliases contains an empty alias"
+                    }
+                }
+                checkSortedUnique(fnEffect.returnAliases, "memory.functions['$fnId'].returns.aliases")
+            }
+        }
+
         if (errors.isNotEmpty()) {
             throw ManifestValidationException(errors)
         }
+    }
+
+    /**
+     * Verifies published v2 [published] memory contracts against frontend-inferred [actual] effects.
+     *
+     * Published metadata may be conservative (stricter than actual), but must NEVER weaken safety:
+     * rejects any function present in both [published] and [actual] where published metadata claims
+     * weaker access (`none` < `read` < `write`), claims `retained = false` while actual is `true`,
+     * claims `consumed = false` while actual is `true`, omits a parameter carrying non-empty effects,
+     * or omits any alias present in `actual.returnAliases`.
+     */
+    fun verifyPublishedMemoryContracts(
+        published: ManifestMemoryMetadata,
+        actual: Map<String, FunctionMemoryEffectV1>,
+    ): List<MemoryContractViolation> {
+        val violations = ArrayList<MemoryContractViolation>()
+        val cmp = ManifestHashes.UNSIGNED_UTF8_COMPARATOR
+        for (pubFnId in published.functions.keys.sortedWith(cmp)) {
+            val actualFn = actual[pubFnId] ?: resolveUnqualifiedActualEffect(pubFnId, actual) ?: continue
+            val pubFn = published.functions.getValue(pubFnId)
+            for (paramName in actualFn.parameters.keys.sortedWith(cmp)) {
+                val actualParam = actualFn.parameters.getValue(paramName)
+                val pubParam = pubFn.parameters[paramName]
+                if (pubParam == null) {
+                    if (actualParam.access != MemoryAccessKind.NONE || actualParam.retained || actualParam.consumed) {
+                        violations += MemoryContractViolation(
+                            functionId = pubFnId,
+                            parameterName = paramName,
+                            kind = MemoryContractViolationKind.MISSING_PARAMETER_CONTRACT,
+                            publishedValue = "<omitted>",
+                            actualValue = "access=${actualParam.access.wireValue},retained=${actualParam.retained},consumed=${actualParam.consumed}",
+                            message = "Published memory metadata for '$pubFnId' omits parameter '$paramName' " +
+                                "which actually has access=${actualParam.access.wireValue}, retained=${actualParam.retained}, consumed=${actualParam.consumed}",
+                        )
+                    }
+                    continue
+                }
+                if (accessRank(pubParam.access) < accessRank(actualParam.access.wireValue)) {
+                    violations += MemoryContractViolation(
+                        functionId = pubFnId,
+                        parameterName = paramName,
+                        kind = MemoryContractViolationKind.WEAKER_ACCESS,
+                        publishedValue = pubParam.access,
+                        actualValue = actualParam.access.wireValue,
+                        message = "Published memory metadata for '$pubFnId' parameter '$paramName' claims weaker access " +
+                            "'${pubParam.access}' while actual source performs '${actualParam.access.wireValue}'",
+                    )
+                }
+                if (!pubParam.retained && actualParam.retained) {
+                    violations += MemoryContractViolation(
+                        functionId = pubFnId,
+                        parameterName = paramName,
+                        kind = MemoryContractViolationKind.UNDECLARED_RETENTION,
+                        publishedValue = "false",
+                        actualValue = "true",
+                        message = "Published memory metadata for '$pubFnId' parameter '$paramName' claims retained=false " +
+                            "while actual source retains '$paramName'",
+                    )
+                }
+                if (!pubParam.consumed && actualParam.consumed) {
+                    violations += MemoryContractViolation(
+                        functionId = pubFnId,
+                        parameterName = paramName,
+                        kind = MemoryContractViolationKind.UNDECLARED_CONSUMPTION,
+                        publishedValue = "false",
+                        actualValue = "true",
+                        message = "Published memory metadata for '$pubFnId' parameter '$paramName' claims consumed=false " +
+                            "while actual source consumes ownership of '$paramName'",
+                    )
+                }
+            }
+            val pubAliases = pubFn.returnAliases.toSet()
+            for (actualAlias in actualFn.returnAliases.sortedWith(cmp)) {
+                if (actualAlias !in pubAliases) {
+                    violations += MemoryContractViolation(
+                        functionId = pubFnId,
+                        parameterName = null,
+                        kind = MemoryContractViolationKind.OMITTED_RETURN_ALIAS,
+                        publishedValue = pubFn.returnAliases.joinToString(","),
+                        actualValue = actualAlias,
+                        message = "Published memory metadata for '$pubFnId' omits return alias '$actualAlias' inferred from actual source",
+                    )
+                }
+            }
+        }
+        return violations
+    }
+
+    /**
+     * Computes deterministic compatibility-relevant memory-contract differences between [previous]
+     * and [current] manifest versions, emitting [MemoryContractChange] entries (`MEMORY_CONTRACT_CHANGED`)
+     * for ownership, retention, mutation, and return-alias changes.
+     */
+    fun diffMemoryContracts(
+        previous: ManifestMemoryMetadata?,
+        current: ManifestMemoryMetadata?,
+    ): List<MemoryContractChange> {
+        val prevFns = previous?.functions.orEmpty()
+        val currFns = current?.functions.orEmpty()
+        if (prevFns == currFns) return emptyList()
+
+        val changes = ArrayList<MemoryContractChange>()
+        val cmp = ManifestHashes.UNSIGNED_UTF8_COMPARATOR
+        val allFnIds = (prevFns.keys + currFns.keys).sortedWith(cmp)
+
+        for (fnId in allFnIds) {
+            val prevFn = prevFns[fnId]
+            val currFn = currFns[fnId]
+            when {
+                prevFn == null && currFn != null -> {
+                    changes += MemoryContractChange(
+                        functionId = fnId,
+                        parameterName = null,
+                        kind = MemoryContractChangeKind.FUNCTION_ADDED,
+                        breaking = false,
+                        previousValue = null,
+                        currentValue = "present",
+                        message = "Memory contract added for function '$fnId'",
+                    )
+                }
+                prevFn != null && currFn == null -> {
+                    changes += MemoryContractChange(
+                        functionId = fnId,
+                        parameterName = null,
+                        kind = MemoryContractChangeKind.FUNCTION_REMOVED,
+                        breaking = true,
+                        previousValue = "present",
+                        currentValue = null,
+                        message = "Memory contract removed for function '$fnId'",
+                    )
+                }
+                prevFn != null && currFn != null -> {
+                    val allParams = (prevFn.parameters.keys + currFn.parameters.keys).sortedWith(cmp)
+                    for (paramName in allParams) {
+                        val prevP = prevFn.parameters[paramName]
+                        val currP = currFn.parameters[paramName]
+                        when {
+                            prevP == null && currP != null -> {
+                                val breaking = currP.retained || currP.consumed || accessRank(currP.access) > 0
+                                changes += MemoryContractChange(
+                                    functionId = fnId,
+                                    parameterName = paramName,
+                                    kind = MemoryContractChangeKind.PARAMETER_ADDED,
+                                    breaking = breaking,
+                                    previousValue = null,
+                                    currentValue = "access=${currP.access},retained=${currP.retained},consumed=${currP.consumed}",
+                                    message = "Memory contract added parameter '$paramName' on '$fnId' " +
+                                        "(access=${currP.access}, retained=${currP.retained}, consumed=${currP.consumed})",
+                                )
+                            }
+                            prevP != null && currP == null -> {
+                                changes += MemoryContractChange(
+                                    functionId = fnId,
+                                    parameterName = paramName,
+                                    kind = MemoryContractChangeKind.PARAMETER_REMOVED,
+                                    breaking = true,
+                                    previousValue = "access=${prevP.access},retained=${prevP.retained},consumed=${prevP.consumed}",
+                                    currentValue = null,
+                                    message = "Memory contract removed parameter '$paramName' on '$fnId'",
+                                )
+                            }
+                            prevP != null && currP != null -> {
+                                if (prevP.access != currP.access) {
+                                    val breaking = accessRank(currP.access) > accessRank(prevP.access)
+                                    changes += MemoryContractChange(
+                                        functionId = fnId,
+                                        parameterName = paramName,
+                                        kind = MemoryContractChangeKind.ACCESS_CHANGED,
+                                        breaking = breaking,
+                                        previousValue = prevP.access,
+                                        currentValue = currP.access,
+                                        message = "Memory access for '$fnId' parameter '$paramName' changed from '${prevP.access}' to '${currP.access}'",
+                                    )
+                                }
+                                if (prevP.retained != currP.retained) {
+                                    val breaking = !prevP.retained && currP.retained
+                                    changes += MemoryContractChange(
+                                        functionId = fnId,
+                                        parameterName = paramName,
+                                        kind = MemoryContractChangeKind.RETENTION_CHANGED,
+                                        breaking = breaking,
+                                        previousValue = prevP.retained.toString(),
+                                        currentValue = currP.retained.toString(),
+                                        message = "Retention contract for '$fnId' parameter '$paramName' changed from ${prevP.retained} to ${currP.retained}",
+                                    )
+                                }
+                                if (prevP.consumed != currP.consumed) {
+                                    val breaking = !prevP.consumed && currP.consumed
+                                    changes += MemoryContractChange(
+                                        functionId = fnId,
+                                        parameterName = paramName,
+                                        kind = MemoryContractChangeKind.CONSUMPTION_CHANGED,
+                                        breaking = breaking,
+                                        previousValue = prevP.consumed.toString(),
+                                        currentValue = currP.consumed.toString(),
+                                        message = "Ownership consumption contract for '$fnId' parameter '$paramName' changed from ${prevP.consumed} to ${currP.consumed}",
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    val prevAliases = prevFn.returnAliases.toSet()
+                    val currAliases = currFn.returnAliases.toSet()
+                    for (added in (currAliases - prevAliases).sortedWith(cmp)) {
+                        changes += MemoryContractChange(
+                            functionId = fnId,
+                            parameterName = null,
+                            kind = MemoryContractChangeKind.RETURN_ALIAS_ADDED,
+                            breaking = true,
+                            previousValue = null,
+                            currentValue = added,
+                            message = "Return alias '$added' added to '$fnId'",
+                        )
+                    }
+                    for (removed in (prevAliases - currAliases).sortedWith(cmp)) {
+                        changes += MemoryContractChange(
+                            functionId = fnId,
+                            parameterName = null,
+                            kind = MemoryContractChangeKind.RETURN_ALIAS_REMOVED,
+                            breaking = false,
+                            previousValue = removed,
+                            currentValue = null,
+                            message = "Return alias '$removed' removed from '$fnId'",
+                        )
+                    }
+                }
+            }
+        }
+        return changes
+    }
+
+    private fun accessRank(access: String): Int = when (access) {
+        MemoryAccessKind.NONE.wireValue -> 0
+        MemoryAccessKind.READ.wireValue -> 1
+        MemoryAccessKind.WRITE.wireValue -> 2
+        else -> -1
+    }
+
+    private fun resolveUnqualifiedActualEffect(
+        pubFnId: String,
+        actual: Map<String, FunctionMemoryEffectV1>,
+    ): FunctionMemoryEffectV1? {
+        val hashIdx = pubFnId.indexOf('#')
+        if (hashIdx <= 0 || hashIdx >= pubFnId.lastIndex) return null
+        return actual[pubFnId.substring(hashIdx + 1)]
+    }
+
+    private fun findFirstBoolPath(node: YamlNode, path: String): String? = when (node) {
+        is YamlNode.BoolValue -> path.ifEmpty { "/" }
+        is YamlNode.Mapping -> {
+            var found: String? = null
+            for ((k, v) in node.entries) {
+                found = findFirstBoolPath(v, "$path/$k")
+                if (found != null) break
+            }
+            found
+        }
+        is YamlNode.Sequence -> {
+            var found: String? = null
+            for ((idx, item) in node.items.withIndex()) {
+                found = findFirstBoolPath(item, "$path/$idx")
+                if (found != null) break
+            }
+            found
+        }
+        is YamlNode.StringValue, is YamlNode.IntValue -> null
     }
 
     internal fun isPrivateDeclarationId(id: String): Boolean {
@@ -391,7 +755,35 @@ object ManifestValidator {
             dependencies = root.reqStrList("dependencies"),
             files = root.reqSeq("files").map { decodeFile(it as YamlNode.Mapping) },
             checks = root.reqSeq("checks").map { decodeCheck(it as YamlNode.Mapping) },
+            memory = (root["memory"] as? YamlNode.Mapping)?.let { decodeMemoryMetadata(it) },
         )
+    }
+
+    private fun decodeMemoryMetadata(map: YamlNode.Mapping): ManifestMemoryMetadata {
+        val fnsMap = map.reqMap("functions")
+        val functions = LinkedHashMap<String, ManifestFunctionMemoryEffect>(fnsMap.entries.size)
+        for ((fnId, rawFn) in fnsMap.entries) {
+            val fnMap = rawFn as? YamlNode.Mapping
+                ?: throw ManifestValidationException(listOf("Memory function entry '$fnId' must be an object"))
+            val paramsMap = fnMap.reqMap("parameters")
+            val parameters = LinkedHashMap<String, ManifestParameterMemoryEffect>(paramsMap.entries.size)
+            for ((paramName, rawParam) in paramsMap.entries) {
+                val pMap = rawParam as? YamlNode.Mapping
+                    ?: throw ManifestValidationException(listOf("Memory parameter '$paramName' in '$fnId' must be an object"))
+                parameters[paramName] = ManifestParameterMemoryEffect(
+                    access = pMap.reqStr("access"),
+                    retained = pMap.reqBool("retained"),
+                    consumed = pMap.reqBool("consumed"),
+                )
+            }
+            val returnsMap = fnMap["returns"] as? YamlNode.Mapping
+            val returnAliases = returnsMap?.reqStrList("aliases").orEmpty()
+            functions[fnId] = ManifestFunctionMemoryEffect(
+                parameters = parameters,
+                returnAliases = returnAliases,
+            )
+        }
+        return ManifestMemoryMetadata(functions = functions)
     }
 
     private fun decodeRequirements(map: YamlNode.Mapping): ManifestRequirements = ManifestRequirements(
@@ -437,6 +829,10 @@ object ManifestValidator {
     private fun YamlNode.Mapping.reqInt(key: String): Long =
         (this[key] as? YamlNode.IntValue)?.value
             ?: throw ManifestValidationException(listOf("Missing or non-integer field '$key'"))
+
+    private fun YamlNode.Mapping.reqBool(key: String): Boolean =
+        (this[key] as? YamlNode.BoolValue)?.value
+            ?: throw ManifestValidationException(listOf("Missing or non-boolean field '$key'"))
 
     private fun YamlNode.Mapping.reqMap(key: String): YamlNode.Mapping =
         (this[key] as? YamlNode.Mapping)

@@ -289,16 +289,27 @@ class Draft202012Validator(
         const val DRAFT_2020_12_URI: String = "https://json-schema.org/draft/2020-12/schema"
         const val BUNDLED_MANIFEST_SCHEMA_RESOURCE: String =
             "/com/sunnychung/lib/multiplatform/kotlite/sourceindex/kotl-manifest.schema.yaml"
+        const val BUNDLED_MANIFEST_V2_SCHEMA_RESOURCE: String =
+            "/com/sunnychung/lib/multiplatform/kotlite/sourceindex/kotl-manifest-v2.schema.yaml"
         private const val MAX_REF_DEPTH: Int = 16
+
+        private fun loadBundledValidator(resourcePath: String): Draft202012Validator {
+            val stream = Draft202012Validator::class.java.getResourceAsStream(resourcePath)
+                ?: error("Missing bundled manifest schema resource: $resourcePath")
+            val bytes = stream.use { it.readBytes() }
+            val node = StrictYaml12.parseSchema(bytes) as? YamlNode.Mapping
+                ?: error("Bundled manifest schema root must be a YAML mapping: $resourcePath")
+            return Draft202012Validator(node)
+        }
 
         /** Lazily parsed, verified bundled Draft 2020-12 validator for Kotl Manifest format 1. */
         val BUNDLED_MANIFEST_VALIDATOR: Draft202012Validator by lazy {
-            val stream = Draft202012Validator::class.java.getResourceAsStream(BUNDLED_MANIFEST_SCHEMA_RESOURCE)
-                ?: error("Missing bundled manifest schema resource: $BUNDLED_MANIFEST_SCHEMA_RESOURCE")
-            val bytes = stream.use { it.readBytes() }
-            val node = StrictYaml12.parseSchema(bytes) as? YamlNode.Mapping
-                ?: error("Bundled manifest schema root must be a YAML mapping")
-            Draft202012Validator(node)
+            loadBundledValidator(BUNDLED_MANIFEST_SCHEMA_RESOURCE)
+        }
+
+        /** Lazily parsed, verified bundled Draft 2020-12 validator for Kotl Manifest format 2 (with XMM `memory:` metadata). */
+        val BUNDLED_MANIFEST_V2_VALIDATOR: Draft202012Validator by lazy {
+            loadBundledValidator(BUNDLED_MANIFEST_V2_SCHEMA_RESOURCE)
         }
     }
 }

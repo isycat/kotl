@@ -82,13 +82,26 @@ object StrictYaml12 {
     private val SIGNED_OR_RADIX_INT_REGEX =
         Regex("^([+-]\\d+|0[0-9]+|0[xXoObB][0-9a-fA-F_]+|\\d+_\\d[0-9_]*|\\d+:\\d+(:\\d+)?)$")
 
-    /** Parses an untrusted manifest document (booleans forbidden). */
+    /** Parses an untrusted manifest document (format 1 strict: booleans forbidden). */
     fun parseManifest(bytes: ByteArray, limits: YamlLimits = YamlLimits()): YamlNode =
         parse(bytes = bytes, limits = limits, allowBooleans = false)
 
     /** Parses a manifest from UTF-8 text (encodes as UTF-8 bytes first). */
     fun parseManifest(text: String, limits: YamlLimits = YamlLimits()): YamlNode =
         parseManifest(text.toByteArray(Charsets.UTF_8), limits)
+
+    /**
+     * Parses an untrusted format-2 manifest document allowing ONLY lowercase YAML 1.2
+     * `true`/`false` booleans, while still strictly rejecting YAML 1.1 words
+     * (`yes`/`no`/`on`/`off`/`y`/`n`), mixed-case booleans (`True`/`FALSE`), nulls, floats,
+     * anchors, aliases, merge keys, directives, and explicit tags.
+     */
+    fun parseManifestV2(bytes: ByteArray, limits: YamlLimits = YamlLimits()): YamlNode =
+        parse(bytes = bytes, limits = limits, allowBooleans = true)
+
+    /** Parses a format-2 manifest from UTF-8 text (encodes as UTF-8 bytes first). */
+    fun parseManifestV2(text: String, limits: YamlLimits = YamlLimits()): YamlNode =
+        parseManifestV2(text.toByteArray(Charsets.UTF_8), limits)
 
     /** Parses a bundled Draft 2020-12 YAML schema document (lowercase `true`/`false` allowed). */
     fun parseSchema(bytes: ByteArray, limits: YamlLimits = YamlLimits()): YamlNode =

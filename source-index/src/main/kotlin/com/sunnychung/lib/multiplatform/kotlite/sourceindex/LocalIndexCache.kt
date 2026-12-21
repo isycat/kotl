@@ -357,10 +357,15 @@ class LocalIndexCache(
         hintPolicy: ManifestHintPolicy,
     ): String {
         val md = MessageDigest.getInstance("SHA-256")
-        ManifestHashes.updateLengthPrefixedUtf8(md, "verify-v2")
+        ManifestHashes.updateLengthPrefixedUtf8(md, "verify-v3")
         ManifestHashes.updateLengthPrefixedUtf8(md, consumerModuleId)
         ManifestHashes.updateLengthPrefixedUtf8(md, profile.profileSha256)
         ManifestHashes.updateLengthPrefixedUtf8(md, envFingerprint)
+        val memPol = profile.sandboxPolicy.memoryExplicitness
+        ManifestHashes.updateLengthPrefixedUtf8(
+            md,
+            "${memPol.requireExplicitReclaim}/${memPol.requireExplicitBorrow}/${memPol.requireExplicitSurrender}/${memPol.applyToDependencies}",
+        )
         ManifestHashes.updateLengthPrefixedUtf8(md, mode.name)
         ManifestHashes.updateLengthPrefixedUtf8(md, hintPolicy.verifyHints.toString())
         ManifestHashes.updateLengthPrefixedUtf8(md, hintPolicy.failOnIntegrityMismatch.toString())
@@ -374,6 +379,11 @@ class LocalIndexCache(
             ManifestHashes.updateLengthPrefixedUtf8(md, m.hasClassFilesOnly.toString())
             ManifestHashes.updateLengthPrefixedUtf8(md, m.missingSourceReason.orEmpty())
             ManifestHashes.updateLengthPrefixedUtf8(md, m.optionalManifestBytes?.let { ManifestHashes.sha256Hex(it) }.orEmpty())
+            ManifestHashes.updateU32Be(md, m.files.size)
+            for (f in m.files.sortedWith(compareBy(cmp) { it.path })) {
+                ManifestHashes.updateLengthPrefixedUtf8(md, f.path)
+                ManifestHashes.updateLengthPrefixedUtf8(md, f.sha256)
+            }
             ManifestHashes.updateU32Be(md, m.sourceSets.size)
             for (ss in m.sourceSets.sortedWith(cmp)) {
                 ManifestHashes.updateLengthPrefixedUtf8(md, ss)
