@@ -6,13 +6,19 @@ import com.sunnychung.lib.multiplatform.kotlite.error.ParseException
 import com.sunnychung.lib.multiplatform.kotlite.error.UnexpectedTokenException
 import com.sunnychung.lib.multiplatform.kotlite.lexer.Lexer
 import com.sunnychung.lib.multiplatform.kotlite.model.BinaryOpNode
+import com.sunnychung.lib.multiplatform.kotlite.model.FrontendLimits
 import com.sunnychung.lib.multiplatform.kotlite.model.FunctionCallNode
+import com.sunnychung.lib.multiplatform.kotlite.model.FunctionTypeNode
 import com.sunnychung.lib.multiplatform.kotlite.model.IntegerNode
 import com.sunnychung.lib.multiplatform.kotlite.model.Token
 import com.sunnychung.lib.multiplatform.kotlite.model.TokenType
+import com.sunnychung.lib.multiplatform.kotlite.model.toTypeNode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlin.test.assertNotSame
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 fun parser(code: String) = Parser(Lexer(filename = "<Test>", code = code))
@@ -173,5 +179,44 @@ class ParserTest {
                 abc fun f()
             """.trimIndent()).script()
         }
+    }
+
+    @Test
+    fun plainTypeNamesReadTheSameWithAndWithoutTheParser() {
+        for (code in listOf("Int", "Int?", "T", "T1", "KProperty", "String?")) {
+            val parsed = parser(code).type(isParseDottedIdentifiers = true, isIncludeLastIdentifierAsTypeName = true)
+            val direct = code.toTypeNode("<Test>")
+            assertEquals(parsed, direct, code)
+            assertEquals(parsed.position, direct.position, code)
+            assertEquals(code, direct.descriptiveName())
+        }
+    }
+
+    @Test
+    fun everyTypeStringGivesANewNode() {
+        // The analyzer records what it resolves on type nodes, so two declarations must never share one.
+        for (code in listOf("Int", "List<Int>", "T.() -> Unit")) {
+            assertNotSame(code.toTypeNode("<Test>"), code.toTypeNode("<Test>"), code)
+        }
+    }
+
+    @Test
+    fun functionTypesWithReceiversAreStillRead() {
+        fun functionType(code: String) = assertIs<FunctionTypeNode>(parser(code).type(), code)
+
+        assertEquals("Int", functionType("Int.() -> Unit").receiverType?.descriptiveName())
+        assertEquals("Int?", functionType("Int?.() -> Unit").receiverType?.descriptiveName())
+        assertEquals("List<T>", functionType("List<T>.(Int) -> T").receiverType?.descriptiveName())
+        assertEquals("Pair.Companion", functionType("Pair.Companion.() -> Unit").receiverType?.descriptiveName())
+        assertNull(functionType("(value: Int, List<(T) -> R>) -> R").receiverType)
+        assertIs<FunctionTypeNode>(parser("Map<K, V.() -> R>").type().arguments!![1])
+    }
+
+    @Test
+    fun nestedTypeArgumentsAreReadOnce() {
+        val depth = 24
+        val code = "List<".repeat(depth) + "Int" + ">".repeat(depth)
+        val type = Parser(Lexer("<Test>", code), FrontendLimits.unlimited().narrow { maxAstNodes = 100 }).type()
+        assertEquals(code, type.descriptiveName())
     }
 }
