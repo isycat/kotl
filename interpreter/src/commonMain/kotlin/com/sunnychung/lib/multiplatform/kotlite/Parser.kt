@@ -368,6 +368,17 @@ open class Parser(protected val lexer: Lexer) {
         }
     }
 
+    /** [read] one level deeper in the frontend budget, where there is one: what recurses here without an expression or block of its own. */
+    private inline fun <T> nested(read: () -> T): T {
+        val budget = frontendBudget ?: return read()
+        budget.enterNesting(currentToken.position)
+        try {
+            return read()
+        } finally {
+            budget.exitNesting()
+        }
+    }
+
     fun <T> parseAndRollback(operation: () -> T): T {
         val originalIndex = tokenIndex
         val modeStackLastIndex = lexer.mode.lastIndex
@@ -754,7 +765,9 @@ open class Parser(protected val lexer: Lexer) {
      *     (controlStructureBody | ([controlStructureBody] {NL} [';'] {NL} 'else' {NL} (controlStructureBody | ';')) | ';')
      *
      */
-    fun ifExpression(): ASTNode {
+    fun ifExpression(): ASTNode = nested { readIfExpression() }
+
+    private fun readIfExpression(): ASTNode {
         val t = eat(TokenType.Identifier, "if")
         repeatedNL()
         eat(TokenType.Operator, "(")
@@ -909,7 +922,9 @@ open class Parser(protected val lexer: Lexer) {
      *     | (multiVariableDeclaration [{NL} ':' {NL} type])
      *
      */
-    fun lambdaLiteral(label: LabelNode? = null): LambdaLiteralNode {
+    fun lambdaLiteral(label: LabelNode? = null): LambdaLiteralNode = nested { readLambdaLiteral(label) }
+
+    private fun readLambdaLiteral(label: LabelNode?): LambdaLiteralNode {
         val parameters = mutableListOf<FunctionValueParameterNode>()
         val destructuredParameters = mutableListOf<ASTNode>()
 

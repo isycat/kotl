@@ -18,6 +18,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.CustomFunctionParameter
 import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
 import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionLimits
 import com.sunnychung.lib.multiplatform.kotlite.model.ExtensionProperty
+import com.sunnychung.lib.multiplatform.kotlite.model.FrontendLimits
 import com.sunnychung.lib.multiplatform.kotlite.model.GlobalProperty
 import com.sunnychung.lib.multiplatform.kotlite.model.HostAdmissionLimits
 import com.sunnychung.lib.multiplatform.kotlite.model.HostProgramCache
@@ -944,6 +945,16 @@ class SandboxPolicyAndIsolationTest {
             LimitKind.FRONTEND_BUDGET,
             assertFailsWith<ExecutionLimitException> { KotliteInterpreter("evil-classes.kts", evilClasses, env) }.kind,
         )
+
+        // Lambdas and `else if`s nest without an expression or a block of their own.
+        for (evil in listOf("{ ".repeat(100_000), "val x = " + "{ ".repeat(100_000), "val x = " + "if (true) 1 else ".repeat(100_000) + "1")) {
+            assertEquals(
+                LimitKind.FRONTEND_BUDGET,
+                assertFailsWith<ExecutionLimitException> {
+                    Parser(Lexer("evil.kts", evil), FrontendLimits.unlimited().narrow { maxNestingDepth = 64 }).script()
+                }.kind,
+            )
+        }
     }
 
     @Test
