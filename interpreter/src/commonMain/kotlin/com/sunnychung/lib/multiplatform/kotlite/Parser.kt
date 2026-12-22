@@ -1987,6 +1987,14 @@ open class Parser(protected val lexer: Lexer) {
         budget?.enterNesting(startPos)
         try {
             val originalTokenIndex = tokenIndex
+            if (currentToken.type == TokenType.Identifier) {
+                // Most types are plain references. Reading one first avoids a failed function type, whose exception is
+                // costly on every platform, and avoids reading each type argument twice per nesting level.
+                val reference = typeReference(isParseDottedIdentifiers = isParseDottedIdentifiers, isIncludeLastIdentifierAsTypeName = isIncludeLastIdentifierAsTypeName)
+                // Only a receiver, followed by a dot, can still begin a function type.
+                if (!isCurrentToken(TokenType.Operator, ".") && !isCurrentToken(TokenType.Operator, "?.")) return reference
+                resetTokenToIndex(originalTokenIndex)
+            }
             val lastException: Throwable?
             try {
                 return functionType()

@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- Reading a type no longer tries it as a function type first, which makes building the library environment faster. Some messages about a mistyped type now name `,` where they named `(`.
 
 ## [1.1.2] - 2024-07-09
 

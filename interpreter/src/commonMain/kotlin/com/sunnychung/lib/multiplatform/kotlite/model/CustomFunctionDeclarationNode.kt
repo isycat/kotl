@@ -4,8 +4,21 @@ import com.sunnychung.lib.multiplatform.kotlite.Interpreter
 import com.sunnychung.lib.multiplatform.kotlite.Parser
 import com.sunnychung.lib.multiplatform.kotlite.lexer.Lexer
 
-fun String.toTypeNode(filename: String) = Parser(Lexer(filename, this))
-    .type(isParseDottedIdentifiers = true, isIncludeLastIdentifierAsTypeName = true)
+/**
+ * The type this string writes. Always a new node, never a shared one: the analyzer records what it resolves on type nodes.
+ * A library declares thousands of plain names (`Int`, `T`, `String?`), which need no parser.
+ */
+fun String.toTypeNode(filename: String): TypeNode {
+    val name = removeSuffix("?")
+    if (name.isPlainTypeName()) {
+        return TypeNode(SourcePosition(filename, 1, 1), name, null, isNullable = name.length < length)
+    }
+    return Parser(Lexer(filename, this))
+        .type(isParseDottedIdentifiers = true, isIncludeLastIdentifierAsTypeName = true)
+}
+
+private fun String.isPlainTypeName(): Boolean =
+    isNotEmpty() && this[0] in 'A'..'Z' && all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' }
 
 class CustomFunctionDeclarationNode(
     private val def: CustomFunctionDefinition,
@@ -32,7 +45,7 @@ class CustomFunctionDeclarationNode(
             name = it.name,
             declaredType = it.type.toTypeNode(def.position.filename),
             defaultValue = it.defaultValueExpression?.let { Parser(Lexer(def.position.filename, it)).expression() },
-            modifiers = with(Parser(Lexer("", ""))) { it.modifiers.toFunctionValueParameterModifiers() }
+            modifiers = if (it.modifiers.isEmpty()) emptySet() else with(Parser(Lexer("", ""))) { it.modifiers.toFunctionValueParameterModifiers() }
         )
     },
     declaredModifiers = modifiers ?: def.modifiers,
