@@ -1,3 +1,4 @@
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.targets.wasm.binaryen.BinaryenEnvSpec
 import org.jetbrains.kotlin.gradle.targets.wasm.binaryen.BinaryenPlugin
@@ -19,6 +20,8 @@ subprojects {
     tasks.withType<Test>().configureEach {
         useJUnitPlatform()
         maxHeapSize = "1g"
+        // A failure's whole message goes to the log: compiler and sanitizer output is only in the message.
+        testLogging { exceptionFormat = TestExceptionFormat.FULL }
     }
 
     @OptIn(ExperimentalWasmDsl::class)
