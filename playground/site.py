@@ -18,7 +18,7 @@ import sys
 import urllib.request
 
 root = Path(__file__).resolve().parent
-DITTOCODE = "https://raw.githubusercontent.com/isycat/dittoCODE/ffcb1166295c3b77f74e86e5722a114c97cf66eb/"
+DITTOCODE = "https://raw.githubusercontent.com/isycat/dittoCODE/328138a69f2ab45a0b74a77b85d6737a0b2b20ad/"
 API = "https://firebasehosting.googleapis.com/v1beta1"
 
 # Cross-origin isolated, which the compiler's shared memory needs. Asked about on every load, so a deploy shows at once
