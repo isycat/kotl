@@ -1,6 +1,7 @@
 package kotl.playground
 
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -14,6 +15,14 @@ class KotlRunnerTest {
         assertTrue("Hello, dittoCODE! (x2)" in result.output, result.output)
         assertTrue("Hello, WebAssembly! (x3)" in result.output, result.output)
         assertTrue("Squares: 1, 4, 9, 16, 25" in result.output, result.output)
+    }
+
+    @Test
+    fun preparingLeavesNothingInTheFirstRun() {
+        KotlRunner.prepare()
+        val result = KotlRunner.run("val greet = 2\nprintln(greet)")
+        assertNull(result.error, "Unexpected error: ${result.error}")
+        assertEquals("2", result.output.trim())
     }
 
     @Test

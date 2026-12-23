@@ -37,6 +37,14 @@ println("Squares: ${'$'}{squares.joinToString(", ")}")
         }
     }
 
+    /**
+     * Builds the standard library and runs the sample once, unseen, so the first run a visitor starts is as fast as the
+     * later ones: neither the library nor the browser's first compilation of the interpreter is left for it.
+     */
+    fun prepare() {
+        run(DEFAULT_CODE)
+    }
+
     fun run(code: String, filename: String = "hello.kotl"): KotlRunResult {
         val out = StringBuilder()
         var truncated = false

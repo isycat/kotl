@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -193,6 +194,9 @@ fun main() {
             }.getOrNull()?.let { isycatTheme = it }
             ready = true
             document.getElementById("loading")?.classList?.add("done")
+            // Once the editor is on screen, make the runtime ready rather than leaving that to the first click on Run.
+            repeat(2) { withFrameNanos { } }
+            KotlRunner.prepare()
         }
 
         CompositionLocalProvider(LocalColors provides DEMO_COLORS) {
