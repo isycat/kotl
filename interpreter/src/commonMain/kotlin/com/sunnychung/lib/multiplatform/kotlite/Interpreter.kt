@@ -126,6 +126,7 @@ import com.sunnychung.lib.multiplatform.kotlite.model.PropertyDeclarationNode
 import com.sunnychung.lib.multiplatform.kotlite.model.PropertyModifier
 import com.sunnychung.lib.multiplatform.kotlite.model.ReturnNode
 import com.sunnychung.lib.multiplatform.kotlite.model.RunHandle
+import com.sunnychung.lib.multiplatform.kotlite.model.TopLevelObserver
 import com.sunnychung.lib.multiplatform.kotlite.model.RuntimeValue
 import com.sunnychung.lib.multiplatform.kotlite.model.RuntimeValueDelegate
 import com.sunnychung.lib.multiplatform.kotlite.model.RuntimeValueHolder
@@ -839,7 +840,22 @@ open class Interpreter(
         is ConstFoldedValue.ConstString -> StringValue(folded.value, symbolTable())
     }
 
-    fun ScriptNode.eval(): Any = nodes.fold<ASTNode, Any>(UnitValue) { _, node -> node.eval() }
+    /**
+     * Told of each top-level statement of the script as it runs ([TopLevelObserver]); null, as by default, tells nobody.
+     * Set before [eval].
+     */
+    var topLevelObserver: TopLevelObserver? = null
+
+    fun ScriptNode.eval(): Any {
+        val observer = topLevelObserver ?: return nodes.fold<ASTNode, Any>(UnitValue) { _, node -> node.eval() }
+        var last: Any = UnitValue
+        for (node in nodes) {
+            observer.before(node.position)
+            last = node.eval()
+            observer.after(node.position, last as? RuntimeValue ?: UnitValue)
+        }
+        return last
+    }
 
     fun <T : RuntimeValue, R: RuntimeValue> castType(a: Any, calculation: (T) -> R): R
         = calculation(a as T)
