@@ -6,6 +6,10 @@ on:
   push:
     branches:
       - '**'
+    # The playground is a build of its own (playground.yml).
+    paths-ignore:
+      - 'playground/**'
+      - '.github/workflows/playground.yml'
   pull_request:
 
 concurrency:
