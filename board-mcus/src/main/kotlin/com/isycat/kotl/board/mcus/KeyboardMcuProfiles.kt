@@ -494,4 +494,17 @@ object KeyboardMcuProfiles {
         AK820_PRO_SN32F290,
         AK820_PRO_CH582F,
     )
+
+    fun resolveByKey(key: String): KeyboardMcuTarget = when (key.trim().lowercase()) {
+        "dropctrlv1", "drop-ctrl-v1", "drop-ctrl-v1-samd51j18a", "samd51j18a" -> DROP_CTRL_V1_SAMD51J18A
+        "dropctrlv2", "drop-ctrl-v2", "drop-ctrl-v2-stm32f303" -> DROP_CTRL_V2_STM32F303
+        "gmmkprorev1", "gmmk-pro-rev1", "gmmk-pro-rev1-stm32f303", "gmmk-pro-rev1-stm32f303xc" -> GMMK_PRO_REV1_STM32F303
+        "gmmkprorev2", "gmmk-pro-rev2", "gmmk-pro-rev2-wb32f3g71", "wb32f3g71" -> GMMK_PRO_REV2_WB32F3G71
+        "ak820pro", "ak820-pro", "ak820-pro-sn32f290", "sn32f290" -> AK820_PRO_SN32F290
+        "ak820proradio", "ak820-pro-radio", "ak820-pro-ch582f", "ch582f" -> AK820_PRO_CH582F
+        else -> throw IllegalArgumentException(
+            "Unknown keyboard MCU target '$key'. Available targets: " +
+                "dropCtrlV1, dropCtrlV2, gmmkProRev1, gmmkProRev2, ak820Pro, ak820ProRadio"
+        )
+    }
 }

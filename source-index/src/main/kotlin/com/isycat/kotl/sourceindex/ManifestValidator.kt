@@ -367,6 +367,10 @@ object ManifestValidator {
             checkSortedUnique(check.assumptions, "checks['${check.profile}'].assumptions")
 
             val visitedClosure = HashSet<String>()
+            val requiresCheckedClosure = check.result == CheckResultStatus.PASSED || check.result == CheckResultStatus.CONDITIONAL
+            if (check.result == CheckResultStatus.CONDITIONAL && check.assumptions.isEmpty()) {
+                errors += "Conditional check '${check.profile}' must declare at least one assumption"
+            }
             val queue = ArrayDeque<String>()
             for (rootId in check.rootIds) {
                 val decl = allDeclById[rootId]
@@ -376,9 +380,9 @@ object ManifestValidator {
                     if (isPrivateDeclarationId(rootId)) {
                         errors += "Check '${check.profile}' rootId '$rootId' references a private declaration"
                     }
-                    if (check.result == CheckResultStatus.PASSED) {
+                    if (requiresCheckedClosure) {
                         if (decl.status != ManifestStatus.CHECKED) {
-                            errors += "Passing check '${check.profile}' includes non-checked rootId '$rootId'"
+                            errors += "Check '${check.profile}' (${check.result.wireValue}) includes non-checked rootId '$rootId'"
                         }
                         if (visitedClosure.add(rootId)) {
                             queue.addLast(rootId)
@@ -386,7 +390,7 @@ object ManifestValidator {
                     }
                 }
             }
-            // Verify ALL local declarations transitively reachable from passing check roots are checked
+            // Verify ALL local declarations transitively reachable from passing/conditional check roots are checked
             while (queue.isNotEmpty()) {
                 val currentId = queue.removeFirst()
                 val currentDecl = allDeclById[currentId] ?: continue
@@ -394,7 +398,7 @@ object ManifestValidator {
                     val localTarget = allDeclById[ref]
                     if (localTarget != null) {
                         if (localTarget.status != ManifestStatus.CHECKED) {
-                            errors += "Passing check '${check.profile}' transitively references unchecked local declaration '$ref' from '$currentId'"
+                            errors += "Check '${check.profile}' (${check.result.wireValue}) transitively references unchecked local declaration '$ref' from '$currentId'"
                         }
                         if (visitedClosure.add(ref)) {
                             queue.addLast(ref)

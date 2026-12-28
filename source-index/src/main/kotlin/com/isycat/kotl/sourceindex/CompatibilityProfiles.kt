@@ -88,6 +88,85 @@ class CompatibilityProfile(
         )
 
     /**
+     * Returns a copy of this profile whose [allowedFeatures] are monotonically narrowed:
+     * - Rejects unknown feature IDs and rejects denying baseline features.
+     * - When [explicitAllowed] is non-null, intersects [allowedFeatures] with [explicitAllowed]
+     *   (an empty non-null set narrows strictly to zero non-baseline features, never failing open!).
+     * - Checks for transitive implication conflicts between [explicitAllowed] and [denied].
+     * - Removes every feature in [denied] AND every feature that transitively implies a denied
+     *   feature so [allowedFeatureBitSet] can never silently re-enable a denied feature via `implies`.
+     */
+    fun withNarrowedFeatures(
+        explicitAllowed: Set<String>? = null,
+        denied: Set<String> = emptySet(),
+        registry: FeatureRegistry = KotlFrontendV1.coreFeatureRegistry,
+    ): CompatibilityProfile {
+        if (explicitAllowed == null && denied.isEmpty()) return this
+        if (explicitAllowed != null) {
+            for (fid in explicitAllowed) {
+                registry.bitIndex(fid)
+            }
+        }
+        for (fid in denied) {
+            val desc = registry.descriptor(fid)
+                ?: throw IllegalArgumentException("Unknown feature id '$fid' in registry '${registry.id}'")
+            require(!desc.baseline) {
+                "Cannot deny baseline language feature '$fid' in profile '$id'"
+            }
+        }
+        val deniedBits = if (denied.isEmpty()) FeatureBitSet.EMPTY else registry.compact(denied, includeBaseline = false)
+        if (explicitAllowed != null && denied.isNotEmpty()) {
+            val allowedClosure = registry.compact(explicitAllowed, includeBaseline = false)
+            val conflictBits = allowedClosure intersect deniedBits
+            if (conflictBits.isNotEmpty()) {
+                val conflictIds = conflictBits.toSortedIds(registry)
+                throw IllegalArgumentException(
+                    "Conflicting feature policy for profile '$id': features both allowed (directly or via implies) and denied: ${conflictIds.joinToString(", ")}"
+                )
+            }
+        }
+        val base = if (explicitAllowed == null) allowedFeatures else allowedFeatures.intersect(explicitAllowed)
+        val narrowed = buildSet {
+            for (fid in base) {
+                if (fid in denied) continue
+                if (deniedBits.isNotEmpty()) {
+                    val implied = registry.compact(listOf(fid), includeBaseline = false)
+                    if ((implied intersect deniedBits).isNotEmpty()) continue
+                }
+                add(fid)
+            }
+        }
+        if (narrowed == allowedFeatures) return this
+        val featHash = ManifestHashes.sha256Hex(narrowed.sortedWith(ManifestHashes.UNSIGNED_UTF8_COMPARATOR).joinToString(",")).take(8)
+        return CompatibilityProfile(
+            id = "${id.substringBefore("+feat-")}+feat-$featHash",
+            registryId = registryId,
+            allowedFeatures = narrowed,
+            allowedCapabilities = allowedCapabilities,
+            sandboxPolicy = sandboxPolicy,
+            includeStdlib = includeStdlib,
+            allowedApiIds = allowedApiIds,
+        )
+    }
+
+    /**
+     * Returns a copy of this profile whose [sandboxPolicy] is monotonically narrowed with [narrower].
+     */
+    fun withSandboxPolicy(narrower: SandboxPolicy): CompatibilityProfile {
+        val narrowed = sandboxPolicy.narrowFrom(narrower)
+        if (narrowed == sandboxPolicy) return this
+        return CompatibilityProfile(
+            id = id,
+            registryId = registryId,
+            allowedFeatures = allowedFeatures,
+            allowedCapabilities = allowedCapabilities,
+            sandboxPolicy = narrowed,
+            includeStdlib = includeStdlib,
+            allowedApiIds = allowedApiIds,
+        )
+    }
+
+    /**
      * Returns a copy of this profile whose [sandboxPolicy] is monotonically narrowed with
      * [policy], deterministically updating `policyFingerprint` and [profileSha256].
      */
@@ -124,6 +203,9 @@ object CompatibilityProfiles {
     const val SANDBOX_V1_ID: String = "sandbox-v1"
     const val SANDBOX_IO_V1_ID: String = "sandbox-io-v1"
     const val BASELINE_PURE_V1_ID: String = "baseline-pure-v1"
+    const val COMMON_V1_ID: String = "common-v1"
+    const val EMBEDDED_STRICT_V1_ID: String = "embedded-strict-v1"
+    const val TRUSTED_V1_ID: String = "trusted-v1"
 
     private val allCoreNonBaselineFeatures: Set<String> by lazy {
         KotlFrontendV1.coreFeatureRegistry.descriptors
@@ -141,6 +223,37 @@ object CompatibilityProfiles {
             id = SANDBOX_V1_ID,
             registryId = CORE_REGISTRY_ID,
             allowedFeatures = allCoreNonBaselineFeatures,
+            allowedCapabilities = emptySet(),
+            sandboxPolicy = SandboxPolicy.defaults(),
+            includeStdlib = true,
+        )
+    }
+
+    /**
+     * Portable common Kotlin subset profile (`common-v1`):
+     * pure Kotl source libraries safe across JVM, Wasm, Native, and embedded consumers with zero ambient I/O.
+     */
+    val COMMON_V1: CompatibilityProfile by lazy {
+        CompatibilityProfile(
+            id = COMMON_V1_ID,
+            registryId = CORE_REGISTRY_ID,
+            allowedFeatures = allCoreNonBaselineFeatures,
+            allowedCapabilities = emptySet(),
+            sandboxPolicy = SandboxPolicy.defaults(),
+            includeStdlib = true,
+        )
+    }
+
+    /**
+     * Strict no-float, no-exception embedded profile (`embedded-strict-v1`):
+     * excludes floating point (`types.float`, `types.double`) and unwound exceptions (`syntax.try-catch`).
+     */
+    val EMBEDDED_STRICT_V1: CompatibilityProfile by lazy {
+        val disallowed = setOf("types.float", "types.double", "syntax.try-catch")
+        CompatibilityProfile(
+            id = EMBEDDED_STRICT_V1_ID,
+            registryId = CORE_REGISTRY_ID,
+            allowedFeatures = allCoreNonBaselineFeatures - disallowed,
             allowedCapabilities = emptySet(),
             sandboxPolicy = SandboxPolicy.defaults(),
             includeStdlib = true,
@@ -176,11 +289,29 @@ object CompatibilityProfiles {
         )
     }
 
+    /**
+     * Explicit trusted host profile (`trusted-v1`): opts into [SandboxPolicy.trusted] so hosts
+     * deliberately requesting unlimited runtime ceilings can configure finite or unlimited bounds.
+     */
+    val TRUSTED_V1: CompatibilityProfile by lazy {
+        CompatibilityProfile(
+            id = TRUSTED_V1_ID,
+            registryId = CORE_REGISTRY_ID,
+            allowedFeatures = allCoreNonBaselineFeatures,
+            allowedCapabilities = setOf("WRITE_OUTPUT"),
+            sandboxPolicy = SandboxPolicy.trusted(),
+            includeStdlib = true,
+        )
+    }
+
     private val builtIns: Map<String, CompatibilityProfile> by lazy {
         mapOf(
             SANDBOX_V1_ID to SANDBOX_V1,
             SANDBOX_IO_V1_ID to SANDBOX_IO_V1,
             BASELINE_PURE_V1_ID to BASELINE_PURE_V1,
+            COMMON_V1_ID to COMMON_V1,
+            EMBEDDED_STRICT_V1_ID to EMBEDDED_STRICT_V1,
+            TRUSTED_V1_ID to TRUSTED_V1,
         )
     }
 

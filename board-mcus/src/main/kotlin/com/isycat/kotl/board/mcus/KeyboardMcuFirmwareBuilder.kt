@@ -17,6 +17,7 @@ import com.isycat.kotl.compiler.embedded.C11Emitter
 import com.isycat.kotl.compiler.embedded.DifferentialTester
 import com.isycat.kotl.compiler.embedded.DiscoveredToolchains
 import com.isycat.kotl.compiler.embedded.EmittedC11Unit
+import com.isycat.kotl.compiler.embedded.StorageReportWriter
 import com.isycat.kotl.compiler.embedded.ToolchainDiscovery
 import com.isycat.kotl.compiler.embedded.Yaml12Writer
 import com.isycat.kotl.compiler.embedded.YamlVal
@@ -24,6 +25,7 @@ import com.isycat.kotl.compiler.storage.StorageAnalyzer
 import com.isycat.kotl.compiler.storage.StorageFingerprints
 import com.isycat.kotl.compiler.storage.StoragePlan
 import com.isycat.kotl.compiler.storage.StoragePlanValidator
+import com.isycat.kotl.model.MemoryExplicitnessPolicy
 import com.isycat.kotl.tooling.v1.KotlFrontendV1
 import com.isycat.kotl.tooling.v1.ModuleUnit
 import com.isycat.kotl.tooling.v1.SourceUnit
@@ -40,6 +42,26 @@ data class BootloaderImageCheckResult(
     val resetHandler: Long?,
     val uf2BlockCount: Int?,
     val errors: List<String>,
+)
+
+data class KeyboardMcuApplicationResult(
+    val target: KeyboardMcuTarget,
+    val outputDir: Path,
+    val compiledIr: CompiledIrResult,
+    val storagePlan: StoragePlan,
+    val emittedUnit: EmittedC11Unit,
+    val actualClangFlags: List<String>,
+    val tier1Verified: Boolean,
+    val kotlObjectPath: Path?,
+    val kotlElfPath: Path?,
+    val kotlMapPath: Path?,
+    val rawBinaryPath: Path?,
+    val uf2Path: Path?,
+    val kotlObjectAnalysis: ThumbV6mElfAnalysis?,
+    val kotlElfAnalysis: ThumbV6mElfAnalysis?,
+    val postLinkResult: PostLinkVerificationResult?,
+    val bootloaderCheck: BootloaderImageCheckResult?,
+    val forbiddenSymbols: List<String>,
 )
 
 data class KeyboardMcuBuildResult(
@@ -372,6 +394,209 @@ int32_t kotl_main(void) {
     return g_report_count;
 }
 """
+
+    /**
+     * Compiles, storage-verifies, and (when Clang + ld.lld are available) cross-links and post-link +
+     * bootloader-verifies an arbitrary Kotl application [modules] for [target].
+     *
+     * Used directly by `:kotl-gradle-plugin` tasks (`buildKotlDropCtrlV1`, `buildKotlDropCtrlV2`,
+     * `buildKotlGmmkProRev1`, `buildKotlGmmkProRev2`, `buildKotlAk820Pro`, `buildKotlAk820ProRadio`).
+     */
+    fun buildApplication(
+        target: KeyboardMcuTarget,
+        outputDir: Path,
+        modules: List<ModuleUnit>,
+        entryFunctionName: String = "main",
+        memoryExplicitness: MemoryExplicitnessPolicy = MemoryExplicitnessPolicy.DEFAULT,
+        evidenceScope: EvidenceScope = EvidenceScope.WHOLE_IMAGE_STRICT,
+        excludedExternalComponents: List<String> = emptyList(),
+        excludedExternalSymbolPrefixes: Set<String> = emptySet(),
+        requireTier1PostLink: Boolean = true,
+        toolchains: DiscoveredToolchains = ToolchainDiscovery.discover(),
+    ): KeyboardMcuApplicationResult {
+        Files.createDirectories(outputDir)
+        val def = target.definition
+        val clangFlags = def.clangFlags
+        // Validate post-link policy invariants up front (fail closed even when requireTier1PostLink = false)
+        val postLinkPolicy = def.toPostLinkPolicy(
+            evidenceScope = evidenceScope,
+            excludedExternalComponents = excludedExternalComponents,
+            excludedExternalSymbolPrefixes = excludedExternalSymbolPrefixes,
+        )
+
+        fun purgeUnverifiedArtifacts() {
+            listOf(
+                "kotl_app.elf",
+                "kotl_app.o",
+                "kotl_app_rt.o",
+                "kotl_app.map",
+                "${def.boardId}.bin",
+                "${def.boardId}.uf2",
+            ).forEach { Files.deleteIfExists(outputDir.resolve(it)) }
+        }
+
+        val checkEnv = DifferentialTester.createCheckEnvironment(
+            intrinsics = def.allowedIntrinsics,
+            memoryExplicitness = memoryExplicitness,
+        )
+        val graph = KotlFrontendV1.exportModuleGraph(modules, checkEnv)
+        val compiled = KotlCompilerPipeline.compile(
+            graph = graph,
+            config = LoweringConfig(
+                allowFloatingPoint = !def.noFloat,
+                intrinsics = def.allowedIntrinsics,
+                entryFunctionName = entryFunctionName,
+                pruneUnreachableBeforeLowering = true,
+                profile = LoweringProfile.PHASE7_IDIOMATIC,
+                sequenceLoweringMode = SequenceLoweringMode.FUSED,
+                maxStaticArrayLength = def.maxStaticArrayLength,
+                memoryExplicitness = memoryExplicitness,
+            ),
+        )
+        val budgets = def.toStorageBudgetConfig(clangFlags).copy(memoryExplicitness = memoryExplicitness)
+        val storageRes = StorageAnalyzer.analyze(
+            module = compiled.module,
+            budgets = budgets,
+            contracts = def.storageContracts,
+            compilerFlags = clangFlags,
+            callerSlotFunctions = compiled.module.callerSlotFunctionIds,
+        )
+        writeUtf8(outputDir.resolve("storage-report.yaml"), StorageReportWriter.emitYamlReport(storageRes))
+        val plan = storageRes.requirePassed()
+        StoragePlanValidator.validate(
+            module = compiled.module,
+            plan = plan,
+            budgets = budgets,
+            contracts = def.storageContracts,
+            compilerFlags = clangFlags,
+            callerSlotFunctions = compiled.module.callerSlotFunctionIds,
+        ).requireValid()
+
+        val emitted = C11Emitter.emit(compiled, C11EmitOptions(unitName = "kotl_app"))
+        val appCPath = outputDir.resolve(emitted.cFileName)
+        val appHPath = outputDir.resolve(emitted.headerFileName)
+        val runtimeCPath = outputDir.resolve("kotl_kbd_runtime.c")
+        val linkerScriptPath = outputDir.resolve("${def.boardId}.ld")
+
+        writeUtf8(appCPath, emitted.cSource)
+        writeUtf8(appHPath, emitted.headerSource)
+        writeUtf8(
+            runtimeCPath,
+            generateRuntimeC(
+                emitted = emitted,
+                target = target,
+                flagsFingerprint = StorageFingerprints.compilerFlagsFingerprint(clangFlags),
+                contractsFingerprint = StorageFingerprints.contractsFingerprint(def.storageContracts),
+            ),
+        )
+        writeUtf8(linkerScriptPath, generateLinkerScript(def))
+
+        val canRunTier1 = toolchains.hasThumbV6mTier1
+        if (!canRunTier1) {
+            require(!requireTier1PostLink) {
+                "Clang + ld.lld required for ${def.boardId} Tier 1 bare-metal post-link verification"
+            }
+            return KeyboardMcuApplicationResult(
+                target = target,
+                outputDir = outputDir,
+                compiledIr = compiled,
+                storagePlan = plan,
+                emittedUnit = emitted,
+                actualClangFlags = clangFlags,
+                tier1Verified = false,
+                kotlObjectPath = null,
+                kotlElfPath = null,
+                kotlMapPath = null,
+                rawBinaryPath = null,
+                uf2Path = null,
+                kotlObjectAnalysis = null,
+                kotlElfAnalysis = null,
+                postLinkResult = null,
+                bootloaderCheck = null,
+                forbiddenSymbols = emptyList(),
+            )
+        }
+
+        return try {
+            val (kotlObj, kotlElf, kotlMap) = compileAndLink(
+                workDir = outputDir,
+                runtimeC = runtimeCPath,
+                appC = appCPath,
+                linkerScript = linkerScriptPath,
+                outPrefix = "kotl_app",
+                toolchains = toolchains,
+                clangFlags = clangFlags,
+                profile = def,
+            )
+
+            val kotlObjAnalysis = ThumbV6mElfAnalyzer.analyze(kotlObj, expectedMachine = def.elfMachine)
+            val kotlElfAnalysis = ThumbV6mElfAnalyzer.analyze(kotlElf, expectedMachine = def.elfMachine)
+            val forbiddenPrefixes = if (def.noFloat) def.forbiddenNoFloatPrefixes else emptyList()
+            val forbidden = (
+                kotlObjAnalysis.findForbiddenSymbols(def.forbiddenHeapSymbols, forbiddenPrefixes) +
+                    kotlElfAnalysis.findForbiddenSymbols(def.forbiddenHeapSymbols, forbiddenPrefixes)
+                ).distinct().sorted()
+
+            val postLink = PostLinkEvidenceVerifier.verify(
+                module = compiled.module,
+                emittedUnit = emitted,
+                plan = plan,
+                elfPath = kotlElf,
+                mapPath = kotlMap,
+                actualCompilerFlags = clangFlags,
+                budgets = budgets,
+                contracts = def.storageContracts,
+                policy = postLinkPolicy,
+                siteReports = storageRes.siteReports,
+                callerSlotFunctions = compiled.module.callerSlotFunctionIds,
+                kotlObjectAnalysis = kotlObjAnalysis,
+            )
+            writeUtf8(outputDir.resolve("post-link-report.yaml"), postLink.yamlReport)
+            postLink.requireVerified()
+            check(forbidden.isEmpty()) {
+                "Forbidden symbols found in ${def.boardId} ELF: ${forbidden.joinToString(", ")}"
+            }
+
+            // Verify raw flash & UF2 bootloader contract BEFORE persisting .bin/.uf2 to disk!
+            val elfBytes = Files.readAllBytes(kotlElf)
+            val rawFlat = BootloaderImageVerifier.extractFlatFlashImageFromElf(elfBytes, target.bootloader.appFlashOrigin)
+            val uf2Bytes = target.bootloader.uf2FamilyId?.let { fam ->
+                BootloaderImageVerifier.packUf2(rawFlat, target.bootloader.appFlashOrigin, fam)
+            }
+            val blCheck = BootloaderImageVerifier.verifyRawImage(rawFlat, target, uf2Bytes)
+            check(blCheck.passed) {
+                "Bootloader image verification failed for ${def.boardId}: ${blCheck.errors.joinToString("; ")}"
+            }
+            val rawBinPath = outputDir.resolve("${def.boardId}.bin")
+            Files.write(rawBinPath, rawFlat)
+            val uf2Path = uf2Bytes?.let { bytes ->
+                outputDir.resolve("${def.boardId}.uf2").also { Files.write(it, bytes) }
+            }
+
+            KeyboardMcuApplicationResult(
+                target = target,
+                outputDir = outputDir,
+                compiledIr = compiled,
+                storagePlan = plan,
+                emittedUnit = emitted,
+                actualClangFlags = clangFlags,
+                tier1Verified = true,
+                kotlObjectPath = kotlObj,
+                kotlElfPath = kotlElf,
+                kotlMapPath = kotlMap,
+                rawBinaryPath = rawBinPath,
+                uf2Path = uf2Path,
+                kotlObjectAnalysis = kotlObjAnalysis,
+                kotlElfAnalysis = kotlElfAnalysis,
+                postLinkResult = postLink,
+                bootloaderCheck = blCheck,
+                forbiddenSymbols = forbidden,
+            )
+        } catch (t: Throwable) {
+            purgeUnverifiedArtifacts()
+            throw t
+        }
+    }
 
     fun buildAndVerify(
         target: KeyboardMcuTarget,

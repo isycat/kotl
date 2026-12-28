@@ -344,6 +344,8 @@ object ReachabilityVerifier {
         producer: ManifestProducer = ManifestProducer(),
         hintPolicy: ManifestHintPolicy = ManifestHintPolicy(),
         includeMemoryMetadata: Boolean = true,
+        conditionalAssumptions: List<String> = emptyList(),
+        resultStatus: CheckResultStatus = if (conditionalAssumptions.isEmpty()) CheckResultStatus.PASSED else CheckResultStatus.CONDITIONAL,
     ): PublicationVerificationResult {
         val diagnostics = ArrayList<DependencyDiagnostic>()
         val moduleById = modules.associateBy { it.moduleId }
@@ -647,6 +649,7 @@ object ReachabilityVerifier {
             records = graphRecords,
         )
 
+        val sortedAssumptions = conditionalAssumptions.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sortedWith(cmp)
         val checkEntry = ManifestCheck(
             profile = profile.id,
             profileSha256 = profile.profileSha256,
@@ -655,8 +658,8 @@ object ReachabilityVerifier {
             scopeSha256 = scopeSha,
             graphSha256 = graphSha,
             method = method,
-            result = CheckResultStatus.PASSED,
-            assumptions = emptyList(),
+            result = resultStatus,
+            assumptions = sortedAssumptions,
         )
 
         val manifest = buildManifestFromVerification(
