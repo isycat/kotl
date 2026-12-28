@@ -1,9 +1,7 @@
 package com.isycat.kotl.test.interpreter
 
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.ExecutionEnvironment
 import com.isycat.kotl.model.GlobalProperty
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.SourcePosition
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -18,7 +16,7 @@ class CustomBuiltinGlobalPropertyTest {
                 declaredName = "myPi",
                 type = "Double",
                 isMutable = false,
-                getter = { interpreter -> DoubleValue(3.14, interpreter.symbolTable()) },
+                getter = { interpreter -> 3.14 },
             ))
         }
         val interpreter = interpreter("""
@@ -29,9 +27,9 @@ class CustomBuiltinGlobalPropertyTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        compareNumber(3.14, symbolTable.findPropertyByDeclaredName("myPi") as DoubleValue)
-        compareNumber(3.14, symbolTable.findPropertyByDeclaredName("a") as DoubleValue)
-        compareNumber(6.28, symbolTable.findPropertyByDeclaredName("b") as DoubleValue)
+        compareNumber(3.14, symbolTable.findPropertyByDeclaredName("myPi") as Double)
+        compareNumber(3.14, symbolTable.findPropertyByDeclaredName("a") as Double)
+        compareNumber(6.28, symbolTable.findPropertyByDeclaredName("b") as Double)
     }
 
     @Test
@@ -43,7 +41,7 @@ class CustomBuiltinGlobalPropertyTest {
                 declaredName = "counter",
                 type = "Int",
                 isMutable = false,
-                getter = { interpreter -> IntValue(++counter, interpreter.symbolTable()) },
+                getter = { interpreter -> ++counter },
             ))
         }
         val interpreter = interpreter("""
@@ -55,9 +53,9 @@ class CustomBuiltinGlobalPropertyTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(4, symbolTable.propertyValues.size)
-        assertEquals(1, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(3, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
+        assertEquals(1, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(3, (symbolTable.findPropertyByDeclaredName("c") as Int))
     }
 
     @Test
@@ -69,8 +67,8 @@ class CustomBuiltinGlobalPropertyTest {
                 declaredName = "x",
                 type = "Int",
                 isMutable = true,
-                getter = { interpreter -> IntValue(property, interpreter.symbolTable()) },
-                setter = { interpreter, value -> property = (value as IntValue).value },
+                getter = { interpreter -> property },
+                setter = { interpreter, value -> property = (value as Int) },
             ))
         }
         val interpreter = interpreter("""
@@ -85,8 +83,8 @@ class CustomBuiltinGlobalPropertyTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(4, symbolTable.propertyValues.size)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(15, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(29, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(15, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(29, (symbolTable.findPropertyByDeclaredName("c") as Int))
     }
 }

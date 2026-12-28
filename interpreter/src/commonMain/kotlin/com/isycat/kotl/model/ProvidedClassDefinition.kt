@@ -15,7 +15,7 @@ class ProvidedClassDefinition(
     typeParameters: List<TypeParameter>,
     isInstanceCreationAllowed: Boolean,
     private val primaryConstructorParameters: List<CustomFunctionParameter>,
-    private val constructInstance: (interpreter: Interpreter, callArguments: Array<RuntimeValue>, callPosition: SourcePosition) -> ClassInstance,
+    private val constructInstance: (interpreter: Interpreter, callArguments: Array<Any?>, callPosition: SourcePosition) -> ClassInstance,
     modifiers: Set<ClassModifier> = emptySet(),
     private val superClassInvocationString: String? = null,
 //    superClass: ClassDefinition? = null,
@@ -79,13 +79,15 @@ class ProvidedClassDefinition(
 
     override fun construct(
         interpreter: Interpreter,
-        callArguments: Array<RuntimeValue>,
+        callArguments: Array<Any?>,
         typeArguments: Array<DataType>,
         callPosition: SourcePosition
     ): ClassInstance {
-        return constructInstance(interpreter, callArguments, callPosition).also {
-            if (!it.hasInitialized) {
-                it.attach(this, interpreter.symbolTable())
+        return interpreter.invokeHostConstructor(callArguments) { unwrappedArgs ->
+            constructInstance(interpreter, unwrappedArgs, callPosition).also {
+                if (!it.hasInitialized) {
+                    it.attach(this, interpreter.symbolTable())
+                }
             }
         }
     }

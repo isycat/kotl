@@ -12,8 +12,8 @@ class GlobalProperty(
     val declaredName: String,
     val type: String,
     val isMutable: Boolean,
-    val getter: ((interpreter: Interpreter) -> RuntimeValue)? = null,
-    val setter: ((interpreter: Interpreter, value: RuntimeValue) -> Unit)? = null,
+    val getter: ((interpreter: Interpreter) -> Any?)? = null,
+    val setter: ((interpreter: Interpreter, value: Any?) -> Unit)? = null,
 ) {
     internal var typeNode: TypeNode? = null
 
@@ -80,18 +80,20 @@ class GlobalProperty(
         object : RuntimeValueAccessor {
             override val type: DataType = resolvedType
 
-            override fun assign(z: Interpreter?, value: RuntimeValue) {
+            override fun assign(z: Interpreter?, value: Any?) {
                 if (value is SemanticDummyRuntimeValue) return
                 val target = z ?: boundInterpreter ?: return
-                setter?.invoke(target, value)
+                val fn = setter
                     ?: throw NotImplementedError("Setter is not implemented for the global property `$declaredName`")
+                target.invokeHostGlobalSetter(value, fn)
             }
 
-            override fun read(z: Interpreter?): RuntimeValue {
+            override fun read(z: Interpreter?): Any? {
                 val target = z ?: boundInterpreter
                     ?: throw IllegalStateException("Global property `$declaredName` is not attached to an interpreter")
-                return getter?.invoke(target)
+                val fn = getter
                     ?: throw NotImplementedError("Getter is not implemented for the global property `$declaredName`")
+                return target.invokeHostGlobalGetter(fn)
             }
         }
 }

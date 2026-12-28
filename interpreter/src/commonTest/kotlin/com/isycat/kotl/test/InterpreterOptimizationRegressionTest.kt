@@ -7,15 +7,10 @@ import com.isycat.kotl.error.ExecutionLimitException
 import com.isycat.kotl.error.LimitKind
 import com.isycat.kotl.error.SemanticException
 import com.isycat.kotl.lexer.Lexer
-import com.isycat.kotl.model.BooleanValue
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.ExecutionEnvironment
 import com.isycat.kotl.model.GlobalProperty
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.LongValue
 import com.isycat.kotl.model.SandboxPolicy
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.tooling.v1.CheckedDoWhileV1
 import com.isycat.kotl.tooling.v1.CheckedForV1
 import com.isycat.kotl.tooling.v1.CheckedWhileV1
@@ -77,7 +72,7 @@ class InterpreterOptimizationRegressionTest {
         assertEquals("forLoop", forStmts[0].label)
 
         val interp = evalScript(code)
-        assertEquals(10, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("res") as IntValue).value)
+        assertEquals(10, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("res") as Int))
     }
 
     @Test
@@ -162,9 +157,9 @@ class InterpreterOptimizationRegressionTest {
 
         val interp = evalScript(code)
         val st = interp.callStack.currentSymbolTable()
-        assertEquals(15, (st.findPropertyByDeclaredName("capturedSum") as IntValue).value)
-        assertEquals(30, (st.findPropertyByDeclaredName("nestedSum") as IntValue).value)
-        assertEquals(55, (st.findPropertyByDeclaredName("fastSum") as IntValue).value)
+        assertEquals(15, (st.findPropertyByDeclaredName("capturedSum") as Int))
+        assertEquals(30, (st.findPropertyByDeclaredName("nestedSum") as Int))
+        assertEquals(55, (st.findPropertyByDeclaredName("fastSum") as Int))
 
         // Ensure non-capturing empty for-loop over builtin iterator still charges steps every iteration
         val stepCode = """
@@ -237,10 +232,10 @@ class InterpreterOptimizationRegressionTest {
         repeat(2) {
             interp.eval()
             val st = interp.callStack.currentSymbolTable()
-            assertEquals(15, (st.findPropertyByDeclaredName("r1") as IntValue).value)
-            assertEquals(105, (st.findPropertyByDeclaredName("r2") as IntValue).value)
-            assertEquals(173, (st.findPropertyByDeclaredName("r3") as IntValue).value)
-            assertEquals(11, (st.findPropertyByDeclaredName("se") as IntValue).value)
+            assertEquals(15, (st.findPropertyByDeclaredName("r1") as Int))
+            assertEquals(105, (st.findPropertyByDeclaredName("r2") as Int))
+            assertEquals(173, (st.findPropertyByDeclaredName("r3") as Int))
+            assertEquals(11, (st.findPropertyByDeclaredName("se") as Int))
             interp.reset()
         }
     }
@@ -283,8 +278,8 @@ class InterpreterOptimizationRegressionTest {
         }
         val interp = evalScript(code, ExecutionEnvironment.trusted(policy))
         val st = interp.callStack.currentSymbolTable()
-        assertEquals(10, (st.findPropertyByDeclaredName("capSum") as IntValue).value)
-        assertEquals(12_502_500L, (st.findPropertyByDeclaredName("deep") as LongValue).value)
+        assertEquals(10, (st.findPropertyByDeclaredName("capSum") as Int))
+        assertEquals(12_502_500L, (st.findPropertyByDeclaredName("deep") as Long))
     }
 
     @Test
@@ -302,30 +297,24 @@ class InterpreterOptimizationRegressionTest {
         """.trimIndent()
 
         val interp = evalScript(code)
-        val st = interp.callStack.currentSymbolTable()
-        val a = st.findPropertyByDeclaredName("a") as IntValue
-        val b = st.findPropertyByDeclaredName("b") as IntValue
-        val c = st.findPropertyByDeclaredName("c") as IntValue
-        val computed = st.findPropertyByDeclaredName("computed") as IntValue
-        val d1 = st.findPropertyByDeclaredName("d1") as DoubleValue
-        val d2 = st.findPropertyByDeclaredName("d2") as DoubleValue
-        val l1 = st.findPropertyByDeclaredName("l1") as LongValue
-        val lComp = st.findPropertyByDeclaredName("lComp") as LongValue
-        val flag = st.findPropertyByDeclaredName("flag") as BooleanValue
+        val computed = interp.property("computed") as Int
+        val d2 = interp.property("d2") as Double
+        val lComp = interp.property("lComp") as Long
+        val flag = interp.property("flag") as Boolean
 
-        val aLit = assertNotNull(a.literal)
-        val bLit = assertNotNull(b.literal)
+        val aLit = assertNotNull(interp.propertyLiteral("a"))
+        val bLit = assertNotNull(interp.propertyLiteral("b"))
         assertNotEquals(aLit.index, bLit.index)
-        assertNotNull(c.literal)
-        assertNull(computed.literal)
-        assertEquals(2, computed.value)
-        assertNotNull(d1.literal)
-        assertNull(d2.literal)
-        assertEquals(2.5, d2.value)
-        assertNotNull(l1.literal)
-        assertNull(lComp.literal)
-        assertEquals(15L, lComp.value)
-        assertTrue(flag.value)
+        assertNotNull(interp.propertyLiteral("c"))
+        assertNull(interp.propertyLiteral("computed"))
+        assertEquals(2, computed)
+        assertNotNull(interp.propertyLiteral("d1"))
+        assertNull(interp.propertyLiteral("d2"))
+        assertEquals(2.5, d2)
+        assertNotNull(interp.propertyLiteral("l1"))
+        assertNull(interp.propertyLiteral("lComp"))
+        assertEquals(15L, lComp)
+        assertTrue(flag)
     }
 
     @Test
@@ -354,13 +343,13 @@ class InterpreterOptimizationRegressionTest {
 
         val interp = evalScript(code)
         val st = interp.callStack.currentSymbolTable()
-        assertEquals(17, (st.findPropertyByDeclaredName("r1") as IntValue).value)
-        assertEquals(29, (st.findPropertyByDeclaredName("r2") as IntValue).value)
-        assertEquals(100, (st.findPropertyByDeclaredName("gAfter") as IntValue).value)
-        assertTrue((st.findPropertyByDeclaredName("s1") as StringValue).value.isNotEmpty())
-        assertTrue((st.findPropertyByDeclaredName("s2") as StringValue).value.isNotEmpty())
-        assertEquals(false, (st.findPropertyByDeclaredName("eqDiff") as BooleanValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("eqSame") as BooleanValue).value)
+        assertEquals(17, (st.findPropertyByDeclaredName("r1") as Int))
+        assertEquals(29, (st.findPropertyByDeclaredName("r2") as Int))
+        assertEquals(100, (st.findPropertyByDeclaredName("gAfter") as Int))
+        assertTrue((st.findPropertyByDeclaredName("s1") as String).isNotEmpty())
+        assertTrue((st.findPropertyByDeclaredName("s2") as String).isNotEmpty())
+        assertEquals(false, (st.findPropertyByDeclaredName("eqDiff") as Boolean))
+        assertEquals(true, (st.findPropertyByDeclaredName("eqSame") as Boolean))
 
         // Ensure immutable GlobalProperty still rejects assignment in SemanticAnalyzer
         val env = ExecutionEnvironment().apply {
@@ -370,7 +359,7 @@ class InterpreterOptimizationRegressionTest {
                     declaredName = "READ_ONLY_CONST",
                     type = "Int",
                     isMutable = false,
-                    getter = { IntValue(42, it.symbolTable()) },
+                    getter = { 42 },
                 ),
             )
         }
@@ -404,10 +393,10 @@ class InterpreterOptimizationRegressionTest {
 
         val interp = evalScript(code)
         val st = interp.callStack.currentSymbolTable()
-        assertEquals(42, (st.findPropertyByDeclaredName("rInt") as IntValue).value)
-        assertEquals("hello", (st.findPropertyByDeclaredName("rStr") as StringValue).value)
-        assertEquals(42, (st.findPropertyByDeclaredName("bInt") as IntValue).value)
-        assertEquals("hello", (st.findPropertyByDeclaredName("bStr") as StringValue).value)
+        assertEquals(42, (st.findPropertyByDeclaredName("rInt") as Int))
+        assertEquals("hello", (st.findPropertyByDeclaredName("rStr") as String))
+        assertEquals(42, (st.findPropertyByDeclaredName("bInt") as Int))
+        assertEquals("hello", (st.findPropertyByDeclaredName("bStr") as String))
     }
 
     @Test
@@ -445,15 +434,15 @@ class InterpreterOptimizationRegressionTest {
 
         val interp = evalScript(code)
         val st = interp.callStack.currentSymbolTable()
-        assertEquals(2580, (st.findPropertyByDeclaredName("totalSum") as IntValue).value)
-        assertEquals(40, (st.findPropertyByDeclaredName("totalFinally") as IntValue).value)
+        assertEquals(2580, (st.findPropertyByDeclaredName("totalSum") as Int))
+        assertEquals(40, (st.findPropertyByDeclaredName("totalFinally") as Int))
 
         // L1: revokeHandles clears cached Any parent singleton cleanly
         interp.revokeHandles()
         interp.reset()
         interp.eval()
         val stAfter = interp.callStack.currentSymbolTable()
-        assertEquals(2580, (stAfter.findPropertyByDeclaredName("totalSum") as IntValue).value)
-        assertEquals(40, (stAfter.findPropertyByDeclaredName("totalFinally") as IntValue).value)
+        assertEquals(2580, (stAfter.findPropertyByDeclaredName("totalSum") as Int))
+        assertEquals(40, (stAfter.findPropertyByDeclaredName("totalFinally") as Int))
     }
 }

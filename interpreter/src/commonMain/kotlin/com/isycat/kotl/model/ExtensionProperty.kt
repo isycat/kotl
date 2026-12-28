@@ -11,8 +11,8 @@ class ExtensionProperty(
     val typeParameters: List<TypeParameter> = emptyList(),
     val receiver: String,
     val type: String,
-    val getter: ((interpreter: Interpreter, receiver: RuntimeValue, typeArgs: Map<String, DataType>) -> RuntimeValue)? = null,
-    val setter: ((interpreter: Interpreter, receiver: RuntimeValue, value: RuntimeValue, typeArgs: Map<String, DataType>) -> Unit)? = null,
+    val getter: ((interpreter: Interpreter, receiver: Any?, typeArgs: Map<String, DataType>) -> Any?)? = null,
+    val setter: ((interpreter: Interpreter, receiver: Any?, value: Any?, typeArgs: Map<String, DataType>) -> Unit)? = null,
 ) {
     init {
         if (getter == null && setter == null) {
@@ -23,6 +23,7 @@ class ExtensionProperty(
     internal @ModifyByAnalyzer var transformedName: String? = null
     internal @ModifyByAnalyzer var typeNode: TypeNode? = null
     internal @ModifyByAnalyzer var receiverType: TypeNode? = null
+    internal var isScriptExtension: Boolean = false
 
     var contract: BindingContract? = null
         internal set
@@ -39,6 +40,7 @@ class ExtensionProperty(
         setter = setter,
     ).also {
         it.contract = contract
+        it.isScriptExtension = isScriptExtension
     }
 
     fun typeArgumentsMap(actualReceiverType: DataType): Map<String, DataType> {

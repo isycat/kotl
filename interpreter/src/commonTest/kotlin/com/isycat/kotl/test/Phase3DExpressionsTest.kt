@@ -6,29 +6,16 @@ import com.isycat.kotl.SemanticAnalyzer
 import com.isycat.kotl.error.ParseException
 import com.isycat.kotl.error.SemanticException
 import com.isycat.kotl.lexer.Lexer
-import com.isycat.kotl.model.BooleanValue
-import com.isycat.kotl.model.ByteValue
-import com.isycat.kotl.model.CharValue
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
 import com.isycat.kotl.model.DelegatedValue
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.FloatValue
 import com.isycat.kotl.model.FunctionModifier
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.IteratorValue
 import com.isycat.kotl.model.KotlinValueHolder
-import com.isycat.kotl.model.LongValue
 import com.isycat.kotl.model.ProvidedClassDefinition
-import com.isycat.kotl.model.RuntimeValue
-import com.isycat.kotl.model.ShortValue
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.model.TypeParameter
-import com.isycat.kotl.model.UIntValue
-import com.isycat.kotl.model.ULongValue
-import com.isycat.kotl.model.UnitValue
 import com.isycat.kotl.tooling.v1.KotlFrontendV1
 import com.isycat.kotl.tooling.v1.SourceUnit
 import kotlin.test.Test
@@ -109,7 +96,7 @@ class Phase3DExpressionsTest {
                 parameterTypes = listOf(CustomFunctionParameter("elements", "T", modifiers = setOf("vararg"))),
                 executable = { interp, _, args, typeArgs ->
                     @Suppress("UNCHECKED_CAST")
-                    val elems = (args[0] as KotlinValueHolder<List<RuntimeValue>>).value
+                    val elems = (args[0] as KotlinValueHolder<List<Any?>>).value
                     DelegatedValue(elems.toTypedArray(), arrayCls, listOf(typeArgs["T"]!!), interp.symbolTable())
                 },
             ),
@@ -123,8 +110,8 @@ class Phase3DExpressionsTest {
                 parameterTypes = listOf(CustomFunctionParameter("elements", "Int", modifiers = setOf("vararg"))),
                 executable = { interp, _, args, _ ->
                     @Suppress("UNCHECKED_CAST")
-                    val elems = (args[0] as KotlinValueHolder<List<RuntimeValue>>).value
-                    DelegatedValue(IntArray(elems.size) { (elems[it] as IntValue).value }, intArrCls, emptyList(), interp.symbolTable())
+                    val elems = (args[0] as KotlinValueHolder<List<Any?>>).value
+                    DelegatedValue(IntArray(elems.size) { (elems[it] as Int) }, intArrCls, emptyList(), interp.symbolTable())
                 },
             ),
         )
@@ -138,7 +125,7 @@ class Phase3DExpressionsTest {
                 modifiers = setOf(FunctionModifier.operator),
                 executable = { interp, receiver, args, _ ->
                     val arr = (receiver as KotlinValueHolder<*>).value as IntArray
-                    IntValue(arr[(args[0] as IntValue).value], interp.symbolTable())
+                    arr[(args[0] as Int)]
                 },
             ),
         )
@@ -152,8 +139,8 @@ class Phase3DExpressionsTest {
                 modifiers = setOf(FunctionModifier.operator),
                 executable = { _, receiver, args, _ ->
                     val arr = (receiver as KotlinValueHolder<*>).value as IntArray
-                    arr[(args[0] as IntValue).value] = (args[1] as IntValue).value
-                    UnitValue
+                    arr[(args[0] as Int)] = (args[1] as Int)
+                    Unit
                 },
             ),
         )
@@ -166,8 +153,8 @@ class Phase3DExpressionsTest {
                 parameterTypes = listOf(CustomFunctionParameter("elements", "Long", modifiers = setOf("vararg"))),
                 executable = { interp, _, args, _ ->
                     @Suppress("UNCHECKED_CAST")
-                    val elems = (args[0] as KotlinValueHolder<List<RuntimeValue>>).value
-                    DelegatedValue(LongArray(elems.size) { (elems[it] as LongValue).value }, longArrCls, emptyList(), interp.symbolTable())
+                    val elems = (args[0] as KotlinValueHolder<List<Any?>>).value
+                    DelegatedValue(LongArray(elems.size) { (elems[it] as Long) }, longArrCls, emptyList(), interp.symbolTable())
                 },
             ),
         )
@@ -180,8 +167,8 @@ class Phase3DExpressionsTest {
                 parameterTypes = listOf(CustomFunctionParameter("elements", "Double", modifiers = setOf("vararg"))),
                 executable = { interp, _, args, _ ->
                     @Suppress("UNCHECKED_CAST")
-                    val elems = (args[0] as KotlinValueHolder<List<RuntimeValue>>).value
-                    DelegatedValue(DoubleArray(elems.size) { (elems[it] as DoubleValue).value }, dblArrCls, emptyList(), interp.symbolTable())
+                    val elems = (args[0] as KotlinValueHolder<List<Any?>>).value
+                    DelegatedValue(DoubleArray(elems.size) { (elems[it] as Double) }, dblArrCls, emptyList(), interp.symbolTable())
                 },
             ),
         )
@@ -194,8 +181,8 @@ class Phase3DExpressionsTest {
                 parameterTypes = listOf(CustomFunctionParameter("elements", "Float", modifiers = setOf("vararg"))),
                 executable = { interp, _, args, _ ->
                     @Suppress("UNCHECKED_CAST")
-                    val elems = (args[0] as KotlinValueHolder<List<RuntimeValue>>).value
-                    DelegatedValue(FloatArray(elems.size) { (elems[it] as FloatValue).value }, fltArrCls, emptyList(), interp.symbolTable())
+                    val elems = (args[0] as KotlinValueHolder<List<Any?>>).value
+                    DelegatedValue(FloatArray(elems.size) { (elems[it] as Float) }, fltArrCls, emptyList(), interp.symbolTable())
                 },
             ),
         )
@@ -208,8 +195,8 @@ class Phase3DExpressionsTest {
                 parameterTypes = listOf(CustomFunctionParameter("elements", "Byte", modifiers = setOf("vararg"))),
                 executable = { interp, _, args, _ ->
                     @Suppress("UNCHECKED_CAST")
-                    val elems = (args[0] as KotlinValueHolder<List<RuntimeValue>>).value
-                    DelegatedValue(ByteArray(elems.size) { (elems[it] as ByteValue).value }, byteArrCls, emptyList(), interp.symbolTable())
+                    val elems = (args[0] as KotlinValueHolder<List<Any?>>).value
+                    DelegatedValue(ByteArray(elems.size) { (elems[it] as Byte) }, byteArrCls, emptyList(), interp.symbolTable())
                 },
             ),
         )
@@ -222,8 +209,8 @@ class Phase3DExpressionsTest {
                 parameterTypes = listOf(CustomFunctionParameter("elements", "Short", modifiers = setOf("vararg"))),
                 executable = { interp, _, args, _ ->
                     @Suppress("UNCHECKED_CAST")
-                    val elems = (args[0] as KotlinValueHolder<List<RuntimeValue>>).value
-                    DelegatedValue(ShortArray(elems.size) { (elems[it] as ShortValue).value }, shortArrCls, emptyList(), interp.symbolTable())
+                    val elems = (args[0] as KotlinValueHolder<List<Any?>>).value
+                    DelegatedValue(ShortArray(elems.size) { (elems[it] as Short) }, shortArrCls, emptyList(), interp.symbolTable())
                 },
             ),
         )
@@ -236,8 +223,8 @@ class Phase3DExpressionsTest {
                 parameterTypes = listOf(CustomFunctionParameter("elements", "Boolean", modifiers = setOf("vararg"))),
                 executable = { interp, _, args, _ ->
                     @Suppress("UNCHECKED_CAST")
-                    val elems = (args[0] as KotlinValueHolder<List<RuntimeValue>>).value
-                    DelegatedValue(BooleanArray(elems.size) { (elems[it] as BooleanValue).value }, boolArrCls, emptyList(), interp.symbolTable())
+                    val elems = (args[0] as KotlinValueHolder<List<Any?>>).value
+                    DelegatedValue(BooleanArray(elems.size) { (elems[it] as Boolean) }, boolArrCls, emptyList(), interp.symbolTable())
                 },
             ),
         )
@@ -250,8 +237,8 @@ class Phase3DExpressionsTest {
                 parameterTypes = listOf(CustomFunctionParameter("elements", "Char", modifiers = setOf("vararg"))),
                 executable = { interp, _, args, _ ->
                     @Suppress("UNCHECKED_CAST")
-                    val elems = (args[0] as KotlinValueHolder<List<RuntimeValue>>).value
-                    DelegatedValue(CharArray(elems.size) { (elems[it] as CharValue).value }, charArrCls, emptyList(), interp.symbolTable())
+                    val elems = (args[0] as KotlinValueHolder<List<Any?>>).value
+                    DelegatedValue(CharArray(elems.size) { (elems[it] as Char) }, charArrCls, emptyList(), interp.symbolTable())
                 },
             ),
         )
@@ -267,8 +254,8 @@ class Phase3DExpressionsTest {
                 parameterTypes = listOf(CustomFunctionParameter("elements", "UInt", modifiers = setOf("vararg"))),
                 executable = { interp, _, args, _ ->
                     @Suppress("UNCHECKED_CAST")
-                    val elems = (args[0] as KotlinValueHolder<List<RuntimeValue>>).value
-                    DelegatedValue(TestUIntStorage(IntArray(elems.size) { (elems[it] as UIntValue).value.toInt() }), uintArrCls, emptyList(), interp.symbolTable())
+                    val elems = (args[0] as KotlinValueHolder<List<Any?>>).value
+                    DelegatedValue(TestUIntStorage(IntArray(elems.size) { (elems[it] as UInt).toInt() }), uintArrCls, emptyList(), interp.symbolTable())
                 },
             ),
         )
@@ -283,10 +270,10 @@ class Phase3DExpressionsTest {
                 executable = { interp, receiver, _, _ ->
                     val data = ((receiver as KotlinValueHolder<*>).value as TestUIntStorage).data
                     val st = interp.symbolTable()
-                    val iter = object : Iterator<RuntimeValue> {
+                    val iter = object : Iterator<Any?> {
                         var i = 0
                         override fun hasNext(): Boolean = i < data.size
-                        override fun next(): RuntimeValue = UIntValue(data[i++].toUInt(), st)
+                        override fun next(): Any = data[i++].toUInt()
                     }
                     IteratorValue(iter, st.UIntType, st)
                 },
@@ -301,8 +288,8 @@ class Phase3DExpressionsTest {
                 parameterTypes = listOf(CustomFunctionParameter("elements", "ULong", modifiers = setOf("vararg"))),
                 executable = { interp, _, args, _ ->
                     @Suppress("UNCHECKED_CAST")
-                    val elems = (args[0] as KotlinValueHolder<List<RuntimeValue>>).value
-                    DelegatedValue(TestULongStorage(LongArray(elems.size) { (elems[it] as ULongValue).value.toLong() }), ulongArrCls, emptyList(), interp.symbolTable())
+                    val elems = (args[0] as KotlinValueHolder<List<Any?>>).value
+                    DelegatedValue(TestULongStorage(LongArray(elems.size) { (elems[it] as ULong).toLong() }), ulongArrCls, emptyList(), interp.symbolTable())
                 },
             ),
         )
@@ -317,10 +304,10 @@ class Phase3DExpressionsTest {
                 executable = { interp, receiver, _, _ ->
                     val data = ((receiver as KotlinValueHolder<*>).value as TestULongStorage).data
                     val st = interp.symbolTable()
-                    val iter = object : Iterator<RuntimeValue> {
+                    val iter = object : Iterator<Any?> {
                         var i = 0
                         override fun hasNext(): Boolean = i < data.size
-                        override fun next(): RuntimeValue = ULongValue(data[i++].toULong(), st)
+                        override fun next(): Any = data[i++].toULong()
                     }
                     IteratorValue(iter, st.ULongType, st)
                 },
@@ -385,10 +372,10 @@ class Phase3DExpressionsTest {
         assertTrue(KotlFrontendV1.exportScriptGraph(SourceUnit("lambda_labels.kt", code), env).programView.declarations.isNotEmpty())
 
         val st = evalScript(code, env).callStack.currentSymbolTable()
-        assertEquals(12, (st.findPropertyByDeclaredName("sumSkipping3") as IntValue).value) // 1+2+4+5
-        assertEquals(108, (st.findPropertyByDeclaredName("mapped") as IntValue).value) // 1+100+3+4
-        assertEquals(42, (st.findPropertyByDeclaredName("explicitTrailing") as IntValue).value)
-        assertEquals(21, (st.findPropertyByDeclaredName("standaloneRes") as IntValue).value)
+        assertEquals(12, (st.findPropertyByDeclaredName("sumSkipping3") as Int)) // 1+2+4+5
+        assertEquals(108, (st.findPropertyByDeclaredName("mapped") as Int)) // 1+100+3+4
+        assertEquals(42, (st.findPropertyByDeclaredName("explicitTrailing") as Int))
+        assertEquals(21, (st.findPropertyByDeclaredName("standaloneRes") as Int))
     }
 
     @Test
@@ -483,11 +470,11 @@ class Phase3DExpressionsTest {
 
         val st = evalScript(code, env).callStack.currentSymbolTable()
         // i=1: 11,12,13; i=2: 21 (continue@outer at j=2); i=3: 31 (break@outer at j=2)
-        assertEquals("11,12,13,21,31,", (st.findPropertyByDeclaredName("forTrace") as StringValue).value)
+        assertEquals("11,12,13,21,31,", (st.findPropertyByDeclaredName("forTrace") as String))
         // wi=1: 11+13+14=38; wi=2: 21+23+24=68; wi=3: 31 (break@wOuter at wj=3) -> 38+68+31=137
-        assertEquals(137, (st.findPropertyByDeclaredName("whileSum") as IntValue).value)
+        assertEquals(137, (st.findPropertyByDeclaredName("whileSum") as Int))
         // di=1: 3; di=2: 1 (continue@dOuter at dj=2); di=3: 1 (break@dOuter at dj=2) -> 5
-        assertEquals(5, (st.findPropertyByDeclaredName("doCount") as IntValue).value)
+        assertEquals(5, (st.findPropertyByDeclaredName("doCount") as Int))
     }
 
     @Test
@@ -567,12 +554,12 @@ class Phase3DExpressionsTest {
         assertTrue(KotlFrontendV1.exportScriptGraph(SourceUnit("op_invoke.kt", code), env).programView.declarations.isNotEmpty())
 
         val st = evalScript(code, env).callStack.currentSymbolTable()
-        assertEquals(8, (st.findPropertyByDeclaredName("r1") as IntValue).value)
-        assertEquals(12, (st.findPropertyByDeclaredName("r2") as IntValue).value)
-        assertEquals(27, (st.findPropertyByDeclaredName("r3") as IntValue).value)
-        assertEquals(123, (st.findPropertyByDeclaredName("r4") as IntValue).value)
-        assertEquals(42, (st.findPropertyByDeclaredName("r5") as IntValue).value)
-        assertEquals(42, (st.findPropertyByDeclaredName("r6") as IntValue).value)
+        assertEquals(8, (st.findPropertyByDeclaredName("r1") as Int))
+        assertEquals(12, (st.findPropertyByDeclaredName("r2") as Int))
+        assertEquals(27, (st.findPropertyByDeclaredName("r3") as Int))
+        assertEquals(123, (st.findPropertyByDeclaredName("r4") as Int))
+        assertEquals(42, (st.findPropertyByDeclaredName("r5") as Int))
+        assertEquals(42, (st.findPropertyByDeclaredName("r6") as Int))
     }
 
     @Test
@@ -611,17 +598,17 @@ class Phase3DExpressionsTest {
         """.trimIndent()
 
         val st = evalScript(code).callStack.currentSymbolTable()
-        assertEquals(10, (st.findPropertyByDeclaredName("postIncOld") as IntValue).value)
-        assertEquals(12, (st.findPropertyByDeclaredName("postIncNew") as IntValue).value)
-        assertEquals(14, (st.findPropertyByDeclaredName("preIncNew") as IntValue).value)
-        assertEquals(14, (st.findPropertyByDeclaredName("postDecOld") as IntValue).value)
-        assertEquals(10, (st.findPropertyByDeclaredName("preDecNew") as IntValue).value)
-        assertEquals(15, (st.findPropertyByDeclaredName("tPre") as IntValue).value)
-        assertEquals(15, (st.findPropertyByDeclaredName("tPost") as IntValue).value)
-        assertEquals(5, (st.findPropertyByDeclaredName("tFinal") as IntValue).value)
-        assertEquals(102, (st.findPropertyByDeclaredName("propPre") as IntValue).value)
-        assertEquals(102, (st.findPropertyByDeclaredName("idxPost") as IntValue).value)
-        assertEquals(104, (st.findPropertyByDeclaredName("idxFinal") as IntValue).value)
+        assertEquals(10, (st.findPropertyByDeclaredName("postIncOld") as Int))
+        assertEquals(12, (st.findPropertyByDeclaredName("postIncNew") as Int))
+        assertEquals(14, (st.findPropertyByDeclaredName("preIncNew") as Int))
+        assertEquals(14, (st.findPropertyByDeclaredName("postDecOld") as Int))
+        assertEquals(10, (st.findPropertyByDeclaredName("preDecNew") as Int))
+        assertEquals(15, (st.findPropertyByDeclaredName("tPre") as Int))
+        assertEquals(15, (st.findPropertyByDeclaredName("tPost") as Int))
+        assertEquals(5, (st.findPropertyByDeclaredName("tFinal") as Int))
+        assertEquals(102, (st.findPropertyByDeclaredName("propPre") as Int))
+        assertEquals(102, (st.findPropertyByDeclaredName("idxPost") as Int))
+        assertEquals(104, (st.findPropertyByDeclaredName("idxFinal") as Int))
     }
 
     @Test
@@ -750,17 +737,17 @@ class Phase3DExpressionsTest {
         assertTrue(KotlFrontendV1.exportScriptGraph(SourceUnit("spread.kt", code), env).programView.declarations.isNotEmpty())
 
         val st = evalScript(code, env).callStack.currentSymbolTable()
-        assertEquals(1234567, (st.findPropertyByDeclaredName("rMixed") as IntValue).value)
-        assertEquals(60L, (st.findPropertyByDeclaredName("rLong") as LongValue).value)
-        assertEquals(4.0, (st.findPropertyByDeclaredName("rDbl") as DoubleValue).value)
-        assertEquals(5.0f, (st.findPropertyByDeclaredName("rFlt") as FloatValue).value)
-        assertEquals(6, (st.findPropertyByDeclaredName("rByte") as IntValue).value)
-        assertEquals(30, (st.findPropertyByDeclaredName("rShort") as IntValue).value)
-        assertEquals(3, (st.findPropertyByDeclaredName("rBool") as IntValue).value)
-        assertEquals("abcd", (st.findPropertyByDeclaredName("rChar") as StringValue).value)
-        assertEquals(10u, (st.findPropertyByDeclaredName("rUInt") as UIntValue).value)
-        assertEquals(42uL, (st.findPropertyByDeclaredName("rULong") as ULongValue).value)
-        assertEquals("w,x,y,z,", (st.findPropertyByDeclaredName("rGen") as StringValue).value)
+        assertEquals(1234567, (st.findPropertyByDeclaredName("rMixed") as Int))
+        assertEquals(60L, (st.findPropertyByDeclaredName("rLong") as Long))
+        assertEquals(4.0, (st.findPropertyByDeclaredName("rDbl") as Double))
+        assertEquals(5.0f, (st.findPropertyByDeclaredName("rFlt") as Float))
+        assertEquals(6, (st.findPropertyByDeclaredName("rByte") as Int))
+        assertEquals(30, (st.findPropertyByDeclaredName("rShort") as Int))
+        assertEquals(3, (st.findPropertyByDeclaredName("rBool") as Int))
+        assertEquals("abcd", (st.findPropertyByDeclaredName("rChar") as String))
+        assertEquals(10u, (st.findPropertyByDeclaredName("rUInt") as UInt))
+        assertEquals(42uL, (st.findPropertyByDeclaredName("rULong") as ULong))
+        assertEquals("w,x,y,z,", (st.findPropertyByDeclaredName("rGen") as String))
     }
 
     @Test
@@ -857,16 +844,16 @@ class Phase3DExpressionsTest {
         assertTrue(KotlFrontendV1.exportScriptGraph(SourceUnit("callable_refs.kt", code), env).programView.declarations.isNotEmpty())
 
         val st = evalScript(code, env).callStack.currentSymbolTable()
-        assertEquals(1, (st.findPropertyByDeclaredName("evalAfterCreate") as IntValue).value)
-        assertEquals(1, (st.findPropertyByDeclaredName("evalAfterCalls") as IntValue).value)
-        assertEquals(15, (st.findPropertyByDeclaredName("b1") as IntValue).value)
-        assertEquals(22, (st.findPropertyByDeclaredName("b2") as IntValue).value)
-        assertEquals(100, (st.findPropertyByDeclaredName("p1") as IntValue).value)
-        assertEquals(250, (st.findPropertyByDeclaredName("p2") as IntValue).value)
-        assertEquals(1, (st.findPropertyByDeclaredName("propFetches") as IntValue).value)
-        assertEquals(106, (st.findPropertyByDeclaredName("ptSum") as IntValue).value)
-        assertEquals("int:1|str:a|pair:2+3|int:9", (st.findPropertyByDeclaredName("outOver") as StringValue).value)
-        assertEquals("i:4:1|s:z:1|i:5:1|s:q:1", (st.findPropertyByDeclaredName("outMemberOver") as StringValue).value)
+        assertEquals(1, (st.findPropertyByDeclaredName("evalAfterCreate") as Int))
+        assertEquals(1, (st.findPropertyByDeclaredName("evalAfterCalls") as Int))
+        assertEquals(15, (st.findPropertyByDeclaredName("b1") as Int))
+        assertEquals(22, (st.findPropertyByDeclaredName("b2") as Int))
+        assertEquals(100, (st.findPropertyByDeclaredName("p1") as Int))
+        assertEquals(250, (st.findPropertyByDeclaredName("p2") as Int))
+        assertEquals(1, (st.findPropertyByDeclaredName("propFetches") as Int))
+        assertEquals(106, (st.findPropertyByDeclaredName("ptSum") as Int))
+        assertEquals("int:1|str:a|pair:2+3|int:9", (st.findPropertyByDeclaredName("outOver") as String))
+        assertEquals("i:4:1|s:z:1|i:5:1|s:q:1", (st.findPropertyByDeclaredName("outMemberOver") as String))
     }
 
     @Test
@@ -984,24 +971,24 @@ class Phase3DExpressionsTest {
         """.trimIndent()
 
         val st = evalScript(code, env).callStack.currentSymbolTable()
-        assertEquals("AI0V100", (st.findPropertyByDeclaredName("trace1") as StringValue).value)
-        assertEquals("AI1V5", (st.findPropertyByDeclaredName("trace2") as StringValue).value)
-        assertEquals("AI2", (st.findPropertyByDeclaredName("trace3") as StringValue).value)
-        assertEquals("AI2", (st.findPropertyByDeclaredName("trace4") as StringValue).value)
-        assertEquals("OV60", (st.findPropertyByDeclaredName("trace5") as StringValue).value)
-        assertEquals("OV7", (st.findPropertyByDeclaredName("trace6") as StringValue).value)
-        assertEquals("O", (st.findPropertyByDeclaredName("trace7") as StringValue).value)
-        assertEquals("O", (st.findPropertyByDeclaredName("trace8") as StringValue).value)
-        assertEquals("BI0V9", (st.findPropertyByDeclaredName("trace9") as StringValue).value)
+        assertEquals("AI0V100", (st.findPropertyByDeclaredName("trace1") as String))
+        assertEquals("AI1V5", (st.findPropertyByDeclaredName("trace2") as String))
+        assertEquals("AI2", (st.findPropertyByDeclaredName("trace3") as String))
+        assertEquals("AI2", (st.findPropertyByDeclaredName("trace4") as String))
+        assertEquals("OV60", (st.findPropertyByDeclaredName("trace5") as String))
+        assertEquals("OV7", (st.findPropertyByDeclaredName("trace6") as String))
+        assertEquals("O", (st.findPropertyByDeclaredName("trace7") as String))
+        assertEquals("O", (st.findPropertyByDeclaredName("trace8") as String))
+        assertEquals("BI0V9", (st.findPropertyByDeclaredName("trace9") as String))
 
-        assertEquals(100, (st.findPropertyByDeclaredName("a0") as IntValue).value)
-        assertEquals(25, (st.findPropertyByDeclaredName("a1") as IntValue).value)
-        assertEquals(30, (st.findPropertyByDeclaredName("oldIdx2") as IntValue).value)
-        assertEquals(30, (st.findPropertyByDeclaredName("newIdx2") as IntValue).value)
-        assertEquals(30, (st.findPropertyByDeclaredName("a2") as IntValue).value)
-        assertEquals(67, (st.findPropertyByDeclaredName("oldProp") as IntValue).value)
-        assertEquals(69, (st.findPropertyByDeclaredName("newProp") as IntValue).value)
-        assertEquals(69, (st.findPropertyByDeclaredName("finalProp") as IntValue).value)
-        assertEquals(14, (st.findPropertyByDeclaredName("bagTotal") as IntValue).value)
+        assertEquals(100, (st.findPropertyByDeclaredName("a0") as Int))
+        assertEquals(25, (st.findPropertyByDeclaredName("a1") as Int))
+        assertEquals(30, (st.findPropertyByDeclaredName("oldIdx2") as Int))
+        assertEquals(30, (st.findPropertyByDeclaredName("newIdx2") as Int))
+        assertEquals(30, (st.findPropertyByDeclaredName("a2") as Int))
+        assertEquals(67, (st.findPropertyByDeclaredName("oldProp") as Int))
+        assertEquals(69, (st.findPropertyByDeclaredName("newProp") as Int))
+        assertEquals(69, (st.findPropertyByDeclaredName("finalProp") as Int))
+        assertEquals(14, (st.findPropertyByDeclaredName("bagTotal") as Int))
     }
 }

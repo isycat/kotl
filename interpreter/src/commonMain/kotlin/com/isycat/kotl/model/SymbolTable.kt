@@ -102,13 +102,6 @@ internal class RootScopeState {
     var hasAnyTypeAliasDeclared: Boolean = false
     var hasAnyUserTypeAliasDeclared: Boolean = false
 
-    // Lazy pools for computed primitive values (NEVER used when literal != null or definition != null)
-    var trueValue: BooleanValue? = null
-    var falseValue: BooleanValue? = null
-    var intPool: Array<IntValue?>? = null
-    var longPool: Array<LongValue?>? = null
-    var charPool: Array<CharValue?>? = null
-
     fun clearPerRunCaches(rootScope: SymbolTable) {
         parameterizedResolvers.clear()
         runtimeMemberResolvers.clear()
@@ -265,49 +258,6 @@ open class SymbolTable(
     val NullableUIntType: PrimitiveType get() = rootState!!.nullableUIntType
     val NullableULongType: PrimitiveType get() = rootState!!.nullableULongType
 
-    /** Returns a pooled [BooleanValue] for this root scope. */
-    internal fun booleanValue(value: Boolean): BooleanValue {
-        val rs = rootState!!
-        return if (value) {
-            rs.trueValue ?: BooleanValue(true, rootScope).also { rs.trueValue = it }
-        } else {
-            rs.falseValue ?: BooleanValue(false, rootScope).also { rs.falseValue = it }
-        }
-    }
-
-    /** Returns a pooled computed [IntValue] (`literal == null`) for `-128..1023`, or a fresh instance otherwise. */
-    internal fun intValue(value: Int): IntValue {
-        if (value in -128..1023) {
-            val rs = rootState!!
-            val pool = rs.intPool ?: arrayOfNulls<IntValue>(1152).also { rs.intPool = it }
-            val idx = value + 128
-            return pool[idx] ?: IntValue(value, rootScope).also { pool[idx] = it }
-        }
-        return IntValue(value, rootScope)
-    }
-
-    /** Returns a pooled computed [LongValue] (`literal == null`) for `-16..255`, or a fresh instance otherwise. */
-    internal fun longValue(value: Long): LongValue {
-        if (value in -16L..255L) {
-            val rs = rootState!!
-            val pool = rs.longPool ?: arrayOfNulls<LongValue>(272).also { rs.longPool = it }
-            val idx = (value + 16L).toInt()
-            return pool[idx] ?: LongValue(value, rootScope).also { pool[idx] = it }
-        }
-        return LongValue(value, rootScope)
-    }
-
-    /** Returns a pooled [CharValue] for ASCII `0..127`, or a fresh instance otherwise. */
-    internal fun charValue(value: Char): CharValue {
-        val code = value.code
-        if (code in 0..127) {
-            val rs = rootState!!
-            val pool = rs.charPool ?: arrayOfNulls<CharValue>(128).also { rs.charPool = it }
-            return pool[code] ?: CharValue(value, rootScope).also { pool[code] = it }
-        }
-        return CharValue(value, rootScope)
-    }
-
     protected fun initPrimitiveTypes() {
         fun getPrimitiveClass(typeName: PrimitiveTypeName, isNullable: Boolean): ClassDefinition {
             return rootScope.findClassDef("${typeName.name}${if (isNullable) "?" else ""}", isThisScopeOnly = true)
@@ -400,15 +350,14 @@ open class SymbolTable(
         name: String,
         dataType: DataType,
         isMutable: Boolean,
-        value: RuntimeValue,
+        value: Any?,
     ): RuntimeValueHolder {
         val valMap = ensurePropertyValues()
         if (valMap.containsKey(name) || _propertyDeclarations?.containsKey(name) == true) {
             throw DuplicateIdentifierException(position = position, name = name, classifier = IdentifierClassifier.Property)
         }
-        val valueType = value.type()
-        if (dataType !== valueType && !dataType.isCastableFrom(valueType) && dataType != valueType) {
-            throw RuntimeException("Expected type ${dataType.descriptiveName} but actual type is ${valueType.descriptiveName}")
+        if (!isValueCompatibleWithType(value, dataType)) {
+            throw RuntimeException("Expected type ${dataType.descriptiveName} but actual type is ${describeValueType(value)}")
         }
         val holder = RuntimeValueHolder(dataType, isMutable, value)
         valMap[name] = holder
@@ -1041,7 +990,7 @@ open class SymbolTable(
         return null
     }
 
-    fun assign(name: String, value: RuntimeValue): Boolean {
+    fun assign(name: String, value: Any?): Boolean {
         var scope: SymbolTable? = this
         while (scope != null) {
             val existing = scope._propertyValues?.get(name)
@@ -1049,10 +998,8 @@ open class SymbolTable(
                 if (existing is RuntimeValueHolder) {
                     existing.assign(value = value)
                 } else {
-                    val valueType = value.type()
-                    val propType = existing.type
-                    if (propType !== valueType && !propType.isCastableFrom(valueType) && propType != valueType) {
-                        throw RuntimeException("Expected type ${propType.descriptiveName} but actual type is ${valueType.descriptiveName}")
+                    if (!isValueCompatibleWithType(value, existing.type)) {
+                        throw RuntimeException("Expected type ${existing.type.descriptiveName} but actual type is ${describeValueType(value)}")
                     }
                     existing.assign(value = value)
                 }
@@ -1060,9 +1007,8 @@ open class SymbolTable(
             }
             val propType = scope._propertyDeclarations?.get(name)
             if (propType != null) {
-                val valueType = value.type()
-                if (propType.type !== valueType && !propType.type.isCastableFrom(valueType) && propType.type != valueType) {
-                    throw RuntimeException("Expected type ${propType.type.descriptiveName} but actual type is ${valueType.descriptiveName}")
+                if (!isValueCompatibleWithType(value, propType.type)) {
+                    throw RuntimeException("Expected type ${propType.type.descriptiveName} but actual type is ${describeValueType(value)}")
                 }
                 val holder = RuntimeValueHolder(propType.type, propType.isMutable, value)
                 scope.ensurePropertyValues()[name] = holder
@@ -1097,7 +1043,7 @@ open class SymbolTable(
             ?: throw RuntimeException("The variable `$name` has not been declared")
     }
 
-    fun read(name: String, isThisScopeOnly: Boolean = false): RuntimeValue {
+    fun read(name: String, isThisScopeOnly: Boolean = false): Any? {
         var scope: SymbolTable? = this
         while (scope != null) {
             val holder = scope._propertyValues?.get(name)
@@ -1399,7 +1345,11 @@ open class SymbolTable(
     fun findTransformedNameByDeclaredName(declaredName: String): String =
         _propertyValues!!.keys.firstOrNull { it.substring(0 ..< it.lastIndexOf('/')) == declaredName }!!
 
-    fun findPropertyByDeclaredName(declaredName: String): RuntimeValue? {
+    fun findPropertyByDeclaredName(declaredName: String): Any? {
+        return unwrapAnnotated(findRawPropertyByDeclaredName(declaredName))
+    }
+
+    internal fun findRawPropertyByDeclaredName(declaredName: String): Any? {
         return findTransformedNameByDeclaredName(declaredName)
             .let { transformedName -> _propertyValues?.get(transformedName)?.read() }
     }

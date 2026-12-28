@@ -1,7 +1,6 @@
 import com.isycat.kotl.KotlInterpreter
 import com.isycat.kotl.error.ParseException
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -15,7 +14,7 @@ class LazyAndMemberDelegationTest {
             code = code.trimIndent(),
             executionEnvironment = ExecutionEnvironment().apply { install(AllStdLibModules(outputToConsoleFunction = {})) },
         ).also { it.eval() }.symbolTable()
-        return names.map { (table.findPropertyByDeclaredName(it) as IntValue).value }
+        return names.map { (table.findPropertyByDeclaredName(it) as Int) }
     }
 
     @Test

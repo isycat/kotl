@@ -2,8 +2,8 @@ package com.isycat.kotl.model
 
 import com.isycat.kotl.lexer.BuiltinFilename
 
-fun PairValue(value: Pair<RuntimeValue, RuntimeValue>, typeA: DataType, typeB: DataType, symbolTable: SymbolTable) : DelegatedValue<Pair<RuntimeValue, RuntimeValue>>
-    = DelegatedValue<Pair<RuntimeValue, RuntimeValue>>(value, PairClass.clazz, listOf(typeA, typeB), symbolTable)
+fun PairValue(value: Pair<Any?, Any?>, typeA: DataType, typeB: DataType, symbolTable: SymbolTable) : DelegatedValue<Pair<Any?, Any?>>
+    = DelegatedValue<Pair<Any?, Any?>>(value, PairClass.clazz, listOf(typeA, typeB), symbolTable)
 
 object PairClass {
     val clazz = ProvidedClassDefinition(
@@ -17,12 +17,13 @@ object PairClass {
             CustomFunctionParameter("first", "A"),
             CustomFunctionParameter("second", "B"),
         ),
-        constructInstance = { interpreter, callArguments, callPosition ->
+        constructInstance = { interpreter, callArguments, _ ->
+            val st = interpreter.symbolTable()
             PairValue(
                 Pair(callArguments[0], callArguments[1]),
-                callArguments[0].type(), // TODO
-                callArguments[1].type(), // TODO
-                interpreter.symbolTable(),
+                runtimeTypeOf(callArguments[0], st),
+                runtimeTypeOf(callArguments[1], st),
+                st,
             )
         },
         position = SourcePosition(BuiltinFilename.BUILTIN, 1, 1),
@@ -39,8 +40,9 @@ object PairClass {
             ),
             "Pair<A, B>",
             "A",
-            getter = { interpreter, receiver, typeArgs ->
-                (receiver as DelegatedValue<Pair<RuntimeValue, RuntimeValue>>).value.first
+            getter = { _, receiver, _ ->
+                @Suppress("UNCHECKED_CAST")
+                (receiver as DelegatedValue<Pair<Any?, Any?>>).value.first
             },
         )
 
@@ -52,8 +54,9 @@ object PairClass {
             ),
             "Pair<A, B>",
             "B",
-            getter = { interpreter, receiver, typeArgs ->
-                (receiver as DelegatedValue<Pair<RuntimeValue, RuntimeValue>>).value.second
+            getter = { _, receiver, _ ->
+                @Suppress("UNCHECKED_CAST")
+                (receiver as DelegatedValue<Pair<Any?, Any?>>).value.second
             },
         )
     }

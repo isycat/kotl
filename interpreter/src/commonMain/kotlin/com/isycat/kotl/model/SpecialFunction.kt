@@ -8,7 +8,7 @@ import com.isycat.kotl.lexer.Lexer
 class SpecialFunction(
     val function: FunctionDeclarationNode
 ) {
-    fun call(interpreter: Interpreter, subject: RuntimeValue, arguments: List<RuntimeValue>): RuntimeValue {
+    fun call(interpreter: Interpreter, subject: Any?, arguments: List<Any?>): Any? {
         return with(interpreter) {
             FunctionCallNode(
                 function = function,

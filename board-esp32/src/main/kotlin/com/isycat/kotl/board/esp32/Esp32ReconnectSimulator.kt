@@ -18,22 +18,14 @@ import com.isycat.kotl.compiler.embedded.ToolchainDiscovery
 import com.isycat.kotl.compiler.storage.StorageAnalyzer
 import com.isycat.kotl.compiler.storage.StoragePlan
 import com.isycat.kotl.compiler.storage.StoragePlanValidator
-import com.isycat.kotl.model.BooleanValue
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
 import com.isycat.kotl.model.DelegatedValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.LambdaValue
 import com.isycat.kotl.model.LibraryModule
-import com.isycat.kotl.model.LongValue
-import com.isycat.kotl.model.NullValue
-import com.isycat.kotl.model.RuntimeValue
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
-import com.isycat.kotl.model.UIntValue
-import com.isycat.kotl.model.ULongValue
-import com.isycat.kotl.model.UnitValue
+import com.isycat.kotl.model.kotlToString
 import com.isycat.kotl.stdlib.AllStdLibModules
 import com.isycat.kotl.stdlib.array.IntArrayValue
 import com.isycat.kotl.tooling.v1.KotlFrontendV1
@@ -268,8 +260,8 @@ object Esp32ReconnectSimulator {
                     functionName = "wifiConnected",
                     returnType = "Boolean",
                     parameterTypes = emptyList(),
-                    executable = { interpreter, _, _, _ ->
-                        BooleanValue(wifiConnected, interpreter.symbolTable())
+                    executable = { _, _, _, _ ->
+                        wifiConnected
                     },
                 ),
             )
@@ -280,10 +272,10 @@ object Esp32ReconnectSimulator {
                     functionName = "wifiReconnect",
                     returnType = "Boolean",
                     parameterTypes = emptyList(),
-                    executable = { interpreter, _, _, _ ->
+                    executable = { _, _, _, _ ->
                         wifiConnected = true
                         eventsOut += Esp32Event.WifiReconnect(true)
-                        BooleanValue(true, interpreter.symbolTable())
+                        true
                     },
                 ),
             )
@@ -297,10 +289,10 @@ object Esp32ReconnectSimulator {
                         CustomFunctionParameter("topicId", "Int"),
                         CustomFunctionParameter("payloadValue", "Int"),
                     ),
-                    executable = { interpreter, _, args, _ ->
-                        val topicId = (args[0] as IntValue).value
-                        val payloadValue = (args[1] as IntValue).value
-                        val ok = if (queueDepth < script.queueCapacity) {
+                    executable = { _, _, args, _ ->
+                        val topicId = args[0] as Int
+                        val payloadValue = args[1] as Int
+                        if (queueDepth < script.queueCapacity) {
                             queueDepth++
                             eventsOut += Esp32Event.NetEnqueued(topicId, payloadValue, queueDepth)
                             true
@@ -308,7 +300,6 @@ object Esp32ReconnectSimulator {
                             eventsOut += Esp32Event.NetBackpressureReject(topicId, payloadValue, queueDepth)
                             false
                         }
-                        BooleanValue(ok, interpreter.symbolTable())
                     },
                 ),
             )
@@ -319,7 +310,7 @@ object Esp32ReconnectSimulator {
                     functionName = "netPollEvent",
                     returnType = "Int",
                     parameterTypes = emptyList(),
-                    executable = { interpreter, _, _, _ ->
+                    executable = { _, _, _, _ ->
                         if (script.maxPolls > 0 && pollCount >= script.maxPolls) {
                             throw Esp32SimulationStopSignal()
                         }
@@ -347,7 +338,7 @@ object Esp32ReconnectSimulator {
                             nextEv
                         }
                         eventsOut += Esp32Event.NetPoll(ev)
-                        IntValue(ev, interpreter.symbolTable())
+                        ev
                     },
                 ),
             )
@@ -358,8 +349,8 @@ object Esp32ReconnectSimulator {
                     functionName = "netQueueDepth",
                     returnType = "Int",
                     parameterTypes = emptyList(),
-                    executable = { interpreter, _, _, _ ->
-                        IntValue(queueDepth, interpreter.symbolTable())
+                    executable = { _, _, _, _ ->
+                        queueDepth
                     },
                 ),
             )
@@ -374,13 +365,13 @@ object Esp32ReconnectSimulator {
                         CustomFunctionParameter("high", "Boolean"),
                     ),
                     executable = { _, _, args, _ ->
-                        val pin = (args[0] as IntValue).value
-                        val high = (args[1] as BooleanValue).value
+                        val pin = args[0] as Int
+                        val high = args[1] as Boolean
                         if (pin in gpioVal.indices) {
                             gpioVal[pin] = high
                         }
                         eventsOut += Esp32Event.GpioSet(pin, high)
-                        UnitValue
+                        Unit
                     },
                 ),
             )
@@ -392,12 +383,12 @@ object Esp32ReconnectSimulator {
                     returnType = "Unit",
                     parameterTypes = listOf(CustomFunctionParameter("ms", "Int")),
                     executable = { _, _, args, _ ->
-                        val ms = (args[0] as IntValue).value
+                        val ms = args[0] as Int
                         if (ms > 0) {
                             ticksMs = (ticksMs.toUInt() + ms.toUInt()).toInt()
                         }
                         eventsOut += Esp32Event.SleepMs(ms, ticksMs)
-                        UnitValue
+                        Unit
                     },
                 ),
             )
@@ -408,8 +399,8 @@ object Esp32ReconnectSimulator {
                     functionName = "ticksMs",
                     returnType = "Int",
                     parameterTypes = emptyList(),
-                    executable = { interpreter, _, _, _ ->
-                        IntValue(ticksMs, interpreter.symbolTable())
+                    executable = { _, _, _, _ ->
+                        ticksMs
                     },
                 ),
             )
@@ -422,7 +413,7 @@ object Esp32ReconnectSimulator {
                     parameterTypes = emptyList(),
                     executable = { _, _, _, _ ->
                         eventsOut += Esp32Event.WatchdogFeed(ticksMs)
-                        UnitValue
+                        Unit
                     },
                 ),
             )
@@ -437,10 +428,10 @@ object Esp32ReconnectSimulator {
                         CustomFunctionParameter("value", "Int"),
                     ),
                     executable = { _, _, args, _ ->
-                        val tag = (args[0] as IntValue).value
-                        val value = (args[1] as IntValue).value
+                        val tag = args[0] as Int
+                        val value = args[1] as Int
                         eventsOut += Esp32Event.Trace(tag, value)
-                        UnitValue
+                        Unit
                     },
                 ),
             )
@@ -454,7 +445,7 @@ object Esp32ReconnectSimulator {
                     parameterTypes = listOf(CustomFunctionParameter("handler", "() -> Unit")),
                     executable = { _, _, args, _ ->
                         registeredHandler = args[0] as LambdaValue
-                        UnitValue
+                        Unit
                     },
                 ),
             )
@@ -467,7 +458,7 @@ object Esp32ReconnectSimulator {
                     parameterTypes = emptyList(),
                     executable = { _, _, _, _ ->
                         registeredHandler?.execute(emptyArray())
-                        UnitValue
+                        Unit
                     },
                 ),
             )
@@ -480,7 +471,7 @@ object Esp32ReconnectSimulator {
                     parameterTypes = emptyList(),
                     executable = { _, _, _, _ ->
                         registeredHandler = null
-                        UnitValue
+                        Unit
                     },
                 ),
             )
@@ -493,8 +484,8 @@ object Esp32ReconnectSimulator {
                     parameterTypes = emptyList(),
                     executable = { interpreter, receiver, _, _ ->
                         @Suppress("UNCHECKED_CAST")
-                        val seq = (receiver as DelegatedValue<Sequence<RuntimeValue>>).value
-                        val list = seq.map { (it as IntValue).value }.toList()
+                        val seq = (receiver as DelegatedValue<Sequence<Any?>>).value
+                        val list = seq.map { it as Int }.toList()
                         IntArrayValue(list.toIntArray(), interpreter.symbolTable())
                     },
                 ),
@@ -508,8 +499,8 @@ object Esp32ReconnectSimulator {
                     parameterTypes = emptyList(),
                     executable = { interpreter, receiver, _, _ ->
                         @Suppress("UNCHECKED_CAST")
-                        val list = (receiver as DelegatedValue<List<RuntimeValue>>).value
-                        val arr = IntArray(list.size) { idx -> (list[idx] as IntValue).value }
+                        val list = (receiver as DelegatedValue<List<Any?>>).value
+                        val arr = IntArray(list.size) { idx -> list[idx] as Int }
                         IntArrayValue(arr, interpreter.symbolTable())
                     },
                 ),
@@ -931,16 +922,12 @@ object Esp32ReconnectSimulator {
         )
     }
 
-    private fun unwrapValue(rv: RuntimeValue): Any? = when (rv) {
-        is IntValue -> rv.value
-        is LongValue -> rv.value
-        is UIntValue -> rv.value
-        is ULongValue -> rv.value
-        is BooleanValue -> rv.value
-        is StringValue -> rv.value
-        is NullValue -> null
-        is UnitValue -> Unit
-        else -> rv.toString()
+    private fun unwrapValue(rv: Any?): Any? = when (rv) {
+        null -> null
+        is Unit -> Unit
+        is Int, is Long, is UInt, is ULong, is Boolean, is String,
+        is Byte, is Short, is Float, is Double, is Char, is UByte, is UShort -> rv
+        else -> kotlToString(rv)
     }
 
     private fun classifyInterpreterFault(t: Throwable): FaultCategory? {

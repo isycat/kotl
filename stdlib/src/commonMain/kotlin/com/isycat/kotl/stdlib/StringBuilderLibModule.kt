@@ -1,22 +1,18 @@
 package com.isycat.kotl.stdlib
 
 import com.isycat.kotl.Interpreter
-import com.isycat.kotl.model.BooleanValue
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
 import com.isycat.kotl.model.DelegatedValue
 import com.isycat.kotl.model.ExtensionProperty
 import com.isycat.kotl.model.FunctionModifier
 import com.isycat.kotl.model.GlobalProperty
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.KotlinValueHolder
 import com.isycat.kotl.model.LibraryModule
-import com.isycat.kotl.model.NullValue
 import com.isycat.kotl.model.ProvidedClassDefinition
-import com.isycat.kotl.model.RuntimeValue
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.model.SymbolTable
+import com.isycat.kotl.model.kotlToString
 
 private val SB_POS = SourcePosition("StringBuilder", 1, 1)
 
@@ -50,7 +46,7 @@ object StringBuilderClass {
                         elementBytes = 2L,
                         headerBytes = 40L,
                     )
-                    StringValue(sb.toString(), interpreter.symbolTable())
+                    sb.toString()
                 },
             ),
         ),
@@ -63,11 +59,8 @@ object StringBuilderClass {
  * precharges both `maxCollectionLength` and `maxAllocationBytes` BEFORE mutating or allocating.
  */
 class StringBuilderLibModule : LibraryModule("StringBuilder") {
-    private fun unwrapSb(receiver: RuntimeValue?): StringBuilder =
+    private fun unwrapSb(receiver: Any?): StringBuilder =
         (receiver as KotlinValueHolder<*>).value as StringBuilder
-
-    private fun renderArg(value: RuntimeValue): String =
-        if (value === NullValue) "null" else value.convertToString()
 
     private fun prechargeGrowth(interpreter: Interpreter, sb: StringBuilder, addedChars: Long) {
         val totalLen = sb.length.toLong() + addedChars
@@ -88,9 +81,7 @@ class StringBuilderLibModule : LibraryModule("StringBuilder") {
             declaredName = "length",
             receiver = "StringBuilder",
             type = "Int",
-            getter = { interpreter, receiver, _ ->
-                IntValue(unwrapSb(receiver).length, interpreter.symbolTable())
-            },
+            getter = { _, receiver, _ -> unwrapSb(receiver).length },
         ),
     )
 
@@ -101,7 +92,7 @@ class StringBuilderLibModule : LibraryModule("StringBuilder") {
             returnType = "StringBuilder",
             parameterTypes = listOf(CustomFunctionParameter(name = "capacity", type = "Int")),
             executable = { interpreter, _, args, _ ->
-                val cap = (args[0] as IntValue).value
+                val cap = args[0] as Int
                 if (cap < 0) {
                     throw IllegalArgumentException("StringBuilder capacity cannot be negative: $cap")
                 }
@@ -121,7 +112,7 @@ class StringBuilderLibModule : LibraryModule("StringBuilder") {
             returnType = "StringBuilder",
             parameterTypes = listOf(CustomFunctionParameter(name = "content", type = "String")),
             executable = { interpreter, _, args, _ ->
-                val content = (args[0] as StringValue).value
+                val content = args[0] as String
                 val len = content.length.toLong()
                 interpreter.chargeAllocationWithLength(
                     totalLength = len,
@@ -140,10 +131,10 @@ class StringBuilderLibModule : LibraryModule("StringBuilder") {
             parameterTypes = listOf(CustomFunctionParameter(name = "value", type = "Any?")),
             executable = { interpreter, receiver, args, _ ->
                 val sb = unwrapSb(receiver)
-                val text = renderArg(args[0])
+                val text = kotlToString(args[0])
                 prechargeGrowth(interpreter, sb, text.length.toLong())
                 sb.append(text)
-                receiver!!
+                receiver
             },
             position = SB_POS,
         ),
@@ -156,7 +147,7 @@ class StringBuilderLibModule : LibraryModule("StringBuilder") {
                 val sb = unwrapSb(receiver)
                 prechargeGrowth(interpreter, sb, 1L)
                 sb.append('\n')
-                receiver!!
+                receiver
             },
             position = SB_POS,
         ),
@@ -167,10 +158,10 @@ class StringBuilderLibModule : LibraryModule("StringBuilder") {
             parameterTypes = listOf(CustomFunctionParameter(name = "value", type = "Any?")),
             executable = { interpreter, receiver, args, _ ->
                 val sb = unwrapSb(receiver)
-                val text = renderArg(args[0])
+                val text = kotlToString(args[0])
                 prechargeGrowth(interpreter, sb, text.length.toLong() + 1L)
                 sb.append(text).append('\n')
-                receiver!!
+                receiver
             },
             position = SB_POS,
         ),
@@ -179,9 +170,7 @@ class StringBuilderLibModule : LibraryModule("StringBuilder") {
             functionName = "isEmpty",
             returnType = "Boolean",
             parameterTypes = emptyList(),
-            executable = { interpreter, receiver, _, _ ->
-                BooleanValue(unwrapSb(receiver).isEmpty(), interpreter.symbolTable())
-            },
+            executable = { _, receiver, _, _ -> unwrapSb(receiver).isEmpty() },
             position = SB_POS,
         ),
         CustomFunctionDefinition(
@@ -189,9 +178,7 @@ class StringBuilderLibModule : LibraryModule("StringBuilder") {
             functionName = "isNotEmpty",
             returnType = "Boolean",
             parameterTypes = emptyList(),
-            executable = { interpreter, receiver, _, _ ->
-                BooleanValue(unwrapSb(receiver).isNotEmpty(), interpreter.symbolTable())
-            },
+            executable = { _, receiver, _, _ -> unwrapSb(receiver).isNotEmpty() },
             position = SB_POS,
         ),
         CustomFunctionDefinition(
@@ -201,7 +188,7 @@ class StringBuilderLibModule : LibraryModule("StringBuilder") {
             parameterTypes = emptyList(),
             executable = { _, receiver, _, _ ->
                 unwrapSb(receiver).clear()
-                receiver!!
+                receiver
             },
             position = SB_POS,
         ),

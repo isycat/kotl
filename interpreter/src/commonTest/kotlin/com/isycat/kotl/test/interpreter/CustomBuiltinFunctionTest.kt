@@ -3,10 +3,7 @@ package com.isycat.kotl.test.interpreter
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.NullValue
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.test.semanticanalysis.assertSemanticFail
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -26,11 +23,8 @@ class CustomBuiltinFunctionTest {
                     CustomFunctionParameter("c", "String"),
                 ),
                 executable = { interpreter, _, args, typeArgs ->
-                    val s = StringValue(
-                        "${(args[0] as StringValue).value}|${(args[1] as IntValue).value + 100}|${(args[2] as StringValue).value}",
-                        interpreter.symbolTable(),
-                    )
-                    println(s.value)
+                    val s = "${(args[0] as String)}|${(args[1] as Int) + 100}|${(args[2] as String)}"
+                    println(s)
                     s
                 },
                 position = SourcePosition("<Test>", 1, 1),
@@ -44,8 +38,8 @@ class CustomBuiltinFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals("start|120|end", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals("aaaaa|223|b", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
+        assertEquals("start|120|end", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals("aaaaa|223|b", (symbolTable.findPropertyByDeclaredName("b") as String))
     }
 
     @Test
@@ -57,7 +51,7 @@ class CustomBuiltinFunctionTest {
                 returnType = "Int",
                 parameterTypes = listOf(CustomFunctionParameter("factor", "Int")),
                 executable = { interpreter, receiver, args, typeArgs ->
-                    IntValue((receiver as StringValue).value.length * (args[0] as IntValue).value, interpreter.symbolTable())
+                    (receiver as String).length * (args[0] as Int)
                 },
                 position = SourcePosition("<Test>", 1, 1),
             ))
@@ -71,8 +65,8 @@ class CustomBuiltinFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals(22, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(12, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
+        assertEquals(22, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(12, (symbolTable.findPropertyByDeclaredName("c") as Int))
     }
 
     @Test
@@ -84,7 +78,7 @@ class CustomBuiltinFunctionTest {
                 returnType = "Int",
                 parameterTypes = listOf(CustomFunctionParameter("factor", "Int", defaultValueExpression = "1")),
                 executable = { interpreter, receiver, args, typeArgs ->
-                    IntValue((receiver as StringValue).value.length * (args[0] as IntValue).value, interpreter.symbolTable())
+                    (receiver as String).length * (args[0] as Int)
                 },
                 position = SourcePosition("<Test>", 1, 1),
             ))
@@ -100,10 +94,10 @@ class CustomBuiltinFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(5, symbolTable.propertyValues.size)
-        assertEquals(22, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(4, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(11, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(12, (symbolTable.findPropertyByDeclaredName("e") as IntValue).value)
+        assertEquals(22, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(4, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(11, (symbolTable.findPropertyByDeclaredName("d") as Int))
+        assertEquals(12, (symbolTable.findPropertyByDeclaredName("e") as Int))
     }
 
     @Test
@@ -119,7 +113,7 @@ class CustomBuiltinFunctionTest {
                     CustomFunctionParameter("c", "Int", defaultValueExpression = "a + b + this")
                 ),
                 executable = { interpreter, receiver, args, typeArgs ->
-                    IntValue(((args[0] as IntValue).value + (args[1] as IntValue).value) * (args[2] as IntValue).value, interpreter.symbolTable())
+                    ((args[0] as Int) + (args[1] as Int)) * (args[2] as Int)
                 },
                 position = SourcePosition("<Test>", 1, 1),
             ))
@@ -135,11 +129,11 @@ class CustomBuiltinFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(5, symbolTable.propertyValues.size)
-        assertEquals(49, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(21, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(16, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(24, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(104, (symbolTable.findPropertyByDeclaredName("e") as IntValue).value)
+        assertEquals(49, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(21, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(16, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(24, (symbolTable.findPropertyByDeclaredName("d") as Int))
+        assertEquals(104, (symbolTable.findPropertyByDeclaredName("e") as Int))
     }
 
     @Test
@@ -155,7 +149,7 @@ class CustomBuiltinFunctionTest {
                     CustomFunctionParameter("c", "String"),
                 ),
                 executable = { interpreter, _, args, typeArgs ->
-                    val s = StringValue("A|${(args[0] as StringValue).value}|${(args[1] as IntValue).value + 100}|${(args[2] as StringValue).value}", interpreter.symbolTable())
+                    val s = "A|${(args[0] as String)}|${(args[1] as Int) + 100}|${(args[2] as String)}"
                     s
                 },
                 position = SourcePosition("<Test>", 1, 1),
@@ -170,7 +164,7 @@ class CustomBuiltinFunctionTest {
                     CustomFunctionParameter("c", "String"),
                 ),
                 executable = { interpreter, _, args, typeArgs ->
-                    val s = StringValue("B|${(args[0] as StringValue).value}|${(args[1] as StringValue).value}|${(args[2] as StringValue).value}", interpreter.symbolTable())
+                    val s = "B|${(args[0] as String)}|${(args[1] as String)}|${(args[2] as String)}"
                     s
                 },
                 position = SourcePosition("<Test>", 1, 1),
@@ -184,8 +178,8 @@ class CustomBuiltinFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals("B|start|20|end", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals("A|aaaaa|223|b", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
+        assertEquals("B|start|20|end", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals("A|aaaaa|223|b", (symbolTable.findPropertyByDeclaredName("b") as String))
     }
 
     @Test
@@ -197,7 +191,7 @@ class CustomBuiltinFunctionTest {
                 returnType = "Int",
                 parameterTypes = listOf(CustomFunctionParameter("factor", "Int")),
                 executable = { interpreter, receiver, args, typeArgs ->
-                    IntValue((receiver as StringValue).value.length * (args[0] as IntValue).value, interpreter.symbolTable())
+                    (receiver as String).length * (args[0] as Int)
                 },
                 position = SourcePosition("<Test>", 1, 1),
             ))
@@ -207,7 +201,7 @@ class CustomBuiltinFunctionTest {
                 returnType = "Int",
                 parameterTypes = listOf(CustomFunctionParameter("factor", "Int"), CustomFunctionParameter("factor2", "Int")),
                 executable = { interpreter, receiver, args, typeArgs ->
-                    IntValue((receiver as StringValue).value.length * ((args[0] as IntValue).value + (args[1] as IntValue).value), interpreter.symbolTable())
+                    (receiver as String).length * ((args[0] as Int) + (args[1] as Int))
                 },
                 position = SourcePosition("<Test>", 1, 1),
             ))
@@ -223,10 +217,10 @@ class CustomBuiltinFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(5, symbolTable.propertyValues.size)
-        assertEquals(33, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(16, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(22, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(12, (symbolTable.findPropertyByDeclaredName("e") as IntValue).value)
+        assertEquals(33, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(16, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(22, (symbolTable.findPropertyByDeclaredName("d") as Int))
+        assertEquals(12, (symbolTable.findPropertyByDeclaredName("e") as Int))
     }
     @Test
     fun accessMemberOfNullableValueReturnedByGlobalFunctionWithDot() {
@@ -240,7 +234,7 @@ class CustomBuiltinFunctionTest {
                     CustomFunctionParameter("b", "Int"),
                 ),
                 executable = { interpreter, _, args, typeArgs ->
-                    NullValue
+                    null
                 },
                 position = SourcePosition("<Test>", 1, 1),
             ))
@@ -261,7 +255,7 @@ class CustomBuiltinFunctionTest {
                     CustomFunctionParameter("b", "Int"),
                 ),
                 executable = { interpreter, _, args, typeArgs ->
-                    NullValue
+                    null
                 },
                 position = SourcePosition("<Test>", 1, 1),
             ))

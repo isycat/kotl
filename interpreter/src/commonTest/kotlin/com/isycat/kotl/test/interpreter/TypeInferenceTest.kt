@@ -1,13 +1,8 @@
 package com.isycat.kotl.test.interpreter
 
 import com.isycat.kotl.error.CannotInferTypeException
-import com.isycat.kotl.model.BooleanValue
 import com.isycat.kotl.model.ClassInstance
-import com.isycat.kotl.model.DoubleValue
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.LambdaValue
-import com.isycat.kotl.model.NullValue
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.test.semanticanalysis.assertSemanticFail
 import kotlin.test.Ignore
 import kotlin.test.Test
@@ -32,12 +27,12 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(6, symbolTable.propertyValues.size)
-        assertEquals(3, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(9, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(9, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(25, (symbolTable.findPropertyByDeclaredName("e") as IntValue).value)
-        assertEquals(3, (symbolTable.findPropertyByDeclaredName("f") as IntValue).value)
+        assertEquals(3, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(9, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(9, (symbolTable.findPropertyByDeclaredName("d") as Int))
+        assertEquals(25, (symbolTable.findPropertyByDeclaredName("e") as Int))
+        assertEquals(3, (symbolTable.findPropertyByDeclaredName("f") as Int))
     }
 
     @Test
@@ -55,12 +50,12 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(6, symbolTable.propertyValues.size)
-        compareNumber(3.0, symbolTable.findPropertyByDeclaredName("a") as DoubleValue)
-        compareNumber(10.35, symbolTable.findPropertyByDeclaredName("b") as DoubleValue)
-        compareNumber(14.35, symbolTable.findPropertyByDeclaredName("c") as DoubleValue)
-        compareNumber(14.35, symbolTable.findPropertyByDeclaredName("d") as DoubleValue)
-        compareNumber(30.35,symbolTable.findPropertyByDeclaredName("e") as DoubleValue)
-        compareNumber(3.0, symbolTable.findPropertyByDeclaredName("f") as DoubleValue)
+        compareNumber(3.0, symbolTable.findPropertyByDeclaredName("a") as Double)
+        compareNumber(10.35, symbolTable.findPropertyByDeclaredName("b") as Double)
+        compareNumber(14.35, symbolTable.findPropertyByDeclaredName("c") as Double)
+        compareNumber(14.35, symbolTable.findPropertyByDeclaredName("d") as Double)
+        compareNumber(30.35,symbolTable.findPropertyByDeclaredName("e") as Double)
+        compareNumber(3.0, symbolTable.findPropertyByDeclaredName("f") as Double)
     }
 
     @Test
@@ -79,12 +74,12 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(6, symbolTable.propertyValues.size)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals("ab7", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
-        assertEquals("abcab7", (symbolTable.findPropertyByDeclaredName("c") as StringValue).value)
-        assertEquals("abcab7def", (symbolTable.findPropertyByDeclaredName("d") as StringValue).value)
-        assertEquals("abcab7deftruenullqwer", (symbolTable.findPropertyByDeclaredName("e") as StringValue).value)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("f") as StringValue).value)
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals("ab7", (symbolTable.findPropertyByDeclaredName("b") as String))
+        assertEquals("abcab7", (symbolTable.findPropertyByDeclaredName("c") as String))
+        assertEquals("abcab7def", (symbolTable.findPropertyByDeclaredName("d") as String))
+        assertEquals("abcab7deftruenullqwer", (symbolTable.findPropertyByDeclaredName("e") as String))
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("f") as String))
     }
 
     @Test
@@ -102,12 +97,12 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(6, symbolTable.propertyValues.size)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("a") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("b") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("c") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("d") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("e") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("f") as BooleanValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("a") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("b") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("c") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("d") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("e") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("f") as Boolean))
     }
 
     @Test
@@ -122,10 +117,10 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(4, symbolTable.propertyValues.size)
-        assertTrue(symbolTable.findPropertyByDeclaredName("a") is NullValue)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("b") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("c") as BooleanValue).value)
-        assertEquals("nullnull", (symbolTable.findPropertyByDeclaredName("d") as StringValue).value)
+        assertTrue(symbolTable.findPropertyByDeclaredName("a") == null)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("b") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("c") as Boolean))
+        assertEquals("nullnull", (symbolTable.findPropertyByDeclaredName("d") as String))
     }
 
     @Test
@@ -143,8 +138,8 @@ class TypeInferenceTest {
         assertEquals(4, symbolTable.propertyValues.size)
         assertTrue(symbolTable.findPropertyByDeclaredName("a") is ClassInstance)
         assertTrue(symbolTable.findPropertyByDeclaredName("b") is ClassInstance)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(20, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(20, (symbolTable.findPropertyByDeclaredName("d") as Int))
     }
 
     @Test
@@ -162,9 +157,9 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals(4, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(8, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(32, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
+        assertEquals(4, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(8, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(32, (symbolTable.findPropertyByDeclaredName("c") as Int))
     }
 
     @Test
@@ -183,10 +178,10 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(8, symbolTable.propertyValues.size)
-        assertEquals(20, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        compareNumber(1.44, symbolTable.findPropertyByDeclaredName("b") as DoubleValue)
-        assertTrue(symbolTable.findPropertyByDeclaredName("c") is NullValue)
-        assertEquals("2.345def", (symbolTable.findPropertyByDeclaredName("d") as StringValue).value)
+        assertEquals(20, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        compareNumber(1.44, symbolTable.findPropertyByDeclaredName("b") as Double)
+        assertTrue(symbolTable.findPropertyByDeclaredName("c") == null)
+        assertEquals("2.345def", (symbolTable.findPropertyByDeclaredName("d") as String))
     }
 
     @Test
@@ -202,8 +197,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(29, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(54, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(29, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(54, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -219,8 +214,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(25, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(580, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(25, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(580, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -236,8 +231,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(-25, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(-580, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(-25, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(-580, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -253,8 +248,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(29, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(576, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(29, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(576, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -270,8 +265,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(29, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(576, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(29, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(576, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -287,8 +282,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals("a1", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals("b2", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
+        assertEquals("a1", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals("b2", (symbolTable.findPropertyByDeclaredName("b") as String))
     }
 
     @Test
@@ -304,8 +299,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals("a1", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals("b2", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
+        assertEquals("a1", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals("b2", (symbolTable.findPropertyByDeclaredName("b") as String))
     }
 
     @Test
@@ -321,8 +316,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals("3a1", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals("4b2", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
+        assertEquals("3a1", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals("4b2", (symbolTable.findPropertyByDeclaredName("b") as String))
     }
 
     @Test
@@ -340,8 +335,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals("a1", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals("b2", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
+        assertEquals("a1", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals("b2", (symbolTable.findPropertyByDeclaredName("b") as String))
     }
 
     @Test
@@ -359,8 +354,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals("a1", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals("b2", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
+        assertEquals("a1", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals("b2", (symbolTable.findPropertyByDeclaredName("b") as String))
     }
 
     @Test
@@ -389,11 +384,11 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(5, symbolTable.propertyValues.size)
-        assertEquals(3, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(7, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(14, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(14, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(-10, (symbolTable.findPropertyByDeclaredName("e") as IntValue).value)
+        assertEquals(3, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(7, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(14, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(14, (symbolTable.findPropertyByDeclaredName("d") as Int))
+        assertEquals(-10, (symbolTable.findPropertyByDeclaredName("e") as Int))
     }
 
     @Test
@@ -411,11 +406,11 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(5, symbolTable.propertyValues.size)
-        compareNumber(3.14, symbolTable.findPropertyByDeclaredName("a") as DoubleValue)
-        compareNumber(4.14, symbolTable.findPropertyByDeclaredName("b") as DoubleValue)
-        compareNumber(8.28, symbolTable.findPropertyByDeclaredName("c") as DoubleValue)
-        compareNumber(8.28, symbolTable.findPropertyByDeclaredName("d") as DoubleValue)
-        compareNumber(-4.14, symbolTable.findPropertyByDeclaredName("e") as DoubleValue)
+        compareNumber(3.14, symbolTable.findPropertyByDeclaredName("a") as Double)
+        compareNumber(4.14, symbolTable.findPropertyByDeclaredName("b") as Double)
+        compareNumber(8.28, symbolTable.findPropertyByDeclaredName("c") as Double)
+        compareNumber(8.28, symbolTable.findPropertyByDeclaredName("d") as Double)
+        compareNumber(-4.14, symbolTable.findPropertyByDeclaredName("e") as Double)
     }
 
     @Test
@@ -433,11 +428,11 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(5, symbolTable.propertyValues.size)
-        assertEquals("abcd", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals("efgh2", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
-        assertEquals("efgh3abcd", (symbolTable.findPropertyByDeclaredName("c") as StringValue).value)
-        assertEquals("abcdefgh3", (symbolTable.findPropertyByDeclaredName("d") as StringValue).value)
-        assertEquals("abcdxyz", (symbolTable.findPropertyByDeclaredName("e") as StringValue).value)
+        assertEquals("abcd", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals("efgh2", (symbolTable.findPropertyByDeclaredName("b") as String))
+        assertEquals("efgh3abcd", (symbolTable.findPropertyByDeclaredName("c") as String))
+        assertEquals("abcdefgh3", (symbolTable.findPropertyByDeclaredName("d") as String))
+        assertEquals("abcdxyz", (symbolTable.findPropertyByDeclaredName("e") as String))
     }
 
     @Test
@@ -456,12 +451,12 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(6, symbolTable.propertyValues.size)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("a") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("b") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("c") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("d") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("e") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("f") as BooleanValue).value)
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("a") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("b") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("c") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("d") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("e") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("f") as Boolean))
     }
 
     @Test
@@ -478,10 +473,10 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(4, symbolTable.propertyValues.size)
-        assertTrue(symbolTable.findPropertyByDeclaredName("a") is NullValue)
-        assertTrue(symbolTable.findPropertyByDeclaredName("b") is NullValue)
-        assertEquals("nullnull", (symbolTable.findPropertyByDeclaredName("c") as StringValue).value)
-        assertEquals("nullnull", (symbolTable.findPropertyByDeclaredName("d") as StringValue).value)
+        assertTrue(symbolTable.findPropertyByDeclaredName("a") == null)
+        assertTrue(symbolTable.findPropertyByDeclaredName("b") == null)
+        assertEquals("nullnull", (symbolTable.findPropertyByDeclaredName("c") as String))
+        assertEquals("nullnull", (symbolTable.findPropertyByDeclaredName("d") as String))
     }
 
     @Test
@@ -500,7 +495,7 @@ class TypeInferenceTest {
         assertEquals(3, symbolTable.propertyValues.size)
         assertTrue(symbolTable.findPropertyByDeclaredName("a") is ClassInstance)
         assertTrue(symbolTable.findPropertyByDeclaredName("b") is ClassInstance)
-        assertEquals(21, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
+        assertEquals(21, (symbolTable.findPropertyByDeclaredName("c") as Int))
     }
 
     @Test
@@ -524,8 +519,8 @@ class TypeInferenceTest {
         assertEquals(4, symbolTable.propertyValues.size)
         assertTrue(symbolTable.findPropertyByDeclaredName("a") is ClassInstance)
         assertTrue(symbolTable.findPropertyByDeclaredName("b") is ClassInstance)
-        assertTrue(symbolTable.findPropertyByDeclaredName("c") is NullValue)
-        assertEquals(21, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
+        assertTrue(symbolTable.findPropertyByDeclaredName("c") == null)
+        assertEquals(21, (symbolTable.findPropertyByDeclaredName("d") as Int))
     }
 
     @Test
@@ -569,10 +564,10 @@ class TypeInferenceTest {
         assertEquals(6, symbolTable.propertyValues.size)
         assertTrue(symbolTable.findPropertyByDeclaredName("a") is LambdaValue)
         assertTrue(symbolTable.findPropertyByDeclaredName("b") is ClassInstance)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertTrue(symbolTable.findPropertyByDeclaredName("d") is NullValue)
-        assertEquals(20, (symbolTable.findPropertyByDeclaredName("e") as IntValue).value)
-        assertTrue(symbolTable.findPropertyByDeclaredName("f") is NullValue)
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertTrue(symbolTable.findPropertyByDeclaredName("d") == null)
+        assertEquals(20, (symbolTable.findPropertyByDeclaredName("e") as Int))
+        assertTrue(symbolTable.findPropertyByDeclaredName("f") == null)
     }
 
     @Test
@@ -620,11 +615,11 @@ class TypeInferenceTest {
         assertEquals(7, symbolTable.propertyValues.size)
         assertTrue(symbolTable.findPropertyByDeclaredName("a") is LambdaValue)
         assertTrue(symbolTable.findPropertyByDeclaredName("b") is ClassInstance)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertTrue(symbolTable.findPropertyByDeclaredName("d") is NullValue)
-        assertEquals(20, (symbolTable.findPropertyByDeclaredName("e") as IntValue).value)
-        assertTrue(symbolTable.findPropertyByDeclaredName("f") is NullValue)
-        assertTrue(symbolTable.findPropertyByDeclaredName("g") is NullValue)
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertTrue(symbolTable.findPropertyByDeclaredName("d") == null)
+        assertEquals(20, (symbolTable.findPropertyByDeclaredName("e") as Int))
+        assertTrue(symbolTable.findPropertyByDeclaredName("f") == null)
+        assertTrue(symbolTable.findPropertyByDeclaredName("g") == null)
     }
 
     @Test
@@ -642,8 +637,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals(1, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
-        assertEquals(3, (symbolTable.findPropertyByDeclaredName("y") as IntValue).value)
+        assertEquals(1, (symbolTable.findPropertyByDeclaredName("x") as Int))
+        assertEquals(3, (symbolTable.findPropertyByDeclaredName("y") as Int))
     }
 
     @Test
@@ -662,8 +657,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals(1, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
-        assertEquals(3, (symbolTable.findPropertyByDeclaredName("y") as IntValue).value)
+        assertEquals(1, (symbolTable.findPropertyByDeclaredName("x") as Int))
+        assertEquals(3, (symbolTable.findPropertyByDeclaredName("y") as Int))
     }
 
     @Test
@@ -681,10 +676,10 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(6, symbolTable.propertyValues.size)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a1") as IntValue).value)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b1") as StringValue).value)
-        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a2") as StringValue).value)
-        compareNumber(2.45, symbolTable.findPropertyByDeclaredName("b2") as DoubleValue)
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a1") as Int))
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b1") as String))
+        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a2") as String))
+        compareNumber(2.45, symbolTable.findPropertyByDeclaredName("b2") as Double)
     }
 
     @Test
@@ -702,10 +697,10 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(6, symbolTable.propertyValues.size)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a1") as IntValue).value)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b1") as StringValue).value)
-        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a2") as StringValue).value)
-        compareNumber(2.45, symbolTable.findPropertyByDeclaredName("b2") as DoubleValue)
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a1") as Int))
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b1") as String))
+        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a2") as String))
+        compareNumber(2.45, symbolTable.findPropertyByDeclaredName("b2") as Double)
     }
 
     @Test
@@ -726,12 +721,12 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(8, symbolTable.propertyValues.size)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a1") as IntValue).value)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b1") as StringValue).value)
-        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a2") as StringValue).value)
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("b2") as IntValue).value)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("c2") as StringValue).value)
-        compareNumber(2.45, symbolTable.findPropertyByDeclaredName("d2") as DoubleValue)
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a1") as Int))
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b1") as String))
+        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a2") as String))
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("b2") as Int))
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("c2") as String))
+        compareNumber(2.45, symbolTable.findPropertyByDeclaredName("d2") as Double)
     }
 
     @Test
@@ -746,8 +741,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b") as String))
     }
 
     @Test
@@ -767,10 +762,10 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(6, symbolTable.propertyValues.size)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a1") as IntValue).value)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b1") as StringValue).value)
-        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a2") as StringValue).value)
-        compareNumber(2.45, symbolTable.findPropertyByDeclaredName("b2") as DoubleValue)
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a1") as Int))
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b1") as String))
+        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a2") as String))
+        compareNumber(2.45, symbolTable.findPropertyByDeclaredName("b2") as Double)
     }
 
     @Test
@@ -790,10 +785,10 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(6, symbolTable.propertyValues.size)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a1") as IntValue).value)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b1") as StringValue).value)
-        assertEquals("ghi", (symbolTable.findPropertyByDeclaredName("a2") as StringValue).value)
-        assertEquals("def", (symbolTable.findPropertyByDeclaredName("b2") as StringValue).value)
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a1") as Int))
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b1") as String))
+        assertEquals("ghi", (symbolTable.findPropertyByDeclaredName("a2") as String))
+        assertEquals("def", (symbolTable.findPropertyByDeclaredName("b2") as String))
     }
 
     @Test
@@ -817,12 +812,12 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(8, symbolTable.propertyValues.size)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a1") as IntValue).value)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b1") as StringValue).value)
-        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a2") as StringValue).value)
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("b2") as IntValue).value)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("c2") as StringValue).value)
-        compareNumber(2.45, symbolTable.findPropertyByDeclaredName("d2") as DoubleValue)
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a1") as Int))
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b1") as String))
+        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a2") as String))
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("b2") as Int))
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("c2") as String))
+        compareNumber(2.45, symbolTable.findPropertyByDeclaredName("d2") as Double)
     }
 
     @Test
@@ -851,10 +846,10 @@ class TypeInferenceTest {
                 "T<T<T<Int>>>",
                 (symbolTable.findPropertyByDeclaredName("o") as ClassInstance).type().descriptiveName
             )
-            assertEquals(15, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-            assertEquals(10, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-            assertEquals(10, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-            assertEquals(20, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
+            assertEquals(15, (symbolTable.findPropertyByDeclaredName("a") as Int))
+            assertEquals(10, (symbolTable.findPropertyByDeclaredName("b") as Int))
+            assertEquals(10, (symbolTable.findPropertyByDeclaredName("c") as Int))
+            assertEquals(20, (symbolTable.findPropertyByDeclaredName("d") as Int))
         }
     }
 
@@ -873,8 +868,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(3, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals(20, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals(20, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -894,8 +889,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(4, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals(20, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals(20, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -913,8 +908,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(3, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals(20, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals(20, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -932,8 +927,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(3, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals(20, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals("def", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals(20, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -967,21 +962,21 @@ class TypeInferenceTest {
         assertEquals(17, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
         assertEquals("MyVal1<String>", (symbolTable.findPropertyByDeclaredName("a") as ClassInstance).type().descriptiveName)
-        assertEquals("abcdef", (symbolTable.findPropertyByDeclaredName("av") as StringValue).value)
+        assertEquals("abcdef", (symbolTable.findPropertyByDeclaredName("av") as String))
         assertEquals("MyVal1<Int>", (symbolTable.findPropertyByDeclaredName("b") as ClassInstance).type().descriptiveName)
-        assertEquals(20, (symbolTable.findPropertyByDeclaredName("bv") as IntValue).value)
+        assertEquals(20, (symbolTable.findPropertyByDeclaredName("bv") as Int))
         assertEquals("MyVal1<Double>", (symbolTable.findPropertyByDeclaredName("c") as ClassInstance).type().descriptiveName)
-        compareNumber(20 * 4.5, symbolTable.findPropertyByDeclaredName("cv") as DoubleValue)
+        compareNumber(20 * 4.5, symbolTable.findPropertyByDeclaredName("cv") as Double)
         assertEquals("MyVal1<MyPair<String, Double>>", (symbolTable.findPropertyByDeclaredName("d") as ClassInstance).type().descriptiveName)
-        assertEquals("new", (symbolTable.findPropertyByDeclaredName("dv1") as StringValue).value)
-        compareNumber(20 * 4.5, symbolTable.findPropertyByDeclaredName("dv2") as DoubleValue)
+        assertEquals("new", (symbolTable.findPropertyByDeclaredName("dv1") as String))
+        compareNumber(20 * 4.5, symbolTable.findPropertyByDeclaredName("dv2") as Double)
         assertEquals("MyVal1<MyPair<String, Double>>", (symbolTable.findPropertyByDeclaredName("e") as ClassInstance).type().descriptiveName)
-        assertEquals("new pair", (symbolTable.findPropertyByDeclaredName("ev1") as StringValue).value)
-        compareNumber(20 * 4.5 * 2, symbolTable.findPropertyByDeclaredName("ev2") as DoubleValue)
+        assertEquals("new pair", (symbolTable.findPropertyByDeclaredName("ev1") as String))
+        compareNumber(20 * 4.5 * 2, symbolTable.findPropertyByDeclaredName("ev2") as Double)
         assertEquals("MyVal1<MyPair<Int, MyPair<Int, String>>>", (symbolTable.findPropertyByDeclaredName("f") as ClassInstance).type().descriptiveName)
-        assertEquals(123, (symbolTable.findPropertyByDeclaredName("fv1") as IntValue).value)
-        assertEquals(234, (symbolTable.findPropertyByDeclaredName("fv2") as IntValue).value)
-        assertEquals("bcd", (symbolTable.findPropertyByDeclaredName("fv3") as StringValue).value)
+        assertEquals(123, (symbolTable.findPropertyByDeclaredName("fv1") as Int))
+        assertEquals(234, (symbolTable.findPropertyByDeclaredName("fv2") as Int))
+        assertEquals("bcd", (symbolTable.findPropertyByDeclaredName("fv3") as String))
     }
 
     @Test
@@ -1007,10 +1002,10 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(6, symbolTable.propertyValues.size)
-        assertEquals(123, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
-        assertEquals("def", (symbolTable.findPropertyByDeclaredName("c") as StringValue).value)
-        assertEquals(456, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
+        assertEquals(123, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b") as String))
+        assertEquals("def", (symbolTable.findPropertyByDeclaredName("c") as String))
+        assertEquals(456, (symbolTable.findPropertyByDeclaredName("d") as Int))
     }
 
     @Test
@@ -1028,8 +1023,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals(123, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals(123, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -1047,8 +1042,8 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals(123, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals(123, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -1066,7 +1061,7 @@ class TypeInferenceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(6, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(NullValue, symbolTable.findPropertyByDeclaredName("b"))
+        assertEquals(6, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(null, symbolTable.findPropertyByDeclaredName("b"))
     }
 }

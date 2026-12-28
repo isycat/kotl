@@ -22,7 +22,7 @@ private val CONFIGS = mapOf(
     ),
     "Core" to KotlModuleConfig(),
     "Math" to KotlModuleConfig(imports = listOf("kotlin.math.*")),
-    "Byte" to KotlModuleConfig(imports = listOf("$STDLIB.byte.ByteArrayValue", "$STDLIB.byte.wrap", "$STDLIB.collections.SetValue")),
+    "Byte" to KotlModuleConfig(imports = listOf("$STDLIB.byte.ByteArrayValue", "$STDLIB.collections.SetValue")),
     "Range" to KotlModuleConfig(
         imports = listOf(
             "ClosedRangeValue", "OpenEndRangeValue", "IntProgressionValue", "IntRangeValue", "LongProgressionValue", "LongRangeValue",

@@ -23,36 +23,42 @@ enum class VisibilityModifier {
 }
 
 data class IntegerNode(override val position: SourcePosition, val value: Int, val radix: Int = 10) : ASTNode {
+    internal val annotated: AnnotatedNumber = AnnotatedNumber(value, literal = position)
     override fun toMermaid(): String {
         return "${generateId()}[\"Integer ${value}\"]\n"
     }
 }
 
 data class FloatNode(override val position: SourcePosition, val value: Float) : ASTNode {
+    internal val annotated: AnnotatedNumber = AnnotatedNumber(value, literal = position)
     override fun toMermaid(): String {
         return "${generateId()}[\"Float ${value}\"]\n"
     }
 }
 
 data class DoubleNode(override val position: SourcePosition, val value: Double) : ASTNode {
+    internal val annotated: AnnotatedNumber = AnnotatedNumber(value, literal = position)
     override fun toMermaid(): String {
         return "${generateId()}[\"Double ${value}\"]\n"
     }
 }
 
 data class LongNode(override val position: SourcePosition, val value: Long, val radix: Int = 10, val hasExplicitLongSuffix: Boolean = false) : ASTNode {
+    internal val annotated: AnnotatedNumber = AnnotatedNumber(value, literal = position)
     override fun toMermaid(): String {
         return "${generateId()}[\"Long ${value}\"]\n"
     }
 }
 
 data class UIntNode(override val position: SourcePosition, val value: UInt, val radix: Int = 10) : ASTNode {
+    internal val annotated: AnnotatedNumber = AnnotatedNumber(value, literal = position)
     override fun toMermaid(): String {
         return "${generateId()}[\"UInt ${value}\"]\n"
     }
 }
 
 data class ULongNode(override val position: SourcePosition, val value: ULong, val radix: Int = 10) : ASTNode {
+    internal val annotated: AnnotatedNumber = AnnotatedNumber(value, literal = position)
     override fun toMermaid(): String {
         return "${generateId()}[\"ULong ${value}\"]\n"
     }
@@ -64,7 +70,7 @@ data class BooleanNode(override val position: SourcePosition, val value: Boolean
     }
 }
 
-data class ValueNode(override val position: SourcePosition, val value: RuntimeValue) : ASTNode {
+data class ValueNode(override val position: SourcePosition, val value: Any?) : ASTNode {
     override fun toMermaid(): String {
         return "${generateId()}[\"Value ${value}\"]\n"
     }
@@ -468,7 +474,7 @@ interface CallableNode {
     val labelName: String?
     val varargIndex: Int
 
-    fun execute(interpreter: Interpreter, receiver: RuntimeValue?, arguments: List<RuntimeValue>, typeArguments: Map<String, DataType>): RuntimeValue
+    fun execute(interpreter: Interpreter, receiver: Any?, arguments: List<Any?>, typeArguments: Map<String, DataType>): Any?
 }
 
 open class FunctionDeclarationNode(
@@ -511,9 +517,10 @@ open class FunctionDeclarationNode(
         return parameter.type.resolveGenericParameterType(typeParameters)
     }
 
-    override fun execute(interpreter: Interpreter, receiver: RuntimeValue?, arguments: List<RuntimeValue>, typeArguments: Map<String, DataType>): RuntimeValue {
+    override fun execute(interpreter: Interpreter, receiver: Any?, arguments: List<Any?>, typeArguments: Map<String, DataType>): Any? {
+        val fnBody = body ?: throw RuntimeException("This function is not implemented")
         with (interpreter) {
-            return body?.eval() ?: throw RuntimeException("This function is not implemented")
+            return fnBody.eval()
         }
     }
 
@@ -868,7 +875,7 @@ data class LambdaLiteralNode(
                 "$self-->${body.toMermaid()}\n"
     }
 
-    override fun execute(interpreter: Interpreter, receiver: RuntimeValue?, arguments: List<RuntimeValue>, typeArguments: Map<String, DataType>): RuntimeValue {
+    override fun execute(interpreter: Interpreter, receiver: Any?, arguments: List<Any?>, typeArguments: Map<String, DataType>): Any? {
         return interpreter.evalBlockChecked(body)
     }
 }

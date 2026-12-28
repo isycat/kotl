@@ -1,17 +1,12 @@
 package com.isycat.kotl.stdlib
 
-import com.isycat.kotl.model.BooleanValue
-import com.isycat.kotl.model.ComparableRuntimeValue
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
 import com.isycat.kotl.model.DelegatedValue
 import com.isycat.kotl.model.ExtensionProperty
 import com.isycat.kotl.model.FunctionModifier
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.KotlinValueHolder
-import com.isycat.kotl.model.LongValue
 import com.isycat.kotl.model.ProvidedClassDefinition
-import com.isycat.kotl.model.RuntimeValue
 import com.isycat.kotl.model.SourcePosition
 import com.isycat.kotl.model.TypeParameter
 import com.isycat.kotl.stdlib.range.ClosedRangeClass
@@ -26,41 +21,41 @@ class RangeLibModule : AbstractRangeLibModule() {
     private val rangePos = SourcePosition("Range", 1, 1)
 
     @Suppress("UNCHECKED_CAST")
-    private fun extractClosedRangeStart(raw: Any, st: com.isycat.kotl.model.SymbolTable): RuntimeValue = when (raw) {
-        is IntRange -> IntValue(raw.start, st)
-        is LongRange -> LongValue(raw.start, st)
-        else -> (raw as ClosedRange<ComparableRuntimeValue<Comparable<Any>, Any>>).start
+    private fun extractClosedRangeStart(raw: Any): Any = when (raw) {
+        is IntRange -> raw.start
+        is LongRange -> raw.start
+        else -> (raw as ClosedRange<Comparable<Any>>).start
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun extractClosedRangeEndInclusive(raw: Any, st: com.isycat.kotl.model.SymbolTable): RuntimeValue = when (raw) {
-        is IntRange -> IntValue(raw.endInclusive, st)
-        is LongRange -> LongValue(raw.endInclusive, st)
-        else -> (raw as ClosedRange<ComparableRuntimeValue<Comparable<Any>, Any>>).endInclusive
+    private fun extractClosedRangeEndInclusive(raw: Any): Any = when (raw) {
+        is IntRange -> raw.endInclusive
+        is LongRange -> raw.endInclusive
+        else -> (raw as ClosedRange<Comparable<Any>>).endInclusive
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun extractOpenEndRangeStart(raw: Any, st: com.isycat.kotl.model.SymbolTable): RuntimeValue = when (raw) {
-        is IntRange -> IntValue(raw.start, st)
-        is LongRange -> LongValue(raw.start, st)
-        else -> (raw as OpenEndRange<ComparableRuntimeValue<Comparable<Any>, Any>>).start
+    private fun extractOpenEndRangeStart(raw: Any): Any = when (raw) {
+        is IntRange -> raw.start
+        is LongRange -> raw.start
+        else -> (raw as OpenEndRange<Comparable<Any>>).start
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun extractOpenEndRangeEndExclusive(raw: Any, st: com.isycat.kotl.model.SymbolTable): RuntimeValue = when (raw) {
-        is IntRange -> IntValue((raw as OpenEndRange<Int>).endExclusive, st)
-        is LongRange -> LongValue((raw as OpenEndRange<Long>).endExclusive, st)
-        else -> (raw as OpenEndRange<ComparableRuntimeValue<Comparable<Any>, Any>>).endExclusive
+    private fun extractOpenEndRangeEndExclusive(raw: Any): Any = when (raw) {
+        is IntRange -> (raw as OpenEndRange<Int>).endExclusive
+        is LongRange -> (raw as OpenEndRange<Long>).endExclusive
+        else -> (raw as OpenEndRange<Comparable<Any>>).endExclusive
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun rangeContains(raw: Any, arg: RuntimeValue, isClosed: Boolean): Boolean = when (raw) {
-        is IntRange -> (arg as IntValue).value in raw
-        is LongRange -> (arg as LongValue).value in raw
+    private fun rangeContains(raw: Any, arg: Any?, isClosed: Boolean): Boolean = when (raw) {
+        is IntRange -> (arg as Int) in raw
+        is LongRange -> (arg as Long) in raw
         else -> if (isClosed) {
-            (raw as ClosedRange<ComparableRuntimeValue<Comparable<Any>, Any>>).contains(arg as ComparableRuntimeValue<Comparable<Any>, Any>)
+            (raw as ClosedRange<Comparable<Any>>).contains(arg as Comparable<Any>)
         } else {
-            (raw as OpenEndRange<ComparableRuntimeValue<Comparable<Any>, Any>>).contains(arg as ComparableRuntimeValue<Comparable<Any>, Any>)
+            (raw as OpenEndRange<Comparable<Any>>).contains(arg as Comparable<Any>)
         }
     }
 
@@ -69,9 +64,9 @@ class RangeLibModule : AbstractRangeLibModule() {
         is IntRange -> raw.isEmpty()
         is LongRange -> raw.isEmpty()
         else -> if (isClosed) {
-            (raw as ClosedRange<ComparableRuntimeValue<Comparable<Any>, Any>>).isEmpty()
+            (raw as ClosedRange<Comparable<Any>>).isEmpty()
         } else {
-            (raw as OpenEndRange<ComparableRuntimeValue<Comparable<Any>, Any>>).isEmpty()
+            (raw as OpenEndRange<Comparable<Any>>).isEmpty()
         }
     }
 
@@ -84,8 +79,8 @@ class RangeLibModule : AbstractRangeLibModule() {
             typeParameters = listOf(TypeParameter(name = "T", typeUpperBound = "Comparable<T>")),
             receiver = "ClosedRange<T>",
             type = "T",
-            getter = { interpreter, receiver, _ ->
-                extractClosedRangeStart((receiver as KotlinValueHolder<*>).value!!, interpreter.symbolTable())
+            getter = { _, receiver, _ ->
+                extractClosedRangeStart((receiver as KotlinValueHolder<*>).value!!)
             },
         ),
         ExtensionProperty(
@@ -93,8 +88,8 @@ class RangeLibModule : AbstractRangeLibModule() {
             typeParameters = listOf(TypeParameter(name = "T", typeUpperBound = "Comparable<T>")),
             receiver = "ClosedRange<T>",
             type = "T",
-            getter = { interpreter, receiver, _ ->
-                extractClosedRangeEndInclusive((receiver as KotlinValueHolder<*>).value!!, interpreter.symbolTable())
+            getter = { _, receiver, _ ->
+                extractClosedRangeEndInclusive((receiver as KotlinValueHolder<*>).value!!)
             },
         ),
         ExtensionProperty(
@@ -102,8 +97,8 @@ class RangeLibModule : AbstractRangeLibModule() {
             typeParameters = listOf(TypeParameter(name = "T", typeUpperBound = "Comparable<T>")),
             receiver = "OpenEndRange<T>",
             type = "T",
-            getter = { interpreter, receiver, _ ->
-                extractOpenEndRangeStart((receiver as KotlinValueHolder<*>).value!!, interpreter.symbolTable())
+            getter = { _, receiver, _ ->
+                extractOpenEndRangeStart((receiver as KotlinValueHolder<*>).value!!)
             },
         ),
         ExtensionProperty(
@@ -111,8 +106,8 @@ class RangeLibModule : AbstractRangeLibModule() {
             typeParameters = listOf(TypeParameter(name = "T", typeUpperBound = "Comparable<T>")),
             receiver = "OpenEndRange<T>",
             type = "T",
-            getter = { interpreter, receiver, _ ->
-                extractOpenEndRangeEndExclusive((receiver as KotlinValueHolder<*>).value!!, interpreter.symbolTable())
+            getter = { _, receiver, _ ->
+                extractOpenEndRangeEndExclusive((receiver as KotlinValueHolder<*>).value!!)
             },
         ),
         ExtensionProperty(
@@ -122,7 +117,7 @@ class RangeLibModule : AbstractRangeLibModule() {
             type = "IntRange",
             getter = { interpreter, receiver, _ ->
                 @Suppress("UNCHECKED_CAST")
-                IntRangeValue((receiver as DelegatedValue<List<RuntimeValue>>).value.indices, interpreter.symbolTable())
+                IntRangeValue((receiver as DelegatedValue<List<Any?>>).value.indices, interpreter.symbolTable())
             },
         ),
     )
@@ -138,8 +133,8 @@ class RangeLibModule : AbstractRangeLibModule() {
             parameterTypes = listOf(CustomFunctionParameter(name = "value", type = "T")),
             typeParameters = listOf(TypeParameter(name = "T", typeUpperBound = "Comparable<T>")),
             modifiers = setOf(FunctionModifier.operator),
-            executable = { interpreter, receiver, args, _ ->
-                BooleanValue(rangeContains((receiver as KotlinValueHolder<*>).value!!, args[0], isClosed = true), interpreter.symbolTable())
+            executable = { _, receiver, args, _ ->
+                rangeContains((receiver as KotlinValueHolder<*>).value!!, args[0], isClosed = true)
             },
             position = rangePos,
         ),
@@ -149,8 +144,8 @@ class RangeLibModule : AbstractRangeLibModule() {
             returnType = "Boolean",
             parameterTypes = emptyList(),
             typeParameters = listOf(TypeParameter(name = "T", typeUpperBound = "Comparable<T>")),
-            executable = { interpreter, receiver, _, _ ->
-                BooleanValue(rangeIsEmpty((receiver as KotlinValueHolder<*>).value!!, isClosed = true), interpreter.symbolTable())
+            executable = { _, receiver, _, _ ->
+                rangeIsEmpty((receiver as KotlinValueHolder<*>).value!!, isClosed = true)
             },
             position = rangePos,
         ),
@@ -161,8 +156,8 @@ class RangeLibModule : AbstractRangeLibModule() {
             parameterTypes = listOf(CustomFunctionParameter(name = "value", type = "T")),
             typeParameters = listOf(TypeParameter(name = "T", typeUpperBound = "Comparable<T>")),
             modifiers = setOf(FunctionModifier.operator),
-            executable = { interpreter, receiver, args, _ ->
-                BooleanValue(rangeContains((receiver as KotlinValueHolder<*>).value!!, args[0], isClosed = false), interpreter.symbolTable())
+            executable = { _, receiver, args, _ ->
+                rangeContains((receiver as KotlinValueHolder<*>).value!!, args[0], isClosed = false)
             },
             position = rangePos,
         ),
@@ -172,8 +167,8 @@ class RangeLibModule : AbstractRangeLibModule() {
             returnType = "Boolean",
             parameterTypes = emptyList(),
             typeParameters = listOf(TypeParameter(name = "T", typeUpperBound = "Comparable<T>")),
-            executable = { interpreter, receiver, _, _ ->
-                BooleanValue(rangeIsEmpty((receiver as KotlinValueHolder<*>).value!!, isClosed = false), interpreter.symbolTable())
+            executable = { _, receiver, _, _ ->
+                rangeIsEmpty((receiver as KotlinValueHolder<*>).value!!, isClosed = false)
             },
             position = rangePos,
         ),

@@ -1,13 +1,12 @@
 package com.isycat.kotl.test.interpreter
 
-import com.isycat.kotl.model.IntValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /** Kotlin's smart casts: where a condition says what a `val` or a parameter is, it is read as that. */
 class SmartCastTest {
     private fun ints(code: String, vararg names: String) = interpreter(code.trimIndent(), isDebug = false).also { it.eval() }
-        .symbolTable().let { table -> names.map { (table.findPropertyByDeclaredName(it) as IntValue).value } }
+        .symbolTable().let { table -> names.map { (table.findPropertyByDeclaredName(it) as Int) } }
 
     @Test
     fun aTypeTestNarrowsWhereItHolds() {

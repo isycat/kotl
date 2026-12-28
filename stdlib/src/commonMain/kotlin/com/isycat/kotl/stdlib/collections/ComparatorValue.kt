@@ -3,30 +3,25 @@ package com.isycat.kotl.stdlib.collections
 import com.isycat.kotl.Interpreter
 import com.isycat.kotl.error.ExecutionLimitException
 import com.isycat.kotl.error.LimitKind
-import com.isycat.kotl.model.ComparableRuntimeValue
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
 import com.isycat.kotl.model.DataType
 import com.isycat.kotl.model.DelegatedValue
 import com.isycat.kotl.model.FunctionModifier
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.KotlinValueHolder
 import com.isycat.kotl.model.LambdaValue
 import com.isycat.kotl.model.ListValue
-import com.isycat.kotl.model.NullValue
 import com.isycat.kotl.model.ProvidedClassDefinition
-import com.isycat.kotl.model.RuntimeValue
 import com.isycat.kotl.model.SourcePosition
 import com.isycat.kotl.model.SymbolTable
 import com.isycat.kotl.model.TypeParameter
-import com.isycat.kotl.model.UnitValue
+import com.isycat.kotl.model.compareKotlValues
 import com.isycat.kotl.stdlib.MeteredOps
-import com.isycat.kotl.util.wrapPrimitiveValueAsRuntimeValue
 
 private val POSITION = SourcePosition("Collections", 1, 1)
 
-fun ComparatorValue(comparator: Comparator<RuntimeValue>, typeArgument: DataType, symbolTable: SymbolTable) =
-    DelegatedValue<Comparator<RuntimeValue>>(comparator, ComparatorClass.clazz, listOf(typeArgument), symbolTable)
+fun ComparatorValue(comparator: Comparator<Any?>, typeArgument: DataType, symbolTable: SymbolTable) =
+    DelegatedValue<Comparator<Any?>>(comparator, ComparatorClass.clazz, listOf(typeArgument), symbolTable)
 
 /**
  * Kotlin's `Comparator<T>` and what makes and uses one: `compareBy`, `thenBy`, `reversed`, `sortedWith`, `maxWith`.
@@ -46,28 +41,22 @@ object ComparatorClass {
     private val COMPARABLE_T = listOf(TypeParameter(name = "T", typeUpperBound = "Comparable<T>"))
     private const val SELECTOR = "(T) -> Comparable<*>?"
 
-    @Suppress("UNCHECKED_CAST")
-    private fun compareValues(a: RuntimeValue?, b: RuntimeValue?): Int = when {
-        a === b -> 0
-        a == null || a == NullValue -> -1
-        b == null || b == NullValue -> 1
-        else -> (a as ComparableRuntimeValue<Comparable<Any>, Any>).compareTo(b as ComparableRuntimeValue<Comparable<Any>, Any>)
-    }
+    private fun compareValues(a: Any?, b: Any?): Int = compareKotlValues(a, b)
 
     /** Reversing wrapper that cancels double-reversal to prevent unbounded wrapper stacking. */
-    private class FlatReversedComparator(val base: Comparator<RuntimeValue>) : Comparator<RuntimeValue> {
-        override fun compare(a: RuntimeValue, b: RuntimeValue): Int = base.compare(b, a)
+    private class FlatReversedComparator(val base: Comparator<Any?>) : Comparator<Any?> {
+        override fun compare(a: Any?, b: Any?): Int = base.compare(b, a)
     }
 
     /** Depth-bounded metered comparator preventing unbounded wrapper stacking (`reversed`/`then`). */
     private class BoundedComparator(
-        val delegate: Comparator<RuntimeValue>,
+        val delegate: Comparator<Any?>,
         val depth: Int,
-    ) : Comparator<RuntimeValue> {
-        override fun compare(a: RuntimeValue, b: RuntimeValue): Int = delegate.compare(a, b)
+    ) : Comparator<Any?> {
+        override fun compare(a: Any?, b: Any?): Int = delegate.compare(a, b)
     }
 
-    private fun wrapDepth(interpreter: Interpreter, comparator: Comparator<RuntimeValue>, depth: Int): Comparator<RuntimeValue> {
+    private fun wrapDepth(interpreter: Interpreter, comparator: Comparator<Any?>, depth: Int): Comparator<Any?> {
         val maxDepth = interpreter.executionEnvironment.policy.evaluatorDepth
         if (depth > maxDepth) {
             val msg = "comparator chain depth > $maxDepth"
@@ -77,12 +66,12 @@ object ComparatorClass {
         return BoundedComparator(comparator, depth)
     }
 
-    private fun depthOf(c: Comparator<RuntimeValue>): Int = if (c is BoundedComparator) c.depth else 1
+    private fun depthOf(c: Comparator<Any?>): Int = if (c is BoundedComparator) c.depth else 1
 
-    private fun unwrapBounded(c: Comparator<RuntimeValue>): Comparator<RuntimeValue> =
+    private fun unwrapBounded(c: Comparator<Any?>): Comparator<Any?> =
         if (c is BoundedComparator) c.delegate else c
 
-    private fun flatReverse(interpreter: Interpreter, c: Comparator<RuntimeValue>): Comparator<RuntimeValue> {
+    private fun flatReverse(interpreter: Interpreter, c: Comparator<Any?>): Comparator<Any?> {
         val inner = unwrapBounded(c)
         return if (inner is FlatReversedComparator) {
             wrapDepth(interpreter, inner.base, (depthOf(c) - 1).coerceAtLeast(1))
@@ -92,11 +81,10 @@ object ComparatorClass {
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun rawComparatorOf(value: RuntimeValue?): Comparator<RuntimeValue> =
-        (value as DelegatedValue<Comparator<RuntimeValue>>).value
+    private fun rawComparatorOf(value: Any?): Comparator<Any?> =
+        (value as DelegatedValue<Comparator<Any?>>).value
 
-    @Suppress("UNCHECKED_CAST")
-    private fun comparatorOf(value: RuntimeValue?, interpreter: Interpreter): Comparator<RuntimeValue> {
+    private fun comparatorOf(value: Any?, interpreter: Interpreter): Comparator<Any?> {
         interpreter.checkHandleActive(value)
         val raw = rawComparatorOf(value)
         return Comparator { a, b ->
@@ -106,31 +94,31 @@ object ComparatorClass {
         }
     }
 
-    private fun selecting(selector: RuntimeValue): Comparator<RuntimeValue> {
+    private fun selecting(selector: Any?): Comparator<Any?> {
         val lambda = selector as LambdaValue
         return Comparator { a, b -> compareValues(lambda.execute(arrayOf(a)), lambda.execute(arrayOf(b))) }
     }
 
-    private fun comparing(comparison: RuntimeValue): Comparator<RuntimeValue> {
+    private fun comparing(comparison: Any?): Comparator<Any?> {
         val lambda = comparison as LambdaValue
-        return Comparator { a, b -> (lambda.execute(arrayOf(a, b)) as IntValue).value }
+        return Comparator { a, b -> lambda.execute(arrayOf(a, b)) as Int }
     }
 
-    /** The elements of a list, set or range, as runtime values, metered during collection. */
+    /** The elements of a list, set or range, metered during collection. */
     @Suppress("UNCHECKED_CAST")
-    internal fun elementsOf(receiver: RuntimeValue?, elementType: DataType, interpreter: Interpreter): List<RuntimeValue> {
+    internal fun elementsOf(receiver: Any?, interpreter: Interpreter): List<Any?> {
         val raw = (receiver as KotlinValueHolder<Iterable<*>>).value
         val known = MeteredOps.knownIterableCount(raw)
         if (known != null) {
             interpreter.chargeAllocation(known, 16L, 48L)
         }
-        val out = ArrayList<RuntimeValue>()
+        val out = ArrayList<Any?>()
         for (item in raw) {
             interpreter.chargeHostWork(1L)
             if (known == null) {
                 interpreter.chargeAllocationWithLength(out.size.toLong() + 1L, 1L, 16L, 0L)
             }
-            out += item as? RuntimeValue ?: wrapPrimitiveValueAsRuntimeValue(item, elementType, interpreter.symbolTable())
+            out += item
         }
         return out
     }
@@ -142,7 +130,7 @@ object ComparatorClass {
         typeParameters: List<TypeParameter> = T,
         receiverType: String? = null,
         modifiers: Set<FunctionModifier> = emptySet(),
-        executable: (Interpreter, RuntimeValue?, List<RuntimeValue?>, Map<String, DataType>) -> RuntimeValue,
+        executable: (Interpreter, Any?, List<Any?>, Map<String, DataType>) -> Any?,
     ) = CustomFunctionDefinition(
         receiverType = receiverType,
         functionName = name,
@@ -154,7 +142,7 @@ object ComparatorClass {
         position = POSITION,
     )
 
-    private fun comparator(name: String, parameters: List<CustomFunctionParameter>, typeParameters: List<TypeParameter> = T, make: (List<RuntimeValue?>) -> Comparator<RuntimeValue>) =
+    private fun comparator(name: String, parameters: List<CustomFunctionParameter>, typeParameters: List<TypeParameter> = T, make: (List<Any?>) -> Comparator<Any?>) =
         make(name, "Comparator<T>", parameters, typeParameters) { interpreter, _, args, typeArgs ->
             ComparatorValue(make(args), typeArgs["T"]!!, interpreter.symbolTable())
         }
@@ -163,29 +151,29 @@ object ComparatorClass {
         name: String,
         parameters: List<CustomFunctionParameter>,
         modifiers: Set<FunctionModifier> = emptySet(),
-        next: (Interpreter, Comparator<RuntimeValue>, List<RuntimeValue?>) -> Comparator<RuntimeValue>,
+        next: (Interpreter, Comparator<Any?>, List<Any?>) -> Comparator<Any?>,
     ) =
         make(name, "Comparator<T>", parameters, receiverType = "Comparator<T>", modifiers = modifiers) { interpreter, receiver, args, typeArgs ->
             ComparatorValue(next(interpreter, rawComparatorOf(receiver), args), typeArgs["T"]!!, interpreter.symbolTable())
         }
 
     private val makers = listOf(
-        comparator("Comparator", listOf(CustomFunctionParameter("comparison", "(a: T, b: T) -> Int"))) { comparing(it[0]!!) },
-        comparator("compareBy", listOf(CustomFunctionParameter("selector", SELECTOR))) { selecting(it[0]!!) },
-        comparator("compareByDescending", listOf(CustomFunctionParameter("selector", SELECTOR))) { FlatReversedComparator(selecting(it[0]!!)) },
+        comparator("Comparator", listOf(CustomFunctionParameter("comparison", "(a: T, b: T) -> Int"))) { comparing(it[0]) },
+        comparator("compareBy", listOf(CustomFunctionParameter("selector", SELECTOR))) { selecting(it[0]) },
+        comparator("compareByDescending", listOf(CustomFunctionParameter("selector", SELECTOR))) { FlatReversedComparator(selecting(it[0])) },
         comparator("naturalOrder", emptyList(), COMPARABLE_T) { Comparator(::compareValues) },
         comparator("reverseOrder", emptyList(), COMPARABLE_T) { FlatReversedComparator(Comparator(::compareValues)) },
     )
 
     private val chaining = listOf(
         then("thenBy", listOf(CustomFunctionParameter("selector", SELECTOR))) { interp, first, args ->
-            wrapDepth(interp, first.then(selecting(args[0]!!)), depthOf(first) + 1)
+            wrapDepth(interp, first.then(selecting(args[0])), depthOf(first) + 1)
         },
         then("thenByDescending", listOf(CustomFunctionParameter("selector", SELECTOR))) { interp, first, args ->
-            wrapDepth(interp, first.then(FlatReversedComparator(selecting(args[0]!!))), depthOf(first) + 1)
+            wrapDepth(interp, first.then(FlatReversedComparator(selecting(args[0]))), depthOf(first) + 1)
         },
         then("thenComparator", listOf(CustomFunctionParameter("comparison", "(a: T, b: T) -> Int"))) { interp, first, args ->
-            wrapDepth(interp, first.then(comparing(args[0]!!)), depthOf(first) + 1)
+            wrapDepth(interp, first.then(comparing(args[0])), depthOf(first) + 1)
         },
         then("then", listOf(CustomFunctionParameter("comparator", "Comparator<T>")), setOf(FunctionModifier.infix)) { interp, first, args ->
             val second = rawComparatorOf(args[0])
@@ -197,37 +185,36 @@ object ComparatorClass {
         },
         then("reversed", emptyList()) { interp, first, _ -> flatReverse(interp, first) },
         make("compare", "Int", listOf(CustomFunctionParameter("a", "T"), CustomFunctionParameter("b", "T")), receiverType = "Comparator<T>") { interpreter, receiver, args, _ ->
-            IntValue(comparatorOf(receiver, interpreter).compare(args[0]!!, args[1]!!), interpreter.symbolTable())
+            comparatorOf(receiver, interpreter).compare(args[0], args[1])
         },
     )
 
     /** What takes a comparator: on a list, a set or a range, as Kotlin offers each on an `Iterable`. */
     private val users = listOf("Iterable<T>", "PrimitiveIterable<T>").flatMap { receiver ->
         val by = listOf(CustomFunctionParameter("comparator", "Comparator<T>"))
-        fun elements(interpreter: Interpreter, of: RuntimeValue?, typeArgs: Map<String, DataType>) = elementsOf(of, typeArgs["T"]!!, interpreter)
         listOf(
             make("sortedWith", "List<T>", by, receiverType = receiver) { interpreter, subject, args, typeArgs ->
-                val list = elements(interpreter, subject, typeArgs)
+                val list = elementsOf(subject, interpreter)
                 MeteredOps.prechargeCollectionAdd(interpreter, list.size, 0L)
                 ListValue(list.sortedWith(comparatorOf(args[0], interpreter)), typeArgs["T"]!!, interpreter.symbolTable())
             },
-            make("maxWith", "T", by, receiverType = receiver) { interpreter, subject, args, typeArgs ->
-                elements(interpreter, subject, typeArgs).maxWith(comparatorOf(args[0], interpreter))
+            make("maxWith", "T", by, receiverType = receiver) { interpreter, subject, args, _ ->
+                elementsOf(subject, interpreter).maxWith(comparatorOf(args[0], interpreter))
             },
-            make("minWith", "T", by, receiverType = receiver) { interpreter, subject, args, typeArgs ->
-                elements(interpreter, subject, typeArgs).minWith(comparatorOf(args[0], interpreter))
+            make("minWith", "T", by, receiverType = receiver) { interpreter, subject, args, _ ->
+                elementsOf(subject, interpreter).minWith(comparatorOf(args[0], interpreter))
             },
-            make("maxWithOrNull", "T?", by, receiverType = receiver) { interpreter, subject, args, typeArgs ->
-                elements(interpreter, subject, typeArgs).maxWithOrNull(comparatorOf(args[0], interpreter)) ?: NullValue
+            make("maxWithOrNull", "T?", by, receiverType = receiver) { interpreter, subject, args, _ ->
+                elementsOf(subject, interpreter).maxWithOrNull(comparatorOf(args[0], interpreter))
             },
-            make("minWithOrNull", "T?", by, receiverType = receiver) { interpreter, subject, args, typeArgs ->
-                elements(interpreter, subject, typeArgs).minWithOrNull(comparatorOf(args[0], interpreter)) ?: NullValue
+            make("minWithOrNull", "T?", by, receiverType = receiver) { interpreter, subject, args, _ ->
+                elementsOf(subject, interpreter).minWithOrNull(comparatorOf(args[0], interpreter))
             },
         )
     } + make("sortWith", "Unit", listOf(CustomFunctionParameter("comparator", "Comparator<T>")), receiverType = "MutableList<T>") { interpreter, subject, args, _ ->
         @Suppress("UNCHECKED_CAST")
-        (subject as DelegatedValue<MutableList<RuntimeValue>>).value.sortWith(comparatorOf(args[0], interpreter))
-        UnitValue
+        (subject as DelegatedValue<MutableList<Any?>>).value.sortWith(comparatorOf(args[0], interpreter))
+        Unit
     }
 
     val functions: List<CustomFunctionDefinition> = makers + chaining + users

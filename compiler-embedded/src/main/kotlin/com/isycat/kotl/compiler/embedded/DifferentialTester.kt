@@ -7,23 +7,15 @@ import com.isycat.kotl.compiler.LoweringConfig
 import com.isycat.kotl.compiler.LoweringProfile
 import com.isycat.kotl.compiler.SequenceLoweringMode
 import com.isycat.kotl.compiler.StandardBoardIntrinsics
-import com.isycat.kotl.model.BooleanValue
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
 import com.isycat.kotl.model.DelegatedValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.LambdaValue
-import com.isycat.kotl.model.LongValue
 import com.isycat.kotl.model.MemoryExplicitnessPolicy
-import com.isycat.kotl.model.NullValue
-import com.isycat.kotl.model.RuntimeValue
 import com.isycat.kotl.model.SandboxPolicy
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
-import com.isycat.kotl.model.UIntValue
-import com.isycat.kotl.model.ULongValue
-import com.isycat.kotl.model.UnitValue
+import com.isycat.kotl.model.kotlToString
 import com.isycat.kotl.stdlib.AllStdLibModules
 import com.isycat.kotl.stdlib.array.IntArrayValue
 import com.isycat.kotl.tooling.v1.KotlFrontendV1
@@ -190,10 +182,10 @@ object DifferentialTester {
                             CustomFunctionParameter("output", "Boolean"),
                         ),
                         executable = { _, _, args, _ ->
-                            val pin = (args[0] as IntValue).value
-                            val output = (args[1] as BooleanValue).value
+                            val pin = args[0] as Int
+                            val output = args[1] as Boolean
                             eventsOut += BoardEvent.GpioInit(pin, output)
-                            UnitValue
+                            Unit
                         },
                     )
                 )
@@ -210,11 +202,11 @@ object DifferentialTester {
                             CustomFunctionParameter("high", "Boolean"),
                         ),
                         executable = { _, _, args, _ ->
-                            val pin = (args[0] as IntValue).value
-                            val high = (args[1] as BooleanValue).value
+                            val pin = args[0] as Int
+                            val high = args[1] as Boolean
                             if (pin in 0..29) gpioVal[pin] = high
                             eventsOut += BoardEvent.GpioWrite(pin, high)
-                            UnitValue
+                            Unit
                         },
                     )
                 )
@@ -227,11 +219,11 @@ object DifferentialTester {
                         functionName = "gpioGet",
                         returnType = "Boolean",
                         parameterTypes = listOf(CustomFunctionParameter("pin", "Int")),
-                        executable = { interpreter, _, args, _ ->
-                            val pin = (args[0] as IntValue).value
+                        executable = { _, _, args, _ ->
+                            val pin = args[0] as Int
                             val v = if (pin in 0..29) gpioVal[pin] else false
                             eventsOut += BoardEvent.GpioRead(pin, v)
-                            BooleanValue(v, interpreter.symbolTable())
+                            v
                         },
                     )
                 )
@@ -244,9 +236,9 @@ object DifferentialTester {
                         functionName = "adcRead",
                         returnType = "Int",
                         parameterTypes = listOf(CustomFunctionParameter("channel", "Int")),
-                        executable = { interpreter, _, args, _ ->
-                            val ch = (args[0] as IntValue).value
-                            IntValue(readAdcChannel(ch), interpreter.symbolTable())
+                        executable = { _, _, args, _ ->
+                            val ch = args[0] as Int
+                            readAdcChannel(ch)
                         },
                     )
                 )
@@ -259,8 +251,8 @@ object DifferentialTester {
                         functionName = "readAdc",
                         returnType = "Int",
                         parameterTypes = emptyList(),
-                        executable = { interpreter, _, _, _ ->
-                            IntValue(readAdcChannel(0), interpreter.symbolTable())
+                        executable = { _, _, _, _ ->
+                            readAdcChannel(0)
                         },
                     )
                 )
@@ -274,14 +266,14 @@ object DifferentialTester {
                         returnType = "Unit",
                         parameterTypes = listOf(CustomFunctionParameter("on", "Boolean")),
                         executable = { _, _, args, _ ->
-                            val on = (args[0] as BooleanValue).value
+                            val on = args[0] as Boolean
                             gpioVal[25] = on
                             eventsOut += BoardEvent.GpioWrite(25, on)
                             ledWriteCount++
                             if (inputs.maxLedWrites > 0 && ledWriteCount >= inputs.maxLedWrites) {
                                 throw SimulationStopSignal()
                             }
-                            UnitValue
+                            Unit
                         },
                     )
                 )
@@ -295,9 +287,9 @@ object DifferentialTester {
                         returnType = "Unit",
                         parameterTypes = listOf(CustomFunctionParameter("msg", "String")),
                         executable = { _, _, args, _ ->
-                            val msg = (args[0] as StringValue).value
+                            val msg = args[0] as String
                             eventsOut += BoardEvent.LogOutput(msg)
-                            UnitValue
+                            Unit
                         },
                     )
                 )
@@ -311,9 +303,9 @@ object DifferentialTester {
                         returnType = "Unit",
                         parameterTypes = listOf(CustomFunctionParameter("msg", "String")),
                         executable = { _, _, args, _ ->
-                            val msg = (args[0] as StringValue).value
+                            val msg = args[0] as String
                             eventsOut += BoardEvent.LogOutput(msg)
-                            UnitValue
+                            Unit
                         },
                     )
                 )
@@ -328,7 +320,7 @@ object DifferentialTester {
                     parameterTypes = listOf(CustomFunctionParameter("action", "() -> Unit")),
                     executable = { _, _, args, _ ->
                         registeredHandler = args[0] as LambdaValue
-                        UnitValue
+                        Unit
                     },
                 )
             )
@@ -341,7 +333,7 @@ object DifferentialTester {
                     parameterTypes = emptyList(),
                     executable = { _, _, _, _ ->
                         registeredHandler?.execute(emptyArray())
-                        UnitValue
+                        Unit
                     },
                 )
             )
@@ -354,7 +346,7 @@ object DifferentialTester {
                     parameterTypes = emptyList(),
                     executable = { _, _, _, _ ->
                         registeredHandler = null
-                        UnitValue
+                        Unit
                     },
                 )
             )
@@ -367,8 +359,8 @@ object DifferentialTester {
                     parameterTypes = emptyList(),
                     executable = { interpreter, receiver, _, _ ->
                         @Suppress("UNCHECKED_CAST")
-                        val seq = (receiver as DelegatedValue<Sequence<RuntimeValue>>).value
-                        val list = seq.map { (it as IntValue).value }.toList()
+                        val seq = (receiver as DelegatedValue<Sequence<Any?>>).value
+                        val list = seq.map { it as Int }.toList()
                         IntArrayValue(list.toIntArray(), interpreter.symbolTable())
                     },
                 )
@@ -382,8 +374,8 @@ object DifferentialTester {
                     parameterTypes = emptyList(),
                     executable = { interpreter, receiver, _, _ ->
                         @Suppress("UNCHECKED_CAST")
-                        val list = (receiver as DelegatedValue<List<RuntimeValue>>).value
-                        val arr = IntArray(list.size) { idx -> (list[idx] as IntValue).value }
+                        val list = (receiver as DelegatedValue<List<Any?>>).value
+                        val arr = IntArray(list.size) { idx -> list[idx] as Int }
                         IntArrayValue(arr, interpreter.symbolTable())
                     },
                 )
@@ -397,7 +389,7 @@ object DifferentialTester {
                         returnType = "Unit",
                         parameterTypes = listOf(CustomFunctionParameter("ms", "Int")),
                         executable = { _, _, args, _ ->
-                            val ms = (args[0] as IntValue).value
+                            val ms = args[0] as Int
                             if (ms > 0) ticksMs += ms
                             eventsOut += BoardEvent.SleepMs(ms, ticksMs)
                             if (wdtEnabled && (ticksMs.toUInt() - wdtLastFeedMs.toUInt()) >= wdtTimeoutMs.toUInt()) {
@@ -407,7 +399,7 @@ object DifferentialTester {
                             if (inputs.maxSleeps > 0 && sleepCount >= inputs.maxSleeps) {
                                 throw SimulationStopSignal()
                             }
-                            UnitValue
+                            Unit
                         },
                     )
                 )
@@ -420,8 +412,8 @@ object DifferentialTester {
                         functionName = "ticksMs",
                         returnType = "Int",
                         parameterTypes = emptyList(),
-                        executable = { interpreter, _, _, _ ->
-                            IntValue(ticksMs, interpreter.symbolTable())
+                        executable = { _, _, _, _ ->
+                            ticksMs
                         },
                     )
                 )
@@ -435,7 +427,7 @@ object DifferentialTester {
                         returnType = "Unit",
                         parameterTypes = listOf(CustomFunctionParameter("timeoutMs", "Int")),
                         executable = { _, _, args, _ ->
-                            val timeoutMs = (args[0] as IntValue).value
+                            val timeoutMs = args[0] as Int
                             if (timeoutMs <= 0 || timeoutMs > StandardBoardIntrinsics.WATCHDOG_MAX_TIMEOUT_MS) {
                                 throw IllegalArgumentException(
                                     "watchdog timeout must be in 1..${StandardBoardIntrinsics.WATCHDOG_MAX_TIMEOUT_MS} ms"
@@ -445,7 +437,7 @@ object DifferentialTester {
                             wdtTimeoutMs = timeoutMs
                             wdtLastFeedMs = ticksMs
                             eventsOut += BoardEvent.WatchdogEnable(timeoutMs)
-                            UnitValue
+                            Unit
                         },
                     )
                 )
@@ -461,7 +453,7 @@ object DifferentialTester {
                         executable = { _, _, _, _ ->
                             wdtLastFeedMs = ticksMs
                             eventsOut += BoardEvent.WatchdogFeed(ticksMs)
-                            UnitValue
+                            Unit
                         },
                     )
                 )
@@ -478,10 +470,10 @@ object DifferentialTester {
                             CustomFunctionParameter("value", "Int"),
                         ),
                         executable = { _, _, args, _ ->
-                            val tag = (args[0] as IntValue).value
-                            val value = (args[1] as IntValue).value
+                            val tag = args[0] as Int
+                            val value = args[1] as Int
                             eventsOut += BoardEvent.Trace(tag, value)
-                            UnitValue
+                            Unit
                         },
                     )
                 )
@@ -489,16 +481,12 @@ object DifferentialTester {
         }
     }
 
-    private fun unwrapValue(rv: RuntimeValue): Any? = when (rv) {
-        is IntValue -> rv.value
-        is LongValue -> rv.value
-        is UIntValue -> rv.value
-        is ULongValue -> rv.value
-        is BooleanValue -> rv.value
-        is StringValue -> rv.value
-        is NullValue -> null
-        is UnitValue -> Unit
-        else -> rv.toString()
+    private fun unwrapValue(rv: Any?): Any? = when (rv) {
+        null -> null
+        is Unit -> Unit
+        is Int, is Long, is UInt, is ULong, is Boolean, is String,
+        is Byte, is Short, is Float, is Double, is Char, is UByte, is UShort -> rv
+        else -> kotlToString(rv)
     }
 
     private fun classifyInterpreterFault(t: Throwable): FaultCategory? {

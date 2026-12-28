@@ -1,6 +1,5 @@
 package com.isycat.kotl.gradle
 
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.sourceindex.ApprovedModuleBundle
 import com.isycat.kotl.sourceindex.CheckMethod
 import com.isycat.kotl.sourceindex.CheckResultStatus
@@ -236,7 +235,7 @@ class KotlGradlePluginCachingAndPublishingTest {
             assertEquals(1, m4.filesScanned, "Only the single modified local file should be re-scanned")
 
             val bundle = ApprovedModuleBundle.parse(File(appDir, "build/kotl/checks/sandbox-v1/approved-bundle.yaml").readBytes())
-            assertEquals(99, (bundle.createInterpreter(CompatibilityProfiles.SANDBOX_V1, "two()").eval() as IntValue).value)
+            assertEquals(99, bundle.createInterpreter(CompatibilityProfiles.SANDBOX_V1, "two()").eval() as Int)
             assertTrue(file1.isFile)
         }
     }
@@ -388,7 +387,7 @@ class KotlGradlePluginCachingAndPublishingTest {
             val bundle = ApprovedModuleBundle.parse(
                 File(appDir, "build/kotl/checks/sandbox-v1/approved-bundle.yaml").readBytes()
             )
-            assertEquals(90, (bundle.createInterpreter(CompatibilityProfiles.SANDBOX_V1, "answer()").eval() as IntValue).value)
+            assertEquals(90, bundle.createInterpreter(CompatibilityProfiles.SANDBOX_V1, "answer()").eval() as Int)
 
             // Second run reuses configuration cache and stays UP-TO-DATE!
             val run2 = KotlTestKitSupport.runSuccess(appDir, "checkKotlSandboxV1", "--configuration-cache")

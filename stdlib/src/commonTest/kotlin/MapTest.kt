@@ -1,7 +1,4 @@
-import com.isycat.kotl.model.BooleanValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.NullValue
 import com.isycat.kotl.stdlib.CollectionsLibModule
 import com.isycat.kotl.stdlib.CoreLibModule
 import com.isycat.kotl.stdlib.IOLibModule
@@ -33,14 +30,14 @@ class MapTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(4, (symbolTable.findPropertyByDeclaredName("size") as IntValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("typeCheck2") as BooleanValue).value)
-        assertEquals(123, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(234, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(345, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(56789, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(NullValue, symbolTable.findPropertyByDeclaredName("e"))
+        assertEquals(4, (symbolTable.findPropertyByDeclaredName("size") as Int))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("typeCheck2") as Boolean))
+        assertEquals(123, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(234, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(345, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(56789, (symbolTable.findPropertyByDeclaredName("d") as Int))
+        assertEquals(null, symbolTable.findPropertyByDeclaredName("e"))
     }
 
     @Test
@@ -68,14 +65,14 @@ class MapTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(4, (symbolTable.findPropertyByDeclaredName("size") as IntValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("typeCheck2") as BooleanValue).value)
-        assertEquals(123, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(234, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(345, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(56789, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(NullValue, symbolTable.findPropertyByDeclaredName("e"))
+        assertEquals(4, (symbolTable.findPropertyByDeclaredName("size") as Int))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("typeCheck2") as Boolean))
+        assertEquals(123, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(234, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(345, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(56789, (symbolTable.findPropertyByDeclaredName("d") as Int))
+        assertEquals(null, symbolTable.findPropertyByDeclaredName("e"))
     }
 
     @Test
@@ -102,14 +99,14 @@ class MapTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(4, (symbolTable.findPropertyByDeclaredName("size") as IntValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("typeCheck2") as BooleanValue).value)
-        assertEquals(123, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(234, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(345, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(56789, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(NullValue, symbolTable.findPropertyByDeclaredName("e"))
+        assertEquals(4, (symbolTable.findPropertyByDeclaredName("size") as Int))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("typeCheck2") as Boolean))
+        assertEquals(123, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(234, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(345, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(56789, (symbolTable.findPropertyByDeclaredName("d") as Int))
+        assertEquals(null, symbolTable.findPropertyByDeclaredName("e"))
     }
 
     @Test
@@ -143,14 +140,14 @@ class MapTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(4, (symbolTable.findPropertyByDeclaredName("size") as IntValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("typeCheck2") as BooleanValue).value)
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(1, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(3, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(-1, (symbolTable.findPropertyByDeclaredName("e") as IntValue).value)
+        assertEquals(4, (symbolTable.findPropertyByDeclaredName("size") as Int))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("typeCheck2") as Boolean))
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(1, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(3, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("d") as Int))
+        assertEquals(-1, (symbolTable.findPropertyByDeclaredName("e") as Int))
     }
 
     @Test
@@ -191,24 +188,24 @@ class MapTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(4, (symbolTable.findPropertyByDeclaredName("size1") as IntValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1a") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1b") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("typeCheck2a") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("typeCheck2b") as BooleanValue).value)
-        assertEquals(123, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(234, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(345, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(56789, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(NullValue, symbolTable.findPropertyByDeclaredName("e"))
+        assertEquals(4, (symbolTable.findPropertyByDeclaredName("size1") as Int))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1a") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1b") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("typeCheck2a") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("typeCheck2b") as Boolean))
+        assertEquals(123, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(234, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(345, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(56789, (symbolTable.findPropertyByDeclaredName("d") as Int))
+        assertEquals(null, symbolTable.findPropertyByDeclaredName("e"))
 
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("size2") as IntValue).value)
-        assertEquals(102, (symbolTable.findPropertyByDeclaredName("f") as IntValue).value)
-        assertEquals(103, (symbolTable.findPropertyByDeclaredName("g") as IntValue).value)
-        assertEquals(345, (symbolTable.findPropertyByDeclaredName("h") as IntValue).value)
-        assertEquals(56789, (symbolTable.findPropertyByDeclaredName("i") as IntValue).value)
-        assertEquals(104, (symbolTable.findPropertyByDeclaredName("j") as IntValue).value)
-        assertEquals(NullValue, symbolTable.findPropertyByDeclaredName("k"))
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("size2") as Int))
+        assertEquals(102, (symbolTable.findPropertyByDeclaredName("f") as Int))
+        assertEquals(103, (symbolTable.findPropertyByDeclaredName("g") as Int))
+        assertEquals(345, (symbolTable.findPropertyByDeclaredName("h") as Int))
+        assertEquals(56789, (symbolTable.findPropertyByDeclaredName("i") as Int))
+        assertEquals(104, (symbolTable.findPropertyByDeclaredName("j") as Int))
+        assertEquals(null, symbolTable.findPropertyByDeclaredName("k"))
     }
 
     @Test
@@ -250,18 +247,18 @@ class MapTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(6, (symbolTable.findPropertyByDeclaredName("size1") as IntValue).value)
-        assertEquals(6, (symbolTable.findPropertyByDeclaredName("size2") as IntValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("typeCheck2a") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck2b") as BooleanValue).value)
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(6, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(7, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(-1, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(-1, (symbolTable.findPropertyByDeclaredName("e") as IntValue).value)
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("f") as IntValue).value)
-        assertEquals(-5, (symbolTable.findPropertyByDeclaredName("g") as IntValue).value)
+        assertEquals(6, (symbolTable.findPropertyByDeclaredName("size1") as Int))
+        assertEquals(6, (symbolTable.findPropertyByDeclaredName("size2") as Int))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("typeCheck2a") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck2b") as Boolean))
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(6, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(7, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(-1, (symbolTable.findPropertyByDeclaredName("d") as Int))
+        assertEquals(-1, (symbolTable.findPropertyByDeclaredName("e") as Int))
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("f") as Int))
+        assertEquals(-5, (symbolTable.findPropertyByDeclaredName("g") as Int))
     }
 
     @Test
@@ -292,13 +289,13 @@ class MapTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(4, (symbolTable.findPropertyByDeclaredName("size") as IntValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as BooleanValue).value)
-        assertEquals(102, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(103, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(234, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(104, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(-10, (symbolTable.findPropertyByDeclaredName("e") as IntValue).value)
+        assertEquals(4, (symbolTable.findPropertyByDeclaredName("size") as Int))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as Boolean))
+        assertEquals(102, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(103, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(234, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(104, (symbolTable.findPropertyByDeclaredName("d") as Int))
+        assertEquals(-10, (symbolTable.findPropertyByDeclaredName("e") as Int))
     }
 
     @Test
@@ -334,8 +331,8 @@ class MapTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as BooleanValue).value)
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as Boolean))
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as Int))
         assertEquals(listOf("1: 102", "2: 103", "3: 101"), console.split("\n").sorted().filter { it.isNotEmpty() })
     }
 
@@ -366,7 +363,7 @@ class MapTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as BooleanValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as Boolean))
         assertEquals(listOf("abc: 1", "d: 2", "ef: 3"), console.split("\n").sorted().filter { it.isNotEmpty() })
     }
 
@@ -397,7 +394,7 @@ class MapTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as BooleanValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as Boolean))
         assertEquals(listOf("101", "102", "103"), console.split("\n").sorted().filter { it.isNotEmpty() })
     }
 
@@ -432,7 +429,7 @@ class MapTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as BooleanValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck1") as Boolean))
         assertEquals(listOf("abc: 1", "d: 2", "ef: 3", "abc: 1", "d: 2", "ef: 3", "aa: 4").sorted(), console.split("\n").sorted().filter { it.isNotEmpty() })
     }
 
@@ -455,8 +452,8 @@ class MapTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(1590, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(NullValue, symbolTable.findPropertyByDeclaredName("b"))
+        assertEquals(1590, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(null, symbolTable.findPropertyByDeclaredName("b"))
     }
 
     @Test
@@ -496,13 +493,13 @@ class MapTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(234, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(123, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(234, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(15, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(NullValue, symbolTable.findPropertyByDeclaredName("e"))
-        assertEquals(2000, (symbolTable.findPropertyByDeclaredName("f") as IntValue).value)
-        assertEquals(NullValue, symbolTable.findPropertyByDeclaredName("g"))
+        assertEquals(234, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(123, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(234, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(15, (symbolTable.findPropertyByDeclaredName("d") as Int))
+        assertEquals(null, symbolTable.findPropertyByDeclaredName("e"))
+        assertEquals(2000, (symbolTable.findPropertyByDeclaredName("f") as Int))
+        assertEquals(null, symbolTable.findPropertyByDeclaredName("g"))
     }
 
     @Test
@@ -538,7 +535,7 @@ class MapTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as Int))
         assertEquals("abc\nef\n", console.toString())
     }
 }

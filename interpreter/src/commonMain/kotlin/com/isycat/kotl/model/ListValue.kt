@@ -2,8 +2,8 @@ package com.isycat.kotl.model
 
 import com.isycat.kotl.lexer.BuiltinFilename
 
-fun ListValue(value: List<RuntimeValue>, typeArgument: DataType, symbolTable: SymbolTable)
-    = DelegatedValue<List<RuntimeValue>>(value, ListClass.clazz, listOf(typeArgument), symbolTable)
+fun ListValue(value: List<Any?>, typeArgument: DataType, symbolTable: SymbolTable)
+    = DelegatedValue<List<Any?>>(value, ListClass.clazz, listOf(typeArgument), symbolTable)
 
 object ListClass {
     val clazz = ProvidedClassDefinition(

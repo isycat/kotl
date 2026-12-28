@@ -10,7 +10,7 @@ import com.isycat.kotl.model.LibraryModule
 import com.isycat.kotl.model.ProvidedClassDefinition
 import com.isycat.kotl.model.SandboxDisposition
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.UnitValue
+import com.isycat.kotl.model.kotlToString
 
 open class IOLibModule : LibraryModule("IO") {
     override val classes: List<ProvidedClassDefinition> = emptyList()
@@ -34,7 +34,7 @@ open class IOLibModule : LibraryModule("IO") {
             executable = { interpreter, receiver, args, typeArgs ->
                 interpreter.chargeOutput("\n")
                 outputToConsole("\n")
-                UnitValue
+                Unit
             },
             position = SourcePosition(name, 1, 1),
         ).withContract(outputContract),
@@ -45,10 +45,10 @@ open class IOLibModule : LibraryModule("IO") {
             parameterTypes = listOf(CustomFunctionParameter("message", "Any?")),
             executable = { interpreter, receiver, args, typeArgs ->
                 val message = args[0]
-                val rendered = "${message.convertToString()}\n"
+                val rendered = "${kotlToString(message)}\n"
                 interpreter.chargeOutput(rendered)
                 outputToConsole(rendered)
-                UnitValue
+                Unit
             },
             position = SourcePosition(name, 1, 1),
         ).withContract(outputContract),
@@ -59,10 +59,10 @@ open class IOLibModule : LibraryModule("IO") {
             parameterTypes = listOf(CustomFunctionParameter("message", "Any?")),
             executable = { interpreter, receiver, args, typeArgs ->
                 val message = args[0]
-                val rendered = message.convertToString()
+                val rendered = kotlToString(message)
                 interpreter.chargeOutput(rendered)
                 outputToConsole(rendered)
-                UnitValue
+                Unit
             },
             position = SourcePosition(name, 2, 1),
         ).withContract(outputContract),

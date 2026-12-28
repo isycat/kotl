@@ -4,8 +4,6 @@ import com.isycat.kotl.error.SemanticException
 import com.isycat.kotl.evalKotlExpression
 import com.isycat.kotl.kotlAstNodeMermaidDiagram
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.LongValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 import com.isycat.kotl.stdlib.IOLibModule
 import kotlin.test.Test
@@ -32,7 +30,7 @@ class AllStdLibTest {
         )
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(55, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(55, (symbolTable.findPropertyByDeclaredName("a") as Int))
         assertEquals("Hello world!\n", console.toString())
     }
 
@@ -41,12 +39,12 @@ class AllStdLibTest {
         val env = ExecutionEnvironment().apply {
             install(AllStdLibModules())
         }
-        val result: IntValue = evalKotlExpression(
+        val result: Int = evalKotlExpression(
             filename = "Calculate",
             code = "(1..10).fold(0) { acc, it -> acc + it }",
             executionEnvironment = env,
-        ) as IntValue
-        assertEquals(55, result.value)
+        ) as Int
+        assertEquals(55, result)
     }
 
     @Test
@@ -71,7 +69,7 @@ class AllStdLibTest {
         )
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(55, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(55, (symbolTable.findPropertyByDeclaredName("a") as Int))
     }
 
     @Test
@@ -123,6 +121,6 @@ class AllStdLibTest {
         interpreter.eval()
 
         val symbolTable = interpreter.symbolTable()
-        assertEquals(4181L, (symbolTable.findPropertyByDeclaredName("a") as LongValue).value)
+        assertEquals(4181L, (symbolTable.findPropertyByDeclaredName("a") as Long))
     }
 }

@@ -20,7 +20,6 @@ The runtime API lives under `com.isycat.kotl` and provides `ExecutionEnvironment
 ```kotlin
 import com.isycat.kotl.KotlInterpreter
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 
 fun checkScript() {
     val env = ExecutionEnvironment.sandboxed()
@@ -32,7 +31,7 @@ fun checkScript() {
         """.trimIndent(),
         executionEnvironment = env
     )
-    check((program.eval() as IntValue).value == 42)
+    check(program.eval() == 42)
 }
 ```
 

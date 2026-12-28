@@ -1,7 +1,6 @@
 package com.isycat.kotl.model
 
 import com.isycat.kotl.lexer.BuiltinFilename
-import com.isycat.kotl.util.wrapPrimitiveValueAsRuntimeValue
 
 fun PrimitiveIteratorValue(value: Iterator<Any>, typeArgument: DataType, symbolTable: SymbolTable)
     = DelegatedValue<Iterator<Any>>(value, PrimitiveIteratorClass.clazz, listOf(typeArgument), symbolTable)
@@ -28,9 +27,9 @@ object PrimitiveIteratorClass {
                 TypeParameter(name = "T", typeUpperBound = null),
             ),
             modifiers = setOf(FunctionModifier.operator),
-            executable = { interpreter, receiver, args, typeArgs ->
-                receiver as DelegatedValue<Iterator<Any>>
-                BooleanValue(receiver.value.hasNext(), interpreter.symbolTable())
+            executable = { _, receiver, _, _ ->
+                @Suppress("UNCHECKED_CAST")
+                (receiver as DelegatedValue<Iterator<Any>>).value.hasNext()
             },
             position = SourcePosition(BuiltinFilename.BUILTIN, 1, 1),
         ),
@@ -43,14 +42,9 @@ object PrimitiveIteratorClass {
                 TypeParameter(name = "T", typeUpperBound = null),
             ),
             modifiers = setOf(FunctionModifier.operator),
-            executable = { interpreter, receiver, args, typeArgs ->
-                receiver as DelegatedValue<Iterator<Any>>
-                val value = receiver.value.next()
-                wrapPrimitiveValueAsRuntimeValue(
-                    value = value,
-                    type = typeArgs["T"]!!,
-                    symbolTable = interpreter.symbolTable()
-                )
+            executable = { _, receiver, _, _ ->
+                @Suppress("UNCHECKED_CAST")
+                (receiver as DelegatedValue<Iterator<Any>>).value.next()
             },
             position = SourcePosition(BuiltinFilename.BUILTIN, 1, 1),
         ),

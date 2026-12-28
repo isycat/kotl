@@ -5,10 +5,8 @@ import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
 import com.isycat.kotl.model.DelegatedValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.ProvidedClassDefinition
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.model.SymbolTable
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -31,7 +29,7 @@ class DelegatedValueTest {
                 isInstanceCreationAllowed = true,
                 primaryConstructorParameters = listOf(CustomFunctionParameter("value", "Int")),
                 constructInstance = { interpreter, callArguments, callPosition ->
-                    create(CustomClass((callArguments[0] as IntValue).value), interpreter.symbolTable())
+                    create(CustomClass((callArguments[0] as Int)), interpreter.symbolTable())
                 },
                 modifiers = setOf(ClassModifier.open),
                 position = SourcePosition("<Test>", 1, 1),
@@ -54,10 +52,10 @@ class DelegatedValueTest {
         """.trimIndent(), executionEnvironment = env)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertNotEquals("my toString (123)", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertNotEquals("[my toString (123)]", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
-        assertNotEquals("my toString (45678)", (symbolTable.findPropertyByDeclaredName("c") as StringValue).value)
-        assertNotEquals("[my toString (45678)]", (symbolTable.findPropertyByDeclaredName("d") as StringValue).value)
+        assertNotEquals("my toString (123)", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertNotEquals("[my toString (123)]", (symbolTable.findPropertyByDeclaredName("b") as String))
+        assertNotEquals("my toString (45678)", (symbolTable.findPropertyByDeclaredName("c") as String))
+        assertNotEquals("[my toString (45678)]", (symbolTable.findPropertyByDeclaredName("d") as String))
     }
 
     @Test
@@ -71,7 +69,7 @@ class DelegatedValueTest {
                 returnType = "String",
                 parameterTypes = emptyList(),
                 executable = { interpreter, receiver, args, typeArgs ->
-                    StringValue((receiver as DelegatedValue<*>).value.toString(), interpreter.symbolTable())
+                    (receiver as DelegatedValue<*>).value.toString()
                 }
             ))
         }
@@ -85,10 +83,10 @@ class DelegatedValueTest {
         """.trimIndent(), executionEnvironment = env)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals("my toString (123)", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals("[my toString (123)]", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
-        assertEquals("my toString (45678)", (symbolTable.findPropertyByDeclaredName("c") as StringValue).value)
-        assertEquals("[my toString (45678)]", (symbolTable.findPropertyByDeclaredName("d") as StringValue).value)
+        assertEquals("my toString (123)", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals("[my toString (123)]", (symbolTable.findPropertyByDeclaredName("b") as String))
+        assertEquals("my toString (45678)", (symbolTable.findPropertyByDeclaredName("c") as String))
+        assertEquals("[my toString (45678)]", (symbolTable.findPropertyByDeclaredName("d") as String))
     }
 
     @Test
@@ -102,7 +100,7 @@ class DelegatedValueTest {
                 returnType = "String",
                 parameterTypes = emptyList(),
                 executable = { interpreter, receiver, args, typeArgs ->
-                    StringValue((receiver as DelegatedValue<*>).value.toString(), interpreter.symbolTable())
+                    (receiver as DelegatedValue<*>).value.toString()
                 }
             ))
         }
@@ -125,9 +123,9 @@ class DelegatedValueTest {
         """.trimIndent(), executionEnvironment = env)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals("overridden 123", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals("[overridden 123]", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
-        assertEquals("my toString (45678)", (symbolTable.findPropertyByDeclaredName("c") as StringValue).value)
-        assertEquals("[my toString (45678)]", (symbolTable.findPropertyByDeclaredName("d") as StringValue).value)
+        assertEquals("overridden 123", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals("[overridden 123]", (symbolTable.findPropertyByDeclaredName("b") as String))
+        assertEquals("my toString (45678)", (symbolTable.findPropertyByDeclaredName("c") as String))
+        assertEquals("[my toString (45678)]", (symbolTable.findPropertyByDeclaredName("d") as String))
     }
 }

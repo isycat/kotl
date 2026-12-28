@@ -1,9 +1,5 @@
 package com.isycat.kotl.test.interpreter
 
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.NullValue
-import com.isycat.kotl.model.NumberValue
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.test.semanticanalysis.assertSemanticFail
 import kotlin.test.Ignore
 import kotlin.test.Test
@@ -24,7 +20,7 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("y") as IntValue).value)
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("y") as Int))
     }
 
     @Test
@@ -40,7 +36,7 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(6, (symbolTable.findPropertyByDeclaredName("y") as IntValue).value)
+        assertEquals(6, (symbolTable.findPropertyByDeclaredName("y") as Int))
     }
 
     @Test
@@ -55,7 +51,7 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(1, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(6, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
+        assertEquals(6, (symbolTable.findPropertyByDeclaredName("x") as Int))
     }
 
     @Test
@@ -71,7 +67,7 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        compareNumber(6.3, symbolTable.findPropertyByDeclaredName("y") as NumberValue<*>)
+        compareNumber(6.3, symbolTable.findPropertyByDeclaredName("y") as Number)
     }
 
     @Test
@@ -86,7 +82,7 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(1, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        compareNumber(6.3, symbolTable.findPropertyByDeclaredName("x") as NumberValue<*>)
+        compareNumber(6.3, symbolTable.findPropertyByDeclaredName("x") as Number)
     }
 
     @Test
@@ -105,7 +101,7 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(22, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
+        assertEquals(22, (symbolTable.findPropertyByDeclaredName("x") as Int))
     }
 
     @Test
@@ -125,8 +121,8 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(3, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(121, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
-        assertEquals(22, (symbolTable.findPropertyByDeclaredName("y") as IntValue).value)
+        assertEquals(121, (symbolTable.findPropertyByDeclaredName("x") as Int))
+        assertEquals(22, (symbolTable.findPropertyByDeclaredName("y") as Int))
     }
 
     @Test
@@ -146,7 +142,7 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(22, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
+        assertEquals(22, (symbolTable.findPropertyByDeclaredName("x") as Int))
     }
 
     @Test
@@ -172,8 +168,8 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(3, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(49, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
-        assertEquals(11, (symbolTable.findPropertyByDeclaredName("y") as IntValue).value)
+        assertEquals(49, (symbolTable.findPropertyByDeclaredName("x") as Int))
+        assertEquals(11, (symbolTable.findPropertyByDeclaredName("y") as Int))
     }
 
     @Test
@@ -230,8 +226,8 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(3, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(49, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
-        assertEquals(11, (symbolTable.findPropertyByDeclaredName("y") as IntValue).value)
+        assertEquals(49, (symbolTable.findPropertyByDeclaredName("x") as Int))
+        assertEquals(11, (symbolTable.findPropertyByDeclaredName("y") as Int))
     }
 
     @Test
@@ -247,8 +243,8 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(3, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
-        assertEquals(6, (symbolTable.findPropertyByDeclaredName("y") as IntValue).value)
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("x") as Int))
+        assertEquals(6, (symbolTable.findPropertyByDeclaredName("y") as Int))
     }
 
     @Test
@@ -262,7 +258,7 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("x") as Int))
     }
 
     @Test
@@ -280,8 +276,8 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("y") as IntValue).value)
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("x") as Int))
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("y") as Int))
     }
 
     @Test
@@ -298,8 +294,8 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("y") as IntValue).value)
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("x") as Int))
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("y") as Int))
     }
 
     @Test
@@ -319,9 +315,9 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(4, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("y") as IntValue).value)
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("z") as IntValue).value)
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("x") as Int))
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("y") as Int))
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("z") as Int))
     }
 
     @Test
@@ -336,8 +332,8 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
-//        assertEquals(5, (symbolTable.findPropertyByDeclaredName("y") as IntValue).value)
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("x") as Int))
+//        assertEquals(5, (symbolTable.findPropertyByDeclaredName("y") as Int))
     }
 
     @Test
@@ -361,8 +357,8 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(105, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
-        assertEquals(7, (symbolTable.findPropertyByDeclaredName("y") as IntValue).value)
+        assertEquals(105, (symbolTable.findPropertyByDeclaredName("x") as Int))
+        assertEquals(7, (symbolTable.findPropertyByDeclaredName("y") as Int))
     }
 
     @Test
@@ -378,7 +374,7 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(1, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(1000, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
+        assertEquals(1000, (symbolTable.findPropertyByDeclaredName("x") as Int))
     }
 
     @Test
@@ -395,8 +391,8 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(6, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(25, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(6, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(25, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -413,8 +409,8 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(26, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(25 * 29, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(26, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(25 * 29, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -432,8 +428,8 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(26, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(NullValue, symbolTable.findPropertyByDeclaredName("b"))
+        assertEquals(26, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(null, symbolTable.findPropertyByDeclaredName("b"))
     }
 
     @Test
@@ -451,8 +447,8 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(26, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(0, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(26, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(0, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -469,8 +465,8 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(4, symbolTable.propertyValues.size)
-        assertEquals(30, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
-        assertEquals(25, (symbolTable.findPropertyByDeclaredName("y") as IntValue).value)
+        assertEquals(30, (symbolTable.findPropertyByDeclaredName("x") as Int))
+        assertEquals(25, (symbolTable.findPropertyByDeclaredName("y") as Int))
     }
 
     @Test
@@ -487,8 +483,8 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(4, symbolTable.propertyValues.size)
-        assertEquals(30, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
-        assertEquals(25, (symbolTable.findPropertyByDeclaredName("y") as IntValue).value)
+        assertEquals(30, (symbolTable.findPropertyByDeclaredName("x") as Int))
+        assertEquals(25, (symbolTable.findPropertyByDeclaredName("y") as Int))
     }
 
     @Test
@@ -503,8 +499,8 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(12345, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(30, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(12345, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(30, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -519,8 +515,8 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(12345, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(30, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(12345, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(30, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -537,7 +533,7 @@ class ExtensionFunctionTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
         println(symbolTable.propertyValues)
-        assertEquals(26, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
+        assertEquals(26, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b") as String))
     }
 }

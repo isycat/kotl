@@ -5,10 +5,7 @@ import com.isycat.kotl.SemanticAnalyzer
 import com.isycat.kotl.error.SemanticException
 import com.isycat.kotl.error.TypeMismatchException
 import com.isycat.kotl.lexer.Lexer
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.NumberValue
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
@@ -56,12 +53,12 @@ fun assertTypeCheckFail(code: String, environment: ExecutionEnvironment = Execut
     }
 }
 
-fun compareNumber(expected: Number, actual: NumberValue<*>) {
+fun compareNumber(expected: Number, actual: Any?) {
     // check both because the expression `1.2345 is Int` in JS evaluates to true
-    if (expected is Int && actual is IntValue) {
-        assertEquals(expected, (actual as IntValue).value)
+    if (expected is Int && actual is Int) {
+        assertEquals(expected, actual)
     } else {
         expected as Double
-        assertTrue((actual as DoubleValue).value in (expected - 0.0001 .. expected + 0.0001))
+        assertTrue((actual as Double) in (expected - 0.0001 .. expected + 0.0001))
     }
 }

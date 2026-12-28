@@ -1,7 +1,6 @@
 package com.isycat.kotl.stdlib
 
 import com.isycat.kotl.model.AnyType
-import com.isycat.kotl.model.BooleanValue
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
 import com.isycat.kotl.model.DataType
@@ -9,23 +8,21 @@ import com.isycat.kotl.model.DelegatedValue
 import com.isycat.kotl.model.ExtensionProperty
 import com.isycat.kotl.model.FunctionModifier
 import com.isycat.kotl.model.GlobalProperty
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.KotlinValueHolder
 import com.isycat.kotl.model.LambdaValue
 import com.isycat.kotl.model.LibraryModule
-import com.isycat.kotl.model.NullValue
 import com.isycat.kotl.model.ProvidedClassDefinition
-import com.isycat.kotl.model.RuntimeValue
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.model.SymbolTable
 import com.isycat.kotl.model.ThrowableValue
 import com.isycat.kotl.model.TypeParameter
+import com.isycat.kotl.model.kotlToString
+import com.isycat.kotl.model.runtimeTypeOf
 
 private val RESULT_POS = SourcePosition("Result", 1, 1)
 
 class ResultStorage(
-    val value: RuntimeValue?,
+    val value: Any?,
     val exception: ThrowableValue?,
 ) {
     val isSuccess: Boolean get() = exception == null
@@ -52,8 +49,8 @@ object ResultClass {
                 parameterTypes = emptyList(),
                 executable = { interpreter, receiver, _, _ ->
                     val s = (receiver as KotlinValueHolder<*>).value as ResultStorage
-                    val text = if (s.isSuccess) {
-                        val vStr = if (s.value === NullValue || s.value == null) "null" else s.value.convertToString()
+                    if (s.isSuccess) {
+                        val vStr = kotlToString(s.value)
                         interpreter.chargeAllocation(vStr.length.toLong() + 9L, 2L, 40L)
                         "Success($vStr)"
                     } else {
@@ -61,7 +58,6 @@ object ResultClass {
                         interpreter.chargeAllocation(exStr.length.toLong() + 9L, 2L, 40L)
                         "Failure($exStr)"
                     }
-                    StringValue(text, interpreter.symbolTable())
                 },
             ),
             CustomFunctionDefinition(
@@ -71,12 +67,11 @@ object ResultClass {
                 returnType = "Boolean",
                 modifiers = setOf(FunctionModifier.override),
                 parameterTypes = listOf(CustomFunctionParameter(name = "other", type = "Any?")),
-                executable = { interpreter, receiver, args, _ ->
+                executable = { _, receiver, args, _ ->
                     val a = (receiver as KotlinValueHolder<*>).value as ResultStorage
                     val b = (args[0] as? KotlinValueHolder<*>)?.value as? ResultStorage
-                    val eq = b != null && a.isSuccess == b.isSuccess &&
+                    b != null && a.isSuccess == b.isSuccess &&
                         if (a.isSuccess) a.value == b.value else a.exception == b.exception
-                    BooleanValue(eq, interpreter.symbolTable())
                 },
             ),
             CustomFunctionDefinition(
@@ -86,10 +81,9 @@ object ResultClass {
                 returnType = "Int",
                 modifiers = setOf(FunctionModifier.override),
                 parameterTypes = emptyList(),
-                executable = { interpreter, receiver, _, _ ->
+                executable = { _, receiver, _, _ ->
                     val s = (receiver as KotlinValueHolder<*>).value as ResultStorage
-                    val h = if (s.isSuccess) s.value.hashCode() else (31 * s.exception.hashCode() + 1)
-                    IntValue(h, interpreter.symbolTable())
+                    if (s.isSuccess) s.value.hashCode() else (31 * s.exception.hashCode() + 1)
                 },
             ),
         ),
@@ -105,7 +99,7 @@ object ResultClass {
  * host fatal errors, or sticky aborted invocations.
  */
 class ResultLibModule : LibraryModule("Result") {
-    private fun unwrapResult(receiver: RuntimeValue?): ResultStorage =
+    private fun unwrapResult(receiver: Any?): ResultStorage =
         (receiver as KotlinValueHolder<*>).value as ResultStorage
 
     override val classes: List<ProvidedClassDefinition> = listOf(ResultClass.clazz)
@@ -118,18 +112,14 @@ class ResultLibModule : LibraryModule("Result") {
             typeParameters = listOf(TypeParameter(name = "T", typeUpperBound = null)),
             receiver = "Result<T>",
             type = "Boolean",
-            getter = { interpreter, receiver, _ ->
-                BooleanValue(unwrapResult(receiver).isSuccess, interpreter.symbolTable())
-            },
+            getter = { _, receiver, _ -> unwrapResult(receiver).isSuccess },
         ),
         ExtensionProperty(
             declaredName = "isFailure",
             typeParameters = listOf(TypeParameter(name = "T", typeUpperBound = null)),
             receiver = "Result<T>",
             type = "Boolean",
-            getter = { interpreter, receiver, _ ->
-                BooleanValue(unwrapResult(receiver).isFailure, interpreter.symbolTable())
-            },
+            getter = { _, receiver, _ -> unwrapResult(receiver).isFailure },
         ),
     )
 
@@ -142,8 +132,9 @@ class ResultLibModule : LibraryModule("Result") {
             parameterTypes = listOf(CustomFunctionParameter(name = "value", type = "T")),
             executable = { interpreter, _, args, typeArgs ->
                 interpreter.chargeAllocation(1L, 16L, 48L)
-                val elemType = typeArgs["T"] ?: args[0].type()
-                ResultValue(ResultStorage(value = args[0], exception = null), elemType, interpreter.symbolTable())
+                val st = interpreter.symbolTable()
+                val elemType = typeArgs["T"] ?: runtimeTypeOf(args[0], st)
+                ResultValue(ResultStorage(value = args[0], exception = null), elemType, st)
             },
             position = RESULT_POS,
         ),
@@ -209,7 +200,7 @@ class ResultLibModule : LibraryModule("Result") {
                         ResultValue(ResultStorage(value = null, exception = ex), rType, st)
                     },
                 ) {
-                    block.execute(emptyArray(), receiver = receiver!!)
+                    block.execute(emptyArray(), receiver = receiver)
                 }
             },
             position = RESULT_POS,
@@ -222,7 +213,7 @@ class ResultLibModule : LibraryModule("Result") {
             parameterTypes = emptyList(),
             executable = { _, receiver, _, _ ->
                 val s = unwrapResult(receiver)
-                if (s.isSuccess) s.value ?: NullValue else NullValue
+                if (s.isSuccess) s.value else null
             },
             position = RESULT_POS,
         ),
@@ -233,7 +224,7 @@ class ResultLibModule : LibraryModule("Result") {
             typeParameters = listOf(TypeParameter(name = "T", typeUpperBound = null)),
             parameterTypes = emptyList(),
             executable = { _, receiver, _, _ ->
-                unwrapResult(receiver).exception ?: NullValue
+                unwrapResult(receiver).exception
             },
             position = RESULT_POS,
         ),
@@ -246,7 +237,7 @@ class ResultLibModule : LibraryModule("Result") {
             executable = { interpreter, receiver, _, _ ->
                 val s = unwrapResult(receiver)
                 if (s.isSuccess) {
-                    s.value ?: NullValue
+                    s.value
                 } else {
                     interpreter.rethrowScriptException(s.exception!!)
                 }
@@ -261,7 +252,7 @@ class ResultLibModule : LibraryModule("Result") {
             parameterTypes = listOf(CustomFunctionParameter(name = "defaultValue", type = "T")),
             executable = { _, receiver, args, _ ->
                 val s = unwrapResult(receiver)
-                if (s.isSuccess) s.value ?: NullValue else args[0]
+                if (s.isSuccess) s.value else args[0]
             },
             position = RESULT_POS,
         ),
@@ -274,7 +265,7 @@ class ResultLibModule : LibraryModule("Result") {
             executable = { _, receiver, args, _ ->
                 val s = unwrapResult(receiver)
                 if (s.isSuccess) {
-                    s.value ?: NullValue
+                    s.value
                 } else {
                     (args[0] as LambdaValue).execute(arrayOf(s.exception!!))
                 }
@@ -296,7 +287,7 @@ class ResultLibModule : LibraryModule("Result") {
                 val st = interpreter.symbolTable()
                 interpreter.chargeAllocation(1L, 16L, 48L)
                 if (s.isSuccess) {
-                    val mapped = (args[0] as LambdaValue).execute(arrayOf(s.value ?: NullValue))
+                    val mapped = (args[0] as LambdaValue).execute(arrayOf(s.value))
                     ResultValue(ResultStorage(value = mapped, exception = null), rType, st)
                 } else {
                     ResultValue(ResultStorage(value = null, exception = s.exception!!), rType, st)
@@ -319,7 +310,7 @@ class ResultLibModule : LibraryModule("Result") {
             executable = { _, receiver, args, _ ->
                 val s = unwrapResult(receiver)
                 if (s.isSuccess) {
-                    (args[0] as LambdaValue).execute(arrayOf(s.value ?: NullValue))
+                    (args[0] as LambdaValue).execute(arrayOf(s.value))
                 } else {
                     (args[1] as LambdaValue).execute(arrayOf(s.exception!!))
                 }

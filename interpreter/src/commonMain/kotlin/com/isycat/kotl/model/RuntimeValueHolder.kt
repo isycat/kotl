@@ -8,39 +8,38 @@ import com.isycat.kotl.Interpreter
 interface RuntimeValueAccessor {
     val type: DataType
 
-    fun assign(interpreter: Interpreter? = null, value: RuntimeValue)
-    fun read(interpreter: Interpreter? = null): RuntimeValue
+    fun assign(interpreter: Interpreter? = null, value: Any?)
+    fun read(interpreter: Interpreter? = null): Any?
 }
 
 class RuntimeValueHolder(
     override val type: DataType,
     val isMutable: Boolean,
-    value: RuntimeValue? = null,
+    value: Any? = UninitializedValue,
     val isLateinit: Boolean = false,
     val propertyName: String = "",
 ) : RuntimeValueAccessor {
-    internal var value: RuntimeValue? = null
+    internal var value: Any? = UninitializedValue
 
     init {
-        if (value != null) {
+        if (value !== UninitializedValue) {
             assign(value = value)
         }
     }
 
-    override fun assign(interpreter: Interpreter?, value: RuntimeValue) {
-        if (!isMutable && this.value != null) {
+    override fun assign(interpreter: Interpreter?, value: Any?) {
+        if (!isMutable && this.value !== UninitializedValue) {
             throw RuntimeException("val cannot be reassigned")
         }
-        val valueType = value.type()
-        if (type !== valueType && !type.isCastableFrom(valueType) && type != valueType) {
-            throw RuntimeException("Type ${valueType.descriptiveName} cannot be casted to ${type.descriptiveName}")
+        if (!isValueCompatibleWithType(value, type)) {
+            throw RuntimeException("Type ${describeValueType(value)} cannot be casted to ${type.descriptiveName}")
         }
         this.value = value
     }
 
-    override fun read(interpreter: Interpreter?): RuntimeValue {
+    override fun read(interpreter: Interpreter?): Any? {
         val current = value
-        if (current == null) {
+        if (current === UninitializedValue) {
             if (isLateinit) {
                 throw IllegalStateException("lateinit property `$propertyName` has not been initialized")
             }
@@ -52,19 +51,19 @@ class RuntimeValueHolder(
         return current
     }
 
-    override fun toString(): String = value.toString()
+    override fun toString(): String = kotlToString(value, isCallCustomFunction = false)
 }
 
 /**
  * For class members with custom accessors
  */
-class RuntimeValueDelegate(override val type: DataType, val reader: ((Interpreter?) -> RuntimeValue)?, val writer: ((Interpreter?, RuntimeValue) -> Unit)?) : RuntimeValueAccessor {
-    override fun assign(interpreter: Interpreter?, value: RuntimeValue) {
+class RuntimeValueDelegate(override val type: DataType, val reader: ((Interpreter?) -> Any?)?, val writer: ((Interpreter?, Any?) -> Unit)?) : RuntimeValueAccessor {
+    override fun assign(interpreter: Interpreter?, value: Any?) {
         if (writer == null) throw RuntimeException("Setter is not defined")
         writer!!(interpreter, value)
     }
 
-    override fun read(interpreter: Interpreter?): RuntimeValue {
+    override fun read(interpreter: Interpreter?): Any? {
         if (reader == null) throw RuntimeException("Getter is not defined")
         return reader!!(interpreter)
     }

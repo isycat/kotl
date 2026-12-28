@@ -2,8 +2,8 @@ package com.isycat.kotl.model
 
 import com.isycat.kotl.lexer.BuiltinFilename
 
-fun IterableValue(value: Iterable<RuntimeValue>, typeArgument: DataType, symbolTable: SymbolTable)
-    = DelegatedValue<Iterable<RuntimeValue>>(value, IterableInterface.clazz, listOf(typeArgument), symbolTable)
+fun IterableValue(value: Iterable<Any?>, typeArgument: DataType, symbolTable: SymbolTable)
+    = DelegatedValue<Iterable<Any?>>(value, IterableInterface.clazz, listOf(typeArgument), symbolTable)
 
 object IterableInterface {
     val clazz = ProvidedClassDefinition(
@@ -25,8 +25,9 @@ object IterableInterface {
             typeParameters = listOf(
                 TypeParameter(name = "T", typeUpperBound = null),
             ),
-            executable = { interpreter, receiver, args, typeArgs ->
-                val delegatedValue = (receiver as DelegatedValue<*>).value as Iterable<RuntimeValue>
+            executable = { interpreter, receiver, _, typeArgs ->
+                @Suppress("UNCHECKED_CAST")
+                val delegatedValue = (receiver as DelegatedValue<*>).value as Iterable<Any?>
                 IteratorValue(delegatedValue.iterator(), typeArgs["T"]!!, interpreter.symbolTable())
             },
             position = SourcePosition(BuiltinFilename.BUILTIN, 1, 1),

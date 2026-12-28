@@ -1,3 +1,3 @@
 package com.isycat.kotl.model
 
-class FunctionCallResult(val result: RuntimeValue, val symbolTable: SymbolTable)
+class FunctionCallResult(val result: Any?, val symbolTable: SymbolTable)

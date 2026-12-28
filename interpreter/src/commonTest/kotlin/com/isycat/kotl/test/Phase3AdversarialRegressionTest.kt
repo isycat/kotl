@@ -9,15 +9,10 @@ import com.isycat.kotl.error.LimitKind
 import com.isycat.kotl.error.ParseException
 import com.isycat.kotl.error.SemanticException
 import com.isycat.kotl.lexer.Lexer
-import com.isycat.kotl.model.BooleanValue
-import com.isycat.kotl.model.CharValue
 import com.isycat.kotl.model.ClassInstance
 import com.isycat.kotl.model.ExecutionEnvironment
 import com.isycat.kotl.model.FunctionDeclarationNode
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.LongValue
 import com.isycat.kotl.model.SandboxPolicy
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.tooling.v1.CheckedBlockExprV1
 import com.isycat.kotl.tooling.v1.CheckedVarDeclV1
 import com.isycat.kotl.tooling.v1.KotlFrontendV1
@@ -80,9 +75,9 @@ class Phase3AdversarialRegressionTest {
         """.trimIndent()
         val interp = evalScript(code)
         val st = interp.symbolTable()
-        assertEquals(36, (st.findPropertyByDeclaredName("r1") as IntValue).value)
-        assertEquals(5, (st.findPropertyByDeclaredName("r2") as IntValue).value)
-        assertEquals(-1, (st.findPropertyByDeclaredName("r3") as IntValue).value)
+        assertEquals(36, (st.findPropertyByDeclaredName("r1") as Int))
+        assertEquals(5, (st.findPropertyByDeclaredName("r2") as Int))
+        assertEquals(-1, (st.findPropertyByDeclaredName("r3") as Int))
     }
 
     // =========================================================================
@@ -116,8 +111,8 @@ class Phase3AdversarialRegressionTest {
         """.trimIndent()
         val interp = evalScript(code, ExecutionEnvironment.sandboxed(policy))
         val st = interp.symbolTable()
-        assertEquals(50, (st.findPropertyByDeclaredName("caught") as IntValue).value)
-        assertEquals(7, (st.findPropertyByDeclaredName("ok") as IntValue).value)
+        assertEquals(50, (st.findPropertyByDeclaredName("caught") as Int))
+        assertEquals(7, (st.findPropertyByDeclaredName("ok") as Int))
     }
 
     // =========================================================================
@@ -145,9 +140,9 @@ class Phase3AdversarialRegressionTest {
         """.trimIndent()
         val interp = evalScript(okCode)
         val st = interp.symbolTable()
-        assertEquals(11, (st.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(22, (st.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(33, (st.findPropertyByDeclaredName("c") as IntValue).value)
+        assertEquals(11, (st.findPropertyByDeclaredName("a") as Int))
+        assertEquals(22, (st.findPropertyByDeclaredName("b") as Int))
+        assertEquals(33, (st.findPropertyByDeclaredName("c") as Int))
 
         // Invalid: non-crossinline forwarded to crossinline
         assertSemanticFail(
@@ -219,8 +214,8 @@ class Phase3AdversarialRegressionTest {
         """.trimIndent()
         val interp = evalScript(okCode)
         val st = interp.symbolTable()
-        assertEquals("any", (st.findPropertyByDeclaredName("r1") as StringValue).value)
-        assertEquals("Rex", (st.findPropertyByDeclaredName("r2") as StringValue).value)
+        assertEquals("any", (st.findPropertyByDeclaredName("r1") as String))
+        assertEquals("Rex", (st.findPropertyByDeclaredName("r2") as String))
 
         // Invalid covariant parameter: (Any) -> Int = { x: Int -> x + 1 }
         assertSemanticFail(
@@ -308,8 +303,8 @@ class Phase3AdversarialRegressionTest {
             val b = Early(false).reached
             """.trimIndent(),
         )
-        assertEquals(false, (interp.symbolTable().findPropertyByDeclaredName("a") as BooleanValue).value)
-        assertEquals(true, (interp.symbolTable().findPropertyByDeclaredName("b") as BooleanValue).value)
+        assertEquals(false, (interp.symbolTable().findPropertyByDeclaredName("a") as Boolean))
+        assertEquals(true, (interp.symbolTable().findPropertyByDeclaredName("b") as Boolean))
     }
 
     // =========================================================================
@@ -371,9 +366,9 @@ class Phase3AdversarialRegressionTest {
         """.trimIndent()
         val interp = evalScript(okCode)
         val st = interp.symbolTable()
-        assertEquals(99, (st.findPropertyByDeclaredName("idRes") as IntValue).value)
-        assertEquals(6, (st.findPropertyByDeclaredName("fnRes") as IntValue).value)
-        assertEquals("Ali", (st.findPropertyByDeclaredName("aliLabel") as StringValue).value)
+        assertEquals(99, (st.findPropertyByDeclaredName("idRes") as Int))
+        assertEquals(6, (st.findPropertyByDeclaredName("fnRes") as Int))
+        assertEquals("Ali", (st.findPropertyByDeclaredName("aliLabel") as String))
         assertNotNull(st.findPropertyByDeclaredName("starRead"))
         assertNotNull(st.findPropertyByDeclaredName("inList"))
         assertNotNull(st.findPropertyByDeclaredName("inGot"))
@@ -456,10 +451,10 @@ class Phase3AdversarialRegressionTest {
         """.trimIndent()
         val interp = evalScript(code)
         val st = interp.symbolTable()
-        assertEquals(14, (st.findPropertyByDeclaredName("v1") as IntValue).value)
-        assertEquals(10, (st.findPropertyByDeclaredName("v2") as IntValue).value)
-        assertEquals(6, (st.findPropertyByDeclaredName("r1") as IntValue).value)
-        assertEquals(10, (st.findPropertyByDeclaredName("r2") as IntValue).value)
+        assertEquals(14, (st.findPropertyByDeclaredName("v1") as Int))
+        assertEquals(10, (st.findPropertyByDeclaredName("v2") as Int))
+        assertEquals(6, (st.findPropertyByDeclaredName("r1") as Int))
+        assertEquals(10, (st.findPropertyByDeclaredName("r2") as Int))
 
         // Reject instance property reference inside `: this(a)` delegation argument
         assertSemanticFail(
@@ -538,8 +533,8 @@ class Phase3AdversarialRegressionTest {
             environment = ExecutionEnvironment.sandboxed(),
             entryExpression = "app.run()",
         )
-        val res = modInterp.eval() as StringValue
-        assertEquals("true,false,true,false,7,ok,I!,Base+I", res.value)
+        val res = modInterp.eval() as String
+        assertEquals("true,false,true,false,7,ok,I!,Base+I", res)
     }
 
     // =========================================================================
@@ -594,8 +589,8 @@ class Phase3AdversarialRegressionTest {
         """.trimIndent()
         val interp = evalScript(code)
         val st = interp.symbolTable()
-        assertEquals("step:1", (st.findPropertyByDeclaredName("r1") as StringValue).value)
-        assertEquals(11, (st.findPropertyByDeclaredName("r2") as IntValue).value)
+        assertEquals("step:1", (st.findPropertyByDeclaredName("r1") as String))
+        assertEquals(11, (st.findPropertyByDeclaredName("r2") as Int))
     }
 
     // =========================================================================
@@ -626,8 +621,8 @@ class Phase3AdversarialRegressionTest {
         """.trimIndent()
         val interp = evalScript(code)
         val st = interp.symbolTable()
-        assertEquals(112, (st.findPropertyByDeclaredName("r1") as IntValue).value)
-        assertEquals(22, (st.findPropertyByDeclaredName("r2") as IntValue).value)
+        assertEquals(112, (st.findPropertyByDeclaredName("r1") as Int))
+        assertEquals(22, (st.findPropertyByDeclaredName("r2") as Int))
 
         // Revoked handle check on SAM instance
         val env = ExecutionEnvironment.sandboxed()
@@ -695,8 +690,8 @@ class Phase3AdversarialRegressionTest {
             environment = ExecutionEnvironment.sandboxed(),
             entryExpression = "p.testSam()",
         )
-        val modRes = modInterp.eval() as IntValue
-        assertEquals(30, modRes.value)
+        val modRes = modInterp.eval() as Int
+        assertEquals(30, modRes)
     }
 
     // =========================================================================
@@ -718,10 +713,10 @@ class Phase3AdversarialRegressionTest {
         """.trimIndent()
         val interp = evalScript(okCode)
         val st = interp.symbolTable()
-        assertEquals(true, (st.findPropertyByDeclaredName("a") as BooleanValue).value)
-        assertEquals(false, (st.findPropertyByDeclaredName("b") as BooleanValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("c") as BooleanValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("d") as BooleanValue).value)
+        assertEquals(true, (st.findPropertyByDeclaredName("a") as Boolean))
+        assertEquals(false, (st.findPropertyByDeclaredName("b") as Boolean))
+        assertEquals(true, (st.findPropertyByDeclaredName("c") as Boolean))
+        assertEquals(true, (st.findPropertyByDeclaredName("d") as Boolean))
 
         // Reject erased type parameter inside generic argument of `is`
         assertSemanticFail("fun <T> bad(x: Any): Boolean = x is List<T>", "erased")
@@ -771,14 +766,14 @@ class Phase3AdversarialRegressionTest {
         """.trimIndent()
         val interp = evalScript(code)
         val st = interp.symbolTable()
-        assertEquals(0, (st.findPropertyByDeclaredName("h1") as IntValue).value)
-        assertEquals(7.hashCode(), (st.findPropertyByDeclaredName("h2") as IntValue).value)
-        assertEquals(0, (st.findPropertyByDeclaredName("h3") as IntValue).value)
-        assertEquals("x".hashCode(), (st.findPropertyByDeclaredName("h4") as IntValue).value)
-        assertEquals("WithOverload(raw=9)", (st.findPropertyByDeclaredName("s0") as StringValue).value)
-        assertEquals("#9", (st.findPropertyByDeclaredName("s1") as StringValue).value)
-        assertEquals(9.hashCode(), (st.findPropertyByDeclaredName("hc0") as IntValue).value)
-        assertEquals(19, (st.findPropertyByDeclaredName("hc1") as IntValue).value)
+        assertEquals(0, (st.findPropertyByDeclaredName("h1") as Int))
+        assertEquals(7.hashCode(), (st.findPropertyByDeclaredName("h2") as Int))
+        assertEquals(0, (st.findPropertyByDeclaredName("h3") as Int))
+        assertEquals("x".hashCode(), (st.findPropertyByDeclaredName("h4") as Int))
+        assertEquals("WithOverload(raw=9)", (st.findPropertyByDeclaredName("s0") as String))
+        assertEquals("#9", (st.findPropertyByDeclaredName("s1") as String))
+        assertEquals(9.hashCode(), (st.findPropertyByDeclaredName("hc0") as Int))
+        assertEquals(19, (st.findPropertyByDeclaredName("hc1") as Int))
     }
 
     @Test
@@ -803,12 +798,12 @@ class Phase3AdversarialRegressionTest {
         """.trimIndent()
         val interp = evalScript(code)
         val st = interp.symbolTable()
-        assertEquals(true, (st.findPropertyByDeclaredName("POS_NEG_ZERO") as BooleanValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("POS_NEG_ZERO_F") as BooleanValue).value)
-        assertEquals(false, (st.findPropertyByDeclaredName("NAN_EQ") as BooleanValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("NAN_NEQ") as BooleanValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("wz") as BooleanValue).value)
-        assertEquals(false, (st.findPropertyByDeclaredName("wn") as BooleanValue).value)
+        assertEquals(true, (st.findPropertyByDeclaredName("POS_NEG_ZERO") as Boolean))
+        assertEquals(true, (st.findPropertyByDeclaredName("POS_NEG_ZERO_F") as Boolean))
+        assertEquals(false, (st.findPropertyByDeclaredName("NAN_EQ") as Boolean))
+        assertEquals(true, (st.findPropertyByDeclaredName("NAN_NEQ") as Boolean))
+        assertEquals(true, (st.findPropertyByDeclaredName("wz") as Boolean))
+        assertEquals(false, (st.findPropertyByDeclaredName("wn") as Boolean))
     }
 
     @Test
@@ -836,10 +831,10 @@ class Phase3AdversarialRegressionTest {
         """.trimIndent()
         val interp = evalScript(code)
         val st = interp.symbolTable()
-        assertEquals('d', (st.findPropertyByDeclaredName("chAfterPlus") as CharValue).value)
-        assertEquals('c', (st.findPropertyByDeclaredName("chAfterMinus") as CharValue).value)
-        assertEquals("nullhello", (st.findPropertyByDeclaredName("sRes") as StringValue).value)
-        assertEquals(20, (st.findPropertyByDeclaredName("fnRes") as IntValue).value)
+        assertEquals('d', (st.findPropertyByDeclaredName("chAfterPlus") as Char))
+        assertEquals('c', (st.findPropertyByDeclaredName("chAfterMinus") as Char))
+        assertEquals("nullhello", (st.findPropertyByDeclaredName("sRes") as String))
+        assertEquals(20, (st.findPropertyByDeclaredName("fnRes") as Int))
     }
 
     // =========================================================================
@@ -897,7 +892,7 @@ class Phase3AdversarialRegressionTest {
             val out = g.x
             """.trimIndent(),
         )
-        assertEquals("ready", (interp.symbolTable().findPropertyByDeclaredName("out") as StringValue).value)
+        assertEquals("ready", (interp.symbolTable().findPropertyByDeclaredName("out") as String))
     }
 
     @Test
@@ -932,7 +927,7 @@ class Phase3AdversarialRegressionTest {
             }
             """.trimIndent(),
         )
-        assertEquals(42, (interp.symbolTable().findPropertyByDeclaredName("res") as IntValue).value)
+        assertEquals(42, (interp.symbolTable().findPropertyByDeclaredName("res") as Int))
     }
 
     @Test
@@ -981,11 +976,11 @@ class Phase3AdversarialRegressionTest {
         """.trimIndent()
         val interp = evalScript(code)
         val st = interp.symbolTable()
-        assertEquals(14, (st.findPropertyByDeclaredName("logVal") as IntValue).value)
-        assertEquals(11, (st.findPropertyByDeclaredName("gotVal") as IntValue).value)
-        assertEquals(124, (st.findPropertyByDeclaredName("k2") as IntValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("firstFailed") as BooleanValue).value)
-        assertEquals(99, (st.findPropertyByDeclaredName("secondVal") as IntValue).value)
+        assertEquals(14, (st.findPropertyByDeclaredName("logVal") as Int))
+        assertEquals(11, (st.findPropertyByDeclaredName("gotVal") as Int))
+        assertEquals(124, (st.findPropertyByDeclaredName("k2") as Int))
+        assertEquals(true, (st.findPropertyByDeclaredName("firstFailed") as Boolean))
+        assertEquals(99, (st.findPropertyByDeclaredName("secondVal") as Int))
 
         // CheckedBodyExporter: bare `: Base`, secondary ctor, and bound callable ref
         val exportCode = """
@@ -1027,7 +1022,7 @@ class Phase3AdversarialRegressionTest {
             val total = FinalSummer().sum(1000, 0L)
         """.trimIndent()
         val interp = evalScript(code)
-        assertEquals(500500L, (interp.symbolTable().findPropertyByDeclaredName("total") as LongValue).value)
+        assertEquals(500500L, (interp.symbolTable().findPropertyByDeclaredName("total") as Long))
 
         assertSemanticFail(
             """

@@ -1,6 +1,5 @@
 package com.isycat.kotl.sourceindex
 
-import com.isycat.kotl.model.IntValue
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
@@ -82,8 +81,8 @@ class ReachabilityVerifierAndCacheTest {
         val serialized = bundle.serializeBytes()
         val reloaded = ApprovedModuleBundle.parse(serialized)
         val interp = reloaded.createInterpreter(profile, entryExpression = "runApp()")
-        val result = interp.eval() as IntValue
-        assertEquals(42, result.value)
+        val result = interp.eval() as Int
+        assertEquals(42, result)
     }
 
     @Test
@@ -106,7 +105,7 @@ class ReachabilityVerifierAndCacheTest {
         assertTrue("com.example:geometry:1.2.0#geometry.save(kotlin.Int,java.io.File)" in selective.excludedDeclarationIds)
 
         val interp = selective.approvedBundle!!.createInterpreter(profile, entryExpression = "testClamp()")
-        assertEquals(7, (interp.eval() as IntValue).value)
+        assertEquals(7, interp.eval() as Int)
 
         // Whole-library publication promise MUST fail because `save` uses java.io.File!
         val pubPublic = ReachabilityVerifier.verifyPublication(
@@ -335,7 +334,7 @@ class ReachabilityVerifierAndCacheTest {
             assertEquals(0, m3.archivesOpened)
             assertEquals(1, m3.filesScanned, "Only the single modified file should be re-scanned")
             assertTrue(m3.fullBodiesAnalyzed > 0, "Modified body must invalidate verification cache")
-            assertEquals(20, (res3.approvedBundle!!.createInterpreter(CompatibilityProfiles.SANDBOX_V1, "two()").eval() as IntValue).value)
+            assertEquals(20, res3.approvedBundle!!.createInterpreter(CompatibilityProfiles.SANDBOX_V1, "two()").eval() as Int)
         } finally {
             tmp.deleteRecursively()
         }
@@ -447,7 +446,7 @@ class ReachabilityVerifierAndCacheTest {
         val resMember = ReachabilityVerifier.verifyConsumption(":app-member", listOf(memberOpsLib, appMember), CompatibilityProfiles.SANDBOX_V1)
         assertTrue(resMember.success, resMember.diagnostics.joinToString { it.format() })
         val bundle = assertNotNull(resMember.approvedBundle)
-        assertEquals(42, (bundle.createInterpreter(CompatibilityProfiles.SANDBOX_V1, entryExpression = "runSum()").eval() as IntValue).value)
+        assertEquals(42, bundle.createInterpreter(CompatibilityProfiles.SANDBOX_V1, entryExpression = "runSum()").eval() as Int)
     }
 
     @Test
@@ -588,7 +587,7 @@ class ReachabilityVerifierAndCacheTest {
         )
         val qualRes = ReachabilityVerifier.verifyConsumption(":app-qual", listOf(lib, appQualified), CompatibilityProfiles.SANDBOX_V1)
         assertTrue(qualRes.success, qualRes.diagnostics.joinToString { it.format() })
-        val value = (qualRes.approvedBundle!!.createInterpreter(CompatibilityProfiles.SANDBOX_V1, "compute()").eval() as IntValue).value
+        val value = qualRes.approvedBundle!!.createInterpreter(CompatibilityProfiles.SANDBOX_V1, "compute()").eval() as Int
         assertEquals(42, value)
     }
 
@@ -626,7 +625,7 @@ class ReachabilityVerifierAndCacheTest {
             // Round-trip ApprovedModuleBundle YAML > 64 KiB
             val bundleBytes = res1.approvedBundle!!.serializeBytes()
             val reloaded = ApprovedModuleBundle.parse(bundleBytes)
-            assertEquals(123, (reloaded.createInterpreter(CompatibilityProfiles.SANDBOX_V1, "runBig()").eval() as IntValue).value)
+            assertEquals(123, reloaded.createInterpreter(CompatibilityProfiles.SANDBOX_V1, "runBig()").eval() as Int)
 
             // Warm cache hit reloads > 64 KiB cached verification bundle cleanly
             val m2 = MetricsCollector()
@@ -722,7 +721,7 @@ class ReachabilityVerifierAndCacheTest {
         )
         val chainRes = ReachabilityVerifier.verifyConsumption(":app", listOf(leaf, mid, appChain), profile)
         assertTrue(chainRes.success, chainRes.diagnostics.joinToString { it.format() })
-        assertEquals(77, (chainRes.approvedBundle!!.createInterpreter(profile, "runChain()").eval() as IntValue).value)
+        assertEquals(77, chainRes.approvedBundle!!.createInterpreter(profile, "runChain()").eval() as Int)
     }
 
     @Test

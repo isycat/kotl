@@ -1,14 +1,6 @@
 import com.isycat.kotl.KotlInterpreter
-import com.isycat.kotl.model.BooleanValue
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.FloatValue
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.LongValue
 import com.isycat.kotl.model.SandboxPolicy
-import com.isycat.kotl.model.StringValue
-import com.isycat.kotl.model.UIntValue
-import com.isycat.kotl.model.ULongValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 import com.isycat.kotl.tooling.v1.KotlFrontendV1
 import com.isycat.kotl.tooling.v1.ModuleUnit
@@ -115,7 +107,7 @@ class RandomTest {
                     )
                     parts.joinToString(",")
                 """.trimIndent(),
-            ) as StringValue).value
+            ) as String)
             assertEquals(expected, actual, "Mismatch for Int seed=$seed")
         }
 
@@ -129,7 +121,7 @@ class RandomTest {
                     val r = Random($seedExpr)
                     "${'$'}{r.nextInt()},${'$'}{r.nextLong()},${'$'}{r.nextUInt()},${'$'}{r.nextULong()}"
                 """.trimIndent(),
-            ) as StringValue).value
+            ) as String)
             assertEquals(expected, actual, "Mismatch for Long seed=$seed")
         }
     }
@@ -181,7 +173,7 @@ class RandomTest {
                 val defStr = "${'$'}d1;${'$'}d2;${'$'}d3;${'$'}{z.size}"
                 "${'$'}checksum|${'$'}sliceStr|${'$'}uStr|${'$'}defStr"
             """.trimIndent(),
-        ) as StringValue).value
+        ) as String)
         assertEquals("$expectedChecksum|$expectedSliceStr|$expectedUStr|$expectedDefaultStr", actual)
     }
 
@@ -233,7 +225,7 @@ class RandomTest {
                 val ushStr = ush.joinToString(", ", "[", "]")
                 "${'$'}vList|${'$'}vSet|${'$'}mutStr|${'$'}shStr|${'$'}rshStr|${'$'}ushStr|${'$'}ushSum|${'$'}vIr|${'$'}vLr|${'$'}vStr|${'$'}vIa|${'$'}{ia.contentToString()}|${'$'}emptyNulls"
             """.trimIndent(),
-        ) as StringValue).value
+        ) as String)
 
         assertEquals(
             "$expList|$expSet|$expMut|$expShuffled|$expRangeShuffled|$expUpcastShuffled|21|$expIntRange|$expLongRange|$expStr|$expIntArr|${expArrShuffle.contentToString()}|true",
@@ -272,7 +264,7 @@ class RandomTest {
             environment = env,
         )
         val expectedDie = Random(7).nextInt(1, 7)
-        assertEquals(expectedDie * 10 + expectedDie, (interp.eval() as IntValue).value)
+        assertEquals(expectedDie * 10 + expectedDie, (interp.eval() as Int))
     }
 
     @Test
@@ -305,7 +297,7 @@ class RandomTest {
                 (a in 1 until 100) && (b >= 0.0 && b < 1.0) && (c.size == 8) && (d || !d) && defaultEq
             """.trimIndent(),
             allowAmbient = true,
-        ) as BooleanValue).value
+        ) as Boolean)
         assertTrue(ok)
     }
 }

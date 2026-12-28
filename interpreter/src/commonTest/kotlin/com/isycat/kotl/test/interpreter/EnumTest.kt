@@ -1,10 +1,7 @@
 package com.isycat.kotl.test.interpreter
 
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.ListValue
-import com.isycat.kotl.model.NullValue
-import com.isycat.kotl.model.StringValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -30,8 +27,8 @@ class EnumTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(4, symbolTable.propertyValues.size)
-        assertEquals(11, (symbolTable.findPropertyByDeclaredName("x1") as IntValue).value)
-        assertEquals(29, (symbolTable.findPropertyByDeclaredName("x2") as IntValue).value)
+        assertEquals(11, (symbolTable.findPropertyByDeclaredName("x1") as Int))
+        assertEquals(29, (symbolTable.findPropertyByDeclaredName("x2") as Int))
     }
 
     @Test
@@ -58,8 +55,8 @@ class EnumTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(4, symbolTable.propertyValues.size)
-        assertEquals(11, (symbolTable.findPropertyByDeclaredName("x1") as IntValue).value)
-        assertEquals(29, (symbolTable.findPropertyByDeclaredName("x2") as IntValue).value)
+        assertEquals(11, (symbolTable.findPropertyByDeclaredName("x1") as Int))
+        assertEquals(29, (symbolTable.findPropertyByDeclaredName("x2") as Int))
     }
 
     @Test
@@ -88,14 +85,14 @@ class EnumTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(12, symbolTable.propertyValues.size)
-        assertEquals("a", (symbolTable.findPropertyByDeclaredName("na") as StringValue).value)
-        assertEquals("bb", (symbolTable.findPropertyByDeclaredName("nb") as StringValue).value)
-        assertEquals("ccc", (symbolTable.findPropertyByDeclaredName("nc") as StringValue).value)
-        assertEquals("dddd", (symbolTable.findPropertyByDeclaredName("nd") as StringValue).value)
-        assertEquals(15, (symbolTable.findPropertyByDeclaredName("va") as IntValue).value)
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("vb") as IntValue).value)
-        assertEquals(20, (symbolTable.findPropertyByDeclaredName("vc") as IntValue).value)
-        assertEquals(8, (symbolTable.findPropertyByDeclaredName("vd") as IntValue).value)
+        assertEquals("a", (symbolTable.findPropertyByDeclaredName("na") as String))
+        assertEquals("bb", (symbolTable.findPropertyByDeclaredName("nb") as String))
+        assertEquals("ccc", (symbolTable.findPropertyByDeclaredName("nc") as String))
+        assertEquals("dddd", (symbolTable.findPropertyByDeclaredName("nd") as String))
+        assertEquals(15, (symbolTable.findPropertyByDeclaredName("va") as Int))
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("vb") as Int))
+        assertEquals(20, (symbolTable.findPropertyByDeclaredName("vc") as Int))
+        assertEquals(8, (symbolTable.findPropertyByDeclaredName("vd") as Int))
     }
 
     @Test
@@ -129,15 +126,15 @@ class EnumTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(13, symbolTable.propertyValues.size)
-        assertEquals("a", (symbolTable.findPropertyByDeclaredName("na") as StringValue).value)
-        assertEquals("bb", (symbolTable.findPropertyByDeclaredName("nb") as StringValue).value)
-        assertEquals("ccc", (symbolTable.findPropertyByDeclaredName("nc") as StringValue).value)
-        assertEquals("dddd", (symbolTable.findPropertyByDeclaredName("nd") as StringValue).value)
-        assertEquals(15, (symbolTable.findPropertyByDeclaredName("va") as IntValue).value)
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("vb") as IntValue).value)
-        assertEquals(20, (symbolTable.findPropertyByDeclaredName("vc") as IntValue).value)
-        assertEquals(8, (symbolTable.findPropertyByDeclaredName("vd") as IntValue).value)
-        assertEquals(NullValue, symbolTable.findPropertyByDeclaredName("e"))
+        assertEquals("a", (symbolTable.findPropertyByDeclaredName("na") as String))
+        assertEquals("bb", (symbolTable.findPropertyByDeclaredName("nb") as String))
+        assertEquals("ccc", (symbolTable.findPropertyByDeclaredName("nc") as String))
+        assertEquals("dddd", (symbolTable.findPropertyByDeclaredName("nd") as String))
+        assertEquals(15, (symbolTable.findPropertyByDeclaredName("va") as Int))
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("vb") as Int))
+        assertEquals(20, (symbolTable.findPropertyByDeclaredName("vc") as Int))
+        assertEquals(8, (symbolTable.findPropertyByDeclaredName("vd") as Int))
+        assertEquals(null, symbolTable.findPropertyByDeclaredName("e"))
     }
 
     @Test
@@ -159,6 +156,6 @@ class EnumTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(15 + 2 + 20 + 8, (symbolTable.findPropertyByDeclaredName("sum") as IntValue).value)
+        assertEquals(15 + 2 + 20 + 8, (symbolTable.findPropertyByDeclaredName("sum") as Int))
     }
 }

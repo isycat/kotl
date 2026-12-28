@@ -2,8 +2,8 @@ package com.isycat.kotl.model
 
 import com.isycat.kotl.lexer.BuiltinFilename
 
-fun IteratorValue(value: Iterator<RuntimeValue>, typeArgument: DataType, symbolTable: SymbolTable)
-    = DelegatedValue<Iterator<RuntimeValue>>(value, IteratorClass.clazz, listOf(typeArgument), symbolTable)
+fun IteratorValue(value: Iterator<Any?>, typeArgument: DataType, symbolTable: SymbolTable)
+    = DelegatedValue<Iterator<Any?>>(value, IteratorClass.clazz, listOf(typeArgument), symbolTable)
 
 object IteratorClass {
     val clazz = ProvidedClassDefinition(
@@ -26,9 +26,9 @@ object IteratorClass {
                 TypeParameter(name = "T", typeUpperBound = null),
             ),
             modifiers = setOf(FunctionModifier.operator),
-            executable = { interpreter, receiver, args, typeArgs ->
-                receiver as DelegatedValue<Iterator<RuntimeValue>>
-                BooleanValue(receiver.value.hasNext(), interpreter.symbolTable())
+            executable = { _, receiver, _, _ ->
+                @Suppress("UNCHECKED_CAST")
+                (receiver as DelegatedValue<Iterator<Any?>>).value.hasNext()
             },
             position = SourcePosition(BuiltinFilename.BUILTIN, 1, 1),
         ),
@@ -41,9 +41,9 @@ object IteratorClass {
                 TypeParameter(name = "T", typeUpperBound = null),
             ),
             modifiers = setOf(FunctionModifier.operator),
-            executable = { interpreter, receiver, args, typeArgs ->
-                receiver as DelegatedValue<Iterator<RuntimeValue>>
-                receiver.value.next()
+            executable = { _, receiver, _, _ ->
+                @Suppress("UNCHECKED_CAST")
+                (receiver as DelegatedValue<Iterator<Any?>>).value.next()
             },
             position = SourcePosition(BuiltinFilename.BUILTIN, 1, 1),
         ),

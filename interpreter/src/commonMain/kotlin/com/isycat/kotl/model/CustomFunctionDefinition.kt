@@ -16,7 +16,7 @@ data class CustomFunctionDefinition(
     val parameterTypes: List<CustomFunctionParameter>,
     val modifiers: Set<FunctionModifier> = emptySet(),
 
-    val executable: (interpreter: Interpreter, receiver: RuntimeValue?, args: List<RuntimeValue>, typeArgs: Map<String, DataType>) -> RuntimeValue,
+    val executable: (interpreter: Interpreter, receiver: Any?, args: List<Any?>, typeArgs: Map<String, DataType>) -> Any?,
 ) {
     /** Optional versioned host/stdlib contract consulted by [SandboxPolicy] and environment fingerprinting. */
     var contract: BindingContract? = null

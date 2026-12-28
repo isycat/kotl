@@ -1,20 +1,12 @@
 package com.isycat.kotl.model
 
-abstract class PrimitiveValue(symbolTable: SymbolTable) : RuntimeValue {
-    internal val rootSymbolTable = symbolTable.rootScope
-
-    val clazz: ClassDefinition = type().clazz
-
-    final override fun type(): ObjectType {
-        return primitiveType(rootSymbolTable)
-    }
-
-    abstract fun primitiveType(rootSymbolTable: SymbolTable): ObjectType
-
-    override fun toString(): String = convertToString()
-}
-
-class PrimitiveType(val typeName: PrimitiveTypeName, isNullable: Boolean, val nonNullableClass: ClassDefinition, val nullableClass: ClassDefinition, superTypes: List<ObjectType>) : ObjectType(
+class PrimitiveType(
+    val typeName: PrimitiveTypeName,
+    isNullable: Boolean,
+    val nonNullableClass: ClassDefinition,
+    val nullableClass: ClassDefinition,
+    superTypes: List<ObjectType>,
+) : ObjectType(
     clazz = if (isNullable) {
         nullableClass
     } else {
@@ -42,6 +34,7 @@ class PrimitiveType(val typeName: PrimitiveTypeName, isNullable: Boolean, val no
         nullableClass = nullableClass,
         superTypes = superTypes,
     )
+
     override fun copyOf(isNullable: Boolean) = if (this.isNullable == isNullable) this else copyPrimitive(isNullable = isNullable)
 
     override fun isAssignableFrom(other: DataType): Boolean {

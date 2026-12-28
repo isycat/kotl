@@ -1,6 +1,5 @@
 package com.isycat.kotl.test.interpreter
 
-import com.isycat.kotl.model.IntValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -20,7 +19,7 @@ class FunctionTypeWithReceiverTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(1, symbolTable.propertyValues.size)
-        assertEquals(120, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
+        assertEquals(120, (symbolTable.findPropertyByDeclaredName("x") as Int))
     }
 
     @Test
@@ -39,7 +38,7 @@ class FunctionTypeWithReceiverTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(1, symbolTable.propertyValues.size)
-        assertEquals(120, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
+        assertEquals(120, (symbolTable.findPropertyByDeclaredName("x") as Int))
     }
 
     @Test
@@ -58,6 +57,6 @@ class FunctionTypeWithReceiverTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(1, symbolTable.propertyValues.size)
-        assertEquals(600, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
+        assertEquals(600, (symbolTable.findPropertyByDeclaredName("x") as Int))
     }
 }

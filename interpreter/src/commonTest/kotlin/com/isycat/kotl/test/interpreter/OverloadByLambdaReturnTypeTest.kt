@@ -1,7 +1,5 @@
 package com.isycat.kotl.test.interpreter
 
-import com.isycat.kotl.model.DoubleValue
-import com.isycat.kotl.model.IntValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -24,10 +22,10 @@ class OverloadByLambdaReturnTypeTest {
         """.trimIndent(), isDebug = false)
         interpreter.eval()
         val table = interpreter.callStack.currentSymbolTable()
-        assertEquals(7, (table.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(6.5, (table.findPropertyByDeclaredName("b") as DoubleValue).value)
-        assertEquals(11, (table.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(5.0, (table.findPropertyByDeclaredName("d") as DoubleValue).value)
-        assertEquals(7, (table.findPropertyByDeclaredName("e") as IntValue).value)
+        assertEquals(7, (table.findPropertyByDeclaredName("a") as Int))
+        assertEquals(6.5, (table.findPropertyByDeclaredName("b") as Double))
+        assertEquals(11, (table.findPropertyByDeclaredName("c") as Int))
+        assertEquals(5.0, (table.findPropertyByDeclaredName("d") as Double))
+        assertEquals(7, (table.findPropertyByDeclaredName("e") as Int))
     }
 }

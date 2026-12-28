@@ -1,6 +1,5 @@
 package com.isycat.kotl.stdlib
 
-import com.isycat.kotl.model.BooleanValue
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
 import com.isycat.kotl.model.DelegatedValue
@@ -8,7 +7,6 @@ import com.isycat.kotl.model.ExtensionProperty
 import com.isycat.kotl.model.FunctionModifier
 import com.isycat.kotl.model.LambdaValue
 import com.isycat.kotl.model.ProvidedClassDefinition
-import com.isycat.kotl.model.RuntimeValue
 import com.isycat.kotl.model.SourcePosition
 import com.isycat.kotl.model.TypeParameter
 
@@ -17,14 +15,15 @@ private val POSITION = SourcePosition("Core", 1, 1)
 /** What a `lazy { ... }` holds: its initializer, run once, at the first read, then released to avoid pinning the interpreter. */
 class LazyBox(initializer: LambdaValue) {
     private var initializer: LambdaValue? = initializer
-    private var computed: RuntimeValue? = null
+    private var computed: Any? = null
+    private var initialized: Boolean = false
     private var evaluating: Boolean = false
 
-    val isInitialized: Boolean get() = computed != null
+    val isInitialized: Boolean get() = initialized
 
-    val value: RuntimeValue
+    val value: Any?
         get() {
-            computed?.let { return it }
+            if (initialized) return computed
             if (evaluating) {
                 throw IllegalStateException("Recursive lazy initialization")
             }
@@ -33,6 +32,7 @@ class LazyBox(initializer: LambdaValue) {
             return try {
                 init.execute(arrayOf()).also {
                     computed = it
+                    initialized = true
                     initializer = null
                 }
             } finally {
@@ -53,7 +53,7 @@ object LazyClass {
     )
 
     @Suppress("UNCHECKED_CAST")
-    private fun boxOf(value: RuntimeValue?): LazyBox = (value as DelegatedValue<LazyBox>).value
+    private fun boxOf(value: Any?): LazyBox = (value as DelegatedValue<LazyBox>).value
 
     private val T = listOf(TypeParameter(name = "T", typeUpperBound = null))
 
@@ -86,7 +86,7 @@ object LazyClass {
             returnType = "Boolean",
             typeParameters = T,
             parameterTypes = emptyList(),
-            executable = { interpreter, receiver, _, _ -> BooleanValue(boxOf(receiver).isInitialized, interpreter.symbolTable()) },
+            executable = { _, receiver, _, _ -> boxOf(receiver).isInitialized },
         ),
     )
 

@@ -1,7 +1,6 @@
 package com.isycat.kotl.test.interpreter
 
 import com.isycat.kotl.error.SemanticException
-import com.isycat.kotl.model.IntValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -12,7 +11,7 @@ class CallableReferenceTest {
         "fun <T> List<T>.total(f: (T) -> Int): Int {\n    var t = 0\n    for (x in this) { t += f(x) }\n    return t\n}\n"
 
     private fun ints(code: String, vararg names: String) = interpreter(code, isDebug = false).also { it.eval() }.symbolTable().let { table ->
-        names.map { (table.findPropertyByDeclaredName(it) as IntValue).value }
+        names.map { (table.findPropertyByDeclaredName(it) as Int) }
     }
 
     @Test

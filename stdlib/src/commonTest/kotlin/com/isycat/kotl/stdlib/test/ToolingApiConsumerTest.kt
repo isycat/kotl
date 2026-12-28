@@ -1,7 +1,6 @@
 package com.isycat.kotl.stdlib.test
 
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 import com.isycat.kotl.tooling.v1.CheckMode
 import com.isycat.kotl.tooling.v1.DeclarationKind
@@ -88,7 +87,7 @@ class ToolingApiConsumerTest {
 
         // Execute the checked multi-file module graph directly in memory without Gradle/classloader
         val interp = KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "evaluate()")
-        assertEquals(2, (interp.eval() as IntValue).value)
+        assertEquals(2, (interp.eval() as Int))
     }
 
     @Test
@@ -148,7 +147,7 @@ class ToolingApiConsumerTest {
         assertTrue(sumAbove.body != null && sumAbove.body!!.statements.isNotEmpty())
         assertTrue(graph.entryExpression != null)
         val interp = KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "main()")
-        assertEquals(50, (interp.eval() as IntValue).value)
+        assertEquals(50, (interp.eval() as Int))
     }
 
     @Test
@@ -190,6 +189,6 @@ class ToolingApiConsumerTest {
             ),
         )
         val interp = KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "addVecs()")
-        assertEquals(42, (interp.eval() as IntValue).value)
+        assertEquals(42, (interp.eval() as Int))
     }
 }

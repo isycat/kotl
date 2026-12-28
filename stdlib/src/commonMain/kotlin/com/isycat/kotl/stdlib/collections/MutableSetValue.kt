@@ -3,13 +3,12 @@ package com.isycat.kotl.stdlib.collections
 import com.isycat.kotl.model.DataType
 import com.isycat.kotl.model.DelegatedValue
 import com.isycat.kotl.model.ProvidedClassDefinition
-import com.isycat.kotl.model.RuntimeValue
 import com.isycat.kotl.model.SourcePosition
 import com.isycat.kotl.model.SymbolTable
 import com.isycat.kotl.model.TypeParameter
 
-fun MutableSetValue(value: MutableSet<RuntimeValue>, typeArgument: DataType, symbolTable: SymbolTable)
-    = DelegatedValue<MutableSet<RuntimeValue>>(value, MutableSetClass.clazz, listOf(typeArgument), symbolTable)
+fun MutableSetValue(value: MutableSet<Any?>, typeArgument: DataType, symbolTable: SymbolTable)
+    = DelegatedValue<MutableSet<Any?>>(value, MutableSetClass.clazz, listOf(typeArgument), symbolTable)
 
 object MutableSetClass {
     val clazz = ProvidedClassDefinition(

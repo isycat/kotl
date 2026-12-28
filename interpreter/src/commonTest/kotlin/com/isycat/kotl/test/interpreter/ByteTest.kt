@@ -1,7 +1,5 @@
 package com.isycat.kotl.test.interpreter
 
-import com.isycat.kotl.model.BooleanValue
-import com.isycat.kotl.model.ByteValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -18,10 +16,10 @@ class ByteTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(4, symbolTable.propertyValues.size)
-        assertEquals(65, (symbolTable.findPropertyByDeclaredName("a") as ByteValue).value)
-        assertEquals(127, (symbolTable.findPropertyByDeclaredName("b") as ByteValue).value)
-        assertEquals(-128, (symbolTable.findPropertyByDeclaredName("c") as ByteValue).value)
-        assertEquals(0, (symbolTable.findPropertyByDeclaredName("d") as ByteValue).value)
+        assertEquals(65, (symbolTable.findPropertyByDeclaredName("a") as Byte))
+        assertEquals(127, (symbolTable.findPropertyByDeclaredName("b") as Byte))
+        assertEquals(-128, (symbolTable.findPropertyByDeclaredName("c") as Byte))
+        assertEquals(0, (symbolTable.findPropertyByDeclaredName("d") as Byte))
     }
 
     @Test
@@ -42,12 +40,12 @@ class ByteTest {
                 val symbolTable = interpreter.callStack.currentSymbolTable()
                 println(symbolTable.propertyValues)
                 assertEquals(8, symbolTable.propertyValues.size)
-                assertEquals(x > y, (symbolTable.findPropertyByDeclaredName("a") as BooleanValue).value)
-                assertEquals(x < y, (symbolTable.findPropertyByDeclaredName("b") as BooleanValue).value)
-                assertEquals(x >= y, (symbolTable.findPropertyByDeclaredName("c") as BooleanValue).value)
-                assertEquals(x <= y, (symbolTable.findPropertyByDeclaredName("d") as BooleanValue).value)
-                assertEquals(x == y, (symbolTable.findPropertyByDeclaredName("e") as BooleanValue).value)
-                assertEquals(x != y, (symbolTable.findPropertyByDeclaredName("f") as BooleanValue).value)
+                assertEquals(x > y, (symbolTable.findPropertyByDeclaredName("a") as Boolean))
+                assertEquals(x < y, (symbolTable.findPropertyByDeclaredName("b") as Boolean))
+                assertEquals(x >= y, (symbolTable.findPropertyByDeclaredName("c") as Boolean))
+                assertEquals(x <= y, (symbolTable.findPropertyByDeclaredName("d") as Boolean))
+                assertEquals(x == y, (symbolTable.findPropertyByDeclaredName("e") as Boolean))
+                assertEquals(x != y, (symbolTable.findPropertyByDeclaredName("f") as Boolean))
             }
         }
     }
@@ -70,10 +68,10 @@ class ByteTest {
                     val symbolTable = interpreter.callStack.currentSymbolTable()
                     println(symbolTable.propertyValues)
                     assertEquals(6, symbolTable.propertyValues.size)
-                    assertEquals(x > y, (symbolTable.findPropertyByDeclaredName("a") as BooleanValue).value)
-                    assertEquals(x < y, (symbolTable.findPropertyByDeclaredName("b") as BooleanValue).value)
-                    assertEquals(x >= y, (symbolTable.findPropertyByDeclaredName("c") as BooleanValue).value)
-                    assertEquals(x <= y, (symbolTable.findPropertyByDeclaredName("d") as BooleanValue).value)
+                    assertEquals(x > y, (symbolTable.findPropertyByDeclaredName("a") as Boolean))
+                    assertEquals(x < y, (symbolTable.findPropertyByDeclaredName("b") as Boolean))
+                    assertEquals(x >= y, (symbolTable.findPropertyByDeclaredName("c") as Boolean))
+                    assertEquals(x <= y, (symbolTable.findPropertyByDeclaredName("d") as Boolean))
                 }
             }
         }
@@ -97,10 +95,10 @@ class ByteTest {
                     val symbolTable = interpreter.callStack.currentSymbolTable()
                     println(symbolTable.propertyValues)
                     assertEquals(6, symbolTable.propertyValues.size)
-                    assertEquals(x > y, (symbolTable.findPropertyByDeclaredName("a") as BooleanValue).value)
-                    assertEquals(x < y, (symbolTable.findPropertyByDeclaredName("b") as BooleanValue).value)
-                    assertEquals(x >= y, (symbolTable.findPropertyByDeclaredName("c") as BooleanValue).value)
-                    assertEquals(x <= y, (symbolTable.findPropertyByDeclaredName("d") as BooleanValue).value)
+                    assertEquals(x > y, (symbolTable.findPropertyByDeclaredName("a") as Boolean))
+                    assertEquals(x < y, (symbolTable.findPropertyByDeclaredName("b") as Boolean))
+                    assertEquals(x >= y, (symbolTable.findPropertyByDeclaredName("c") as Boolean))
+                    assertEquals(x <= y, (symbolTable.findPropertyByDeclaredName("d") as Boolean))
                 }
             }
         }

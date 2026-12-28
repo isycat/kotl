@@ -3,7 +3,6 @@ package com.isycat.kotl.stdlib.array
 import com.isycat.kotl.model.DataType
 import com.isycat.kotl.model.DelegatedValue
 import com.isycat.kotl.model.ProvidedClassDefinition
-import com.isycat.kotl.model.RuntimeValue
 import com.isycat.kotl.model.SourcePosition
 import com.isycat.kotl.model.SymbolTable
 import com.isycat.kotl.model.TypeParameter
@@ -73,5 +72,5 @@ fun UIntArrayValue(value: UIntArrayStorage, symbolTable: SymbolTable) =
 fun ULongArrayValue(value: ULongArrayStorage, symbolTable: SymbolTable) =
     DelegatedValue(value, ULongArrayClass.clazz, emptyList(), symbolTable)
 
-fun GenericArrayValue(value: Array<RuntimeValue>, elementType: DataType, symbolTable: SymbolTable) =
+fun GenericArrayValue(value: Array<Any?>, elementType: DataType, symbolTable: SymbolTable) =
     DelegatedValue(value, ArrayClass.clazz, listOf(elementType), symbolTable)

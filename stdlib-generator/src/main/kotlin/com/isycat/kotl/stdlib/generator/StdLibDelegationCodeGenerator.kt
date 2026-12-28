@@ -44,21 +44,15 @@ package $outputPackage
 import com.isycat.kotl.model.AnyType
 import com.isycat.kotl.model.BindingContract
 import com.isycat.kotl.model.BindingEffect
-import com.isycat.kotl.model.BooleanValue
-import com.isycat.kotl.model.ByteValue
-import com.isycat.kotl.model.ComparableRuntimeValue
+import com.isycat.kotl.model.ClassInstance
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
-import com.isycat.kotl.model.CharValue
 import com.isycat.kotl.model.DataType
 import com.isycat.kotl.model.DelegatedValue
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.ExtensionProperty
-import com.isycat.kotl.model.FloatValue
 import com.isycat.kotl.model.FunctionModifier
 import com.isycat.kotl.model.FunctionType
 import com.isycat.kotl.model.GlobalProperty
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.IterableValue
 import com.isycat.kotl.model.IteratorClass
 import com.isycat.kotl.model.IteratorValue
@@ -67,9 +61,7 @@ import com.isycat.kotl.model.LambdaValue
 import com.isycat.kotl.model.LibraryModule
 import com.isycat.kotl.model.ListClass
 import com.isycat.kotl.model.ListValue
-import com.isycat.kotl.model.LongValue
 import com.isycat.kotl.model.NothingType
-import com.isycat.kotl.model.NullValue
 import com.isycat.kotl.model.ObjectType
 import com.isycat.kotl.model.PairClass
 import com.isycat.kotl.model.PairValue
@@ -79,19 +71,10 @@ import com.isycat.kotl.model.PrimitiveType
 import com.isycat.kotl.model.PrimitiveTypeName
 import com.isycat.kotl.model.ProvidedClassDefinition
 import com.isycat.kotl.model.SandboxDisposition
-import com.isycat.kotl.model.ShortValue
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.model.TypeParameter
 import com.isycat.kotl.model.TypeParameterType
-import com.isycat.kotl.model.UByteValue
-import com.isycat.kotl.model.UIntValue
-import com.isycat.kotl.model.ULongValue
-import com.isycat.kotl.model.UShortValue
-import com.isycat.kotl.model.RuntimeValue
 import com.isycat.kotl.model.UnitType
-import com.isycat.kotl.model.UnitValue
-import com.isycat.kotl.util.wrapPrimitiveValueAsRuntimeValue
 
 ${config.imports.joinToString("") { "import $it\n" } }
 
@@ -200,7 +183,12 @@ internal class ScopedDelegationCodeGenerator(
                     }
                 }"
             } else {
-                valueParameters.joinToString(", ") { it.name + "_" }
+                val useNamedDisambiguation = moduleName == "Collections" &&
+                    valueParameters.size == 1 &&
+                    name in setOf("plus", "minus", "plusAssign", "minusAssign")
+                valueParameters.joinToString(", ") {
+                    if (useNamedDisambiguation) "${it.name} = ${it.name}_" else "${it.name}_"
+                }
             }
         })"
         val contractSuffix = generateContractSuffix(this)
@@ -432,19 +420,22 @@ internal class ScopedDelegationCodeGenerator(
                 }
             } + " /* _t = ${_type.descriptiveName()}; t.name = ${type.name}; t = ${type.descriptiveName()} */"
         }
-        val symbolTableArg = if (type.isPrimitiveWithValue() || !type.isPrimitive()) {
+        val symbolTableArg = if (!type.isPrimitive()) {
             ", symbolTable = interpreter.symbolTable()"
         } else ""
         val translatedTypeName = when (type.name) {
             "Collection" -> "ListValue"
             else -> "${type.name}Value"
         }
-        val wrappedValue = if (type.name == "Any" || (typeParameters.containsKey(type.name) && typeParameters[type.name]!!.name == "Any")) {
-            "it as RuntimeValue"
-        } else if (type.name == "Nothing") {
+        val isPlainNative = type.isPrimitiveWithValue() ||
+            type.name == "Any" ||
+            type.name == "Comparable" ||
+            type.name == "Nothing" ||
+            (typeParameters.containsKey(type.name) && typeParameters[type.name]!!.name == "Any")
+        val wrappedValue = if (isPlainNative) {
             "it"
         } else if (isTypeATypeParameter) {
-            "DelegatedValue<${type.name}${if (type.arguments?.isNotEmpty() == true) "<${type.arguments!!.joinToString(", ") { "RuntimeValue" }}>" else ""}>(it, (${typeParametersUsedIn[_type.name]}.type() as ObjectType).clazz, listOf<DataType>(${typeArgs(false)})$symbolTableArg)"
+            "DelegatedValue<${type.name}${if (type.arguments?.isNotEmpty() == true) "<${type.arguments!!.joinToString(", ") { "Any?" }}>" else ""}>(it, ((${typeParametersUsedIn[_type.name]} as ClassInstance).type() as ObjectType).clazz, listOf<DataType>(${typeArgs(false)})$symbolTableArg)"
         } else {
             "$translatedTypeName(it${typeArgs(true)}$symbolTableArg)"
         }
@@ -455,24 +446,15 @@ internal class ScopedDelegationCodeGenerator(
                     else -> ""
                 }
             }
-            "MapEntry" -> {
-                if (isNullAware) {
-                    "?.toRuntimeValue()"
-                } else {
-                    ""
-                }
-            }
+            "MapEntry" -> ""
             "List", "MutableList", "Set", "MutableSet", "Iterable" -> {
-                (if (isNullAware) {
-                    "?.map { it.toRuntimeValue() }"
-                } else "") +
-                when (val subtypeName = type.arguments?.get(0)?.name) {
+                val subtype = type.arguments?.get(0)
+                val subtypeName = subtype?.name
+                when (subtypeName) {
                     "Pair" -> "?.map { PairValue(it, ${_type.arguments!!.get(0)!!.arguments!!.get(0)!!.toDataTypeCode()}, ${_type.arguments!!.get(0)!!.arguments!!.get(1)!!.toDataTypeCode()}$symbolTableArg) }"
-//                    "String" -> "?.map { StringValue(it$symbolTableArg) }"
-//                    "KDateTimeFormat" -> "?.map { KDateTimeFormatValue(it$symbolTableArg) }"
-//                    else -> ""
-                    "Any" -> ""
-                    else -> if (!typeParameters.containsKey(subtypeName) && subtypeName !in setOf("Comparable")) {
+                    "MapEntry" -> "?.map { MapEntryValue(it, ${_type.arguments!!.get(0)!!.arguments!!.get(0)!!.toDataTypeCode()}, ${_type.arguments!!.get(0)!!.arguments!!.get(1)!!.toDataTypeCode()}$symbolTableArg) }"
+                    "Any", "Comparable", null -> ""
+                    else -> if (!subtype.isPrimitive() && !typeParameters.containsKey(subtypeName)) {
                         "?.map { ${subtypeName}Value(it$symbolTableArg) }"
                     } else {
                         ""
@@ -502,7 +484,6 @@ internal class ScopedDelegationCodeGenerator(
                 debug { "Iterator wrap -> ${_type.descriptiveName()}" }
                 when (_type.arguments!!.get(0)!!.name) {
                     "MapEntry" -> ".let { it.wrap(${_type.arguments!!.get(0)!!.arguments!!.get(0)!!.toDataTypeCode()}, ${_type.arguments!!.get(0)!!.arguments!!.get(1)!!.toDataTypeCode()}$symbolTableArg) }"
-                    "Byte" -> ".let { it.wrap(${symbolTableArg.removePrefix(", ")}) }"
                     else -> ""
                 }
             }
@@ -511,10 +492,10 @@ internal class ScopedDelegationCodeGenerator(
             }
             else -> ""
         }
-        return when (type.name) {
-            "Unit" -> "UnitValue"
-            "Comparable" -> "$variableName ?: NullValue"
-            else -> "$variableName$preMap?.let { $wrappedValue } ?: NullValue"
+        return when {
+            type.name == "Unit" -> "Unit"
+            isPlainNative -> variableName
+            else -> "$variableName$preMap?.let { $wrappedValue }"
         }
     }
 
@@ -522,52 +503,30 @@ internal class ScopedDelegationCodeGenerator(
     fun unwrapOne(variableName: String, _type: TypeNode): String {
         val type = resolve(_type)
         val question = if (type.isNullable) "?" else ""
-        val unwrapNullable = if (type.isNullable) {
-            ".toNullable()"
-        } else {
-            ""
-        }
         return if (type is FunctionTypeNode) {
             generateLambda(variableName, _type as FunctionTypeNode, 4)
         } else if (type.name == "Unit") {
             "Unit"
         } else if (type.name == "Any") {
-            "$variableName as RuntimeValue".let {
-                if (isNullAware && type.isNullable) {
-                    "($it)$unwrapNullable"
-                } else it
-            }
+            if (type.isNullable) variableName else "$variableName!!"
         } else if (type.name == "Comparable") {
-            if (isNullAware && type.isNullable) {
-                "(if ($variableName === NullValue) null else $variableName as ComparableRuntimeValue<Comparable<Any>, Any>)"
-            } else {
-                "$variableName as ComparableRuntimeValue<Comparable<Any>, Any>"
-            }
+            "($variableName as Comparable<Any>$question)"
         } else {
             if (type.isPrimitive()) {
-                "($variableName as$question ${type.name}Value)$question.value"
+                "($variableName as ${type.name}$question)"
             } else {
-                val postMap = when (type.name) {
-//                    "Comparable" -> "$question.let { makeComparable(it as Comparable<Any>) }"
-                    else -> " as ${type.name}${
-                        type.arguments?.let {
-                            "<${it.joinToString(", ") {
-                                if (it.name == "Comparable") {
-                                    "ComparableRuntimeValue<Comparable<Any>, Any>"
-                                } else if (it.isPrimitiveWithValue()) {
-                                    "${it.name}Value"
-                                } else {
-                                    "RuntimeValue"
-                                } +
-                                    if (isNullAware && it.isNullable) {
-                                        "?"
-                                    } else {
-                                        ""
-                                    }
-                            }}>"
-                        } ?: ""
-                    }$question"
-                }
+                val postMap = " as ${type.name}${
+                    type.arguments?.let { args ->
+                        "<${args.joinToString(", ") { arg ->
+                            when {
+                                arg.name == "*" -> "*"
+                                arg.name == "Comparable" -> "Comparable<Any>${if (arg.isNullable) "?" else ""}"
+                                arg.isPrimitiveWithValue() -> "${arg.name}${if (arg.isNullable) "?" else ""}"
+                                else -> "Any?"
+                            }
+                        }}>"
+                    } ?: ""
+                }$question"
 
                 "($variableName as$question KotlinValueHolder<*>)$question.value$postMap"
             }
@@ -576,7 +535,7 @@ internal class ScopedDelegationCodeGenerator(
 
     fun unwrap(variableName: String, type: TypeNode, isVararg: Boolean = false): String {
         return if (isVararg) {
-            "($variableName as KotlinValueHolder<List<RuntimeValue>>).value.map { ${unwrapOne("it", type)} }"
+            "($variableName as KotlinValueHolder<List<Any?>>).value.map { ${unwrapOne("it", type)} }"
         } else if (type.name == "List") {
             val elemExpr = unwrapOne("it", type.arguments!!.first())
             if (type.isNullable) {
@@ -591,18 +550,13 @@ internal class ScopedDelegationCodeGenerator(
             } else {
                 "meterCollection(($variableName as KotlinValueHolder<Collection<*>>).value, interpreter) { $elemExpr }"
             }
-        } else if (type.name == "Iterable") {
+        } else if (type.name == "Iterable" || type.name == "PrimitiveIterable") {
             val elemExpr = unwrapOne("it", type.arguments!!.first())
             if (type.isNullable) {
                 "($variableName as? KotlinValueHolder<Iterable<*>>)?.value?.let { raw -> meterIterable(raw, interpreter) { $elemExpr } }"
             } else {
                 "meterIterable(($variableName as KotlinValueHolder<Iterable<*>>).value, interpreter) { $elemExpr }"
             }
-        } else if (type.name == "PrimitiveIterable") {
-            val elemType = type.arguments!!.first()
-            val elemTypeArgKey = elemType.name
-            val elemExpr = unwrapOne("it", elemType)
-            "meterPrimitiveIterable(($variableName as KotlinValueHolder<Iterable<*>>).value, typeArgs[\"$elemTypeArgKey\"]!!, interpreter) { $elemExpr }"
         } else {
             unwrapOne(variableName, type)
         }
@@ -610,11 +564,18 @@ internal class ScopedDelegationCodeGenerator(
 
     fun unwrapValueType(type: TypeNode): String {
         fun replace(type: TypeNode): TypeNode {
-            // TODO don't hardcode
             if (type.name == "Any") {
-                return TypeNode(SourcePosition.NONE, "RuntimeValue", null, isNullAware && type.isNullable)
+                return TypeNode(SourcePosition.NONE, "Any", null, type.isNullable)
+            } else if (type.name == "Comparable") {
+                return TypeNode(
+                    SourcePosition.NONE,
+                    "Comparable",
+                    listOf(TypeNode(SourcePosition.NONE, "Any", null, false)),
+                    type.isNullable,
+                )
             } else if (type.name in typeParameters.keys) {
-                return replace(typeParameters[type.name]!!)
+                val bound = typeParameters[type.name]!!
+                return replace(if (type.isNullable) bound.copy(isNullable = true) else bound)
             }
             return TypeNode(
                 position = SourcePosition.NONE,

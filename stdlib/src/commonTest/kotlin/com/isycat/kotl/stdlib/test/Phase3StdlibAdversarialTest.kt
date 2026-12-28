@@ -6,12 +6,9 @@ import com.isycat.kotl.SemanticAnalyzer
 import com.isycat.kotl.error.ExecutionLimitException
 import com.isycat.kotl.error.LimitKind
 import com.isycat.kotl.lexer.Lexer
-import com.isycat.kotl.model.BooleanValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.KotlinValueHolder
 import com.isycat.kotl.model.SandboxPolicy
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -57,11 +54,11 @@ class Phase3StdlibAdversarialTest {
         """.trimIndent()
         val interp = evalStdlib(code)
         val st = interp.symbolTable()
-        assertEquals("11,12,13", (st.findPropertyByDeclaredName("mapped") as StringValue).value)
-        assertEquals(42, (st.findPropertyByDeclaredName("rc1") as IntValue).value)
-        assertEquals(15, (st.findPropertyByDeclaredName("rc2") as IntValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("rcNull") as BooleanValue).value)
-        assertEquals(false, (st.findPropertyByDeclaredName("rcNonNull") as BooleanValue).value)
+        assertEquals("11,12,13", (st.findPropertyByDeclaredName("mapped") as String))
+        assertEquals(42, (st.findPropertyByDeclaredName("rc1") as Int))
+        assertEquals(15, (st.findPropertyByDeclaredName("rc2") as Int))
+        assertEquals(true, (st.findPropertyByDeclaredName("rcNull") as Boolean))
+        assertEquals(false, (st.findPropertyByDeclaredName("rcNonNull") as Boolean))
     }
 
     @Test
@@ -87,8 +84,8 @@ class Phase3StdlibAdversarialTest {
         """.trimIndent()
         val interp = evalStdlib(code, policy)
         val st = interp.symbolTable()
-        assertEquals(80, (st.findPropertyByDeclaredName("failures") as IntValue).value)
-        assertEquals(5, (st.findPropertyByDeclaredName("ok") as IntValue).value)
+        assertEquals(80, (st.findPropertyByDeclaredName("failures") as Int))
+        assertEquals(5, (st.findPropertyByDeclaredName("ok") as Int))
     }
 
     @Test
@@ -103,9 +100,9 @@ class Phase3StdlibAdversarialTest {
         """.trimIndent()
         val interp = evalStdlib(code)
         val st = interp.symbolTable()
-        assertEquals("not found", (st.findPropertyByDeclaredName("msg") as StringValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("isMyErr") as BooleanValue).value)
-        assertEquals(404, (st.findPropertyByDeclaredName("errCode") as IntValue).value)
+        assertEquals("not found", (st.findPropertyByDeclaredName("msg") as String))
+        assertEquals(true, (st.findPropertyByDeclaredName("isMyErr") as Boolean))
+        assertEquals(404, (st.findPropertyByDeclaredName("errCode") as Int))
     }
 
     @Test
@@ -168,14 +165,14 @@ class Phase3StdlibAdversarialTest {
         """.trimIndent()
         val ieeeInterp = evalStdlib(ieeeCode)
         val st = ieeeInterp.symbolTable()
-        assertEquals(true, (st.findPropertyByDeclaredName("dHasZero") as BooleanValue).value)
-        assertEquals(0, (st.findPropertyByDeclaredName("dIdxZero") as IntValue).value)
-        assertEquals(false, (st.findPropertyByDeclaredName("dHasNan") as BooleanValue).value)
-        assertEquals(-1, (st.findPropertyByDeclaredName("dIdxNan") as IntValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("fHasZero") as BooleanValue).value)
-        assertEquals(0, (st.findPropertyByDeclaredName("fIdxZero") as IntValue).value)
-        assertEquals(false, (st.findPropertyByDeclaredName("fHasNan") as BooleanValue).value)
-        assertEquals(-1, (st.findPropertyByDeclaredName("fIdxNan") as IntValue).value)
+        assertEquals(true, (st.findPropertyByDeclaredName("dHasZero") as Boolean))
+        assertEquals(0, (st.findPropertyByDeclaredName("dIdxZero") as Int))
+        assertEquals(false, (st.findPropertyByDeclaredName("dHasNan") as Boolean))
+        assertEquals(-1, (st.findPropertyByDeclaredName("dIdxNan") as Int))
+        assertEquals(true, (st.findPropertyByDeclaredName("fHasZero") as Boolean))
+        assertEquals(0, (st.findPropertyByDeclaredName("fIdxZero") as Int))
+        assertEquals(false, (st.findPropertyByDeclaredName("fHasNan") as Boolean))
+        assertEquals(-1, (st.findPropertyByDeclaredName("fIdxNan") as Int))
 
         // 5. Revoked RunHandle on array iterator
         val env = ExecutionEnvironment.sandboxed {
@@ -208,7 +205,7 @@ class Phase3StdlibAdversarialTest {
             val out = seen.joinToString("-")
         """.trimIndent()
         val interp = evalStdlib(code)
-        assertEquals("1-2-3-4-5-6-7", (interp.symbolTable().findPropertyByDeclaredName("out") as StringValue).value)
+        assertEquals("1-2-3-4-5-6-7", (interp.symbolTable().findPropertyByDeclaredName("out") as String))
     }
 
     @Test

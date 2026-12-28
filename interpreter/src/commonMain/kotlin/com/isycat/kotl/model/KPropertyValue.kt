@@ -25,9 +25,9 @@ object KPropertyClass {
             typeParameters = listOf(TypeParameter("V", null)),
             receiver = "KProperty<V>",
             type = "String",
-            getter = { interpreter, receiver, _ ->
+            getter = { _, receiver, _ ->
                 @Suppress("UNCHECKED_CAST")
-                StringValue((receiver as DelegatedValue<String>).value, interpreter.symbolTable())
+                (receiver as DelegatedValue<String>).value
             },
         ),
     )

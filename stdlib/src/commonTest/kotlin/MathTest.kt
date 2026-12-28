@@ -1,6 +1,4 @@
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.stdlib.MathLibModule
 import kotlin.math.exp
 import kotlin.math.log10
@@ -27,12 +25,12 @@ class MathTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(1, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(-1, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(9, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(-100, (symbolTable.findPropertyByDeclaredName("e") as IntValue).value)
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("f") as IntValue).value)
+        assertEquals(1, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(-1, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(9, (symbolTable.findPropertyByDeclaredName("d") as Int))
+        assertEquals(-100, (symbolTable.findPropertyByDeclaredName("e") as Int))
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("f") as Int))
     }
 
     @Test
@@ -57,19 +55,19 @@ class MathTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        compareNumber(12.3, symbolTable.findPropertyByDeclaredName("a") as DoubleValue)
-        compareNumber(-1.0, symbolTable.findPropertyByDeclaredName("b") as DoubleValue)
-        compareNumber(9.1.pow(3.6), symbolTable.findPropertyByDeclaredName("c") as DoubleValue)
-        compareNumber(9.1.pow(3), symbolTable.findPropertyByDeclaredName("d") as DoubleValue)
-        compareNumber(exp(1.34), symbolTable.findPropertyByDeclaredName("e") as DoubleValue)
-        compareNumber(2.0, symbolTable.findPropertyByDeclaredName("f") as DoubleValue)
-        compareNumber(3.0, symbolTable.findPropertyByDeclaredName("g") as DoubleValue)
-        compareNumber(log2(1048576.0), symbolTable.findPropertyByDeclaredName("h") as DoubleValue)
-        compareNumber(log10(1048576.0), symbolTable.findPropertyByDeclaredName("i") as DoubleValue)
-        compareNumber(round(7.5), symbolTable.findPropertyByDeclaredName("j") as DoubleValue)
-        compareNumber(25.0, symbolTable.findPropertyByDeclaredName("k") as DoubleValue)
-        compareNumber(-25.0, symbolTable.findPropertyByDeclaredName("l") as DoubleValue)
-        compareNumber(-4.0, symbolTable.findPropertyByDeclaredName("m") as DoubleValue)
+        compareNumber(12.3, symbolTable.findPropertyByDeclaredName("a") as Double)
+        compareNumber(-1.0, symbolTable.findPropertyByDeclaredName("b") as Double)
+        compareNumber(9.1.pow(3.6), symbolTable.findPropertyByDeclaredName("c") as Double)
+        compareNumber(9.1.pow(3), symbolTable.findPropertyByDeclaredName("d") as Double)
+        compareNumber(exp(1.34), symbolTable.findPropertyByDeclaredName("e") as Double)
+        compareNumber(2.0, symbolTable.findPropertyByDeclaredName("f") as Double)
+        compareNumber(3.0, symbolTable.findPropertyByDeclaredName("g") as Double)
+        compareNumber(log2(1048576.0), symbolTable.findPropertyByDeclaredName("h") as Double)
+        compareNumber(log10(1048576.0), symbolTable.findPropertyByDeclaredName("i") as Double)
+        compareNumber(round(7.5), symbolTable.findPropertyByDeclaredName("j") as Double)
+        compareNumber(25.0, symbolTable.findPropertyByDeclaredName("k") as Double)
+        compareNumber(-25.0, symbolTable.findPropertyByDeclaredName("l") as Double)
+        compareNumber(-4.0, symbolTable.findPropertyByDeclaredName("m") as Double)
     }
 
     @Test
@@ -84,8 +82,8 @@ class MathTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        compareNumber(0.5, symbolTable.findPropertyByDeclaredName("a") as DoubleValue)
-        compareNumber(-0.5, symbolTable.findPropertyByDeclaredName("b") as DoubleValue)
-        compareNumber(1.0, symbolTable.findPropertyByDeclaredName("c") as DoubleValue)
+        compareNumber(0.5, symbolTable.findPropertyByDeclaredName("a") as Double)
+        compareNumber(-0.5, symbolTable.findPropertyByDeclaredName("b") as Double)
+        compareNumber(1.0, symbolTable.findPropertyByDeclaredName("c") as Double)
     }
 }

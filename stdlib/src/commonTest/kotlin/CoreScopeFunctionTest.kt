@@ -1,6 +1,4 @@
-import com.isycat.kotl.model.BooleanValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.stdlib.CoreLibModule
 import com.isycat.kotl.stdlib.IOLibModule
 import kotlin.test.Test
@@ -30,8 +28,8 @@ class CoreScopeFunctionTest {
         """.trimIndent(), executionEnvironment = env)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as BooleanValue).value)
-        assertEquals(58, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as Boolean))
+        assertEquals(58, (symbolTable.findPropertyByDeclaredName("b") as Int))
         assertEquals("29\n58\n", console.toString())
     }
 
@@ -60,8 +58,8 @@ class CoreScopeFunctionTest {
         """.trimIndent(), executionEnvironment = env)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as BooleanValue).value)
-        assertEquals(590, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as Boolean))
+        assertEquals(590, (symbolTable.findPropertyByDeclaredName("b") as Int))
         assertEquals("29\n58\n590\n", console.toString())
     }
 
@@ -89,8 +87,8 @@ class CoreScopeFunctionTest {
         """.trimIndent(), executionEnvironment = env)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as BooleanValue).value)
-        assertEquals(590, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as Boolean))
+        assertEquals(590, (symbolTable.findPropertyByDeclaredName("b") as Int))
         assertEquals("29\n58\n590\n", console.toString())
     }
 
@@ -119,8 +117,8 @@ class CoreScopeFunctionTest {
         """.trimIndent(), executionEnvironment = env)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as BooleanValue).value)
-        assertEquals(590, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as Boolean))
+        assertEquals(590, (symbolTable.findPropertyByDeclaredName("b") as Int))
         assertEquals("29\n58\n590\n", console.toString())
     }
 
@@ -148,8 +146,8 @@ class CoreScopeFunctionTest {
         """.trimIndent(), executionEnvironment = env)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as BooleanValue).value)
-        assertEquals(590, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as Boolean))
+        assertEquals(590, (symbolTable.findPropertyByDeclaredName("b") as Int))
         assertEquals("29\n58\n590\n", console.toString())
     }
 
@@ -168,8 +166,8 @@ class CoreScopeFunctionTest {
         """.trimIndent(), executionEnvironment = env)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as BooleanValue).value)
-        assertEquals(369, (symbolTable.findPropertyByDeclaredName("t") as IntValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as Boolean))
+        assertEquals(369, (symbolTable.findPropertyByDeclaredName("t") as Int))
     }
 
     @Test
@@ -189,9 +187,9 @@ class CoreScopeFunctionTest {
         """.trimIndent(), executionEnvironment = env)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as BooleanValue).value)
-        assertEquals(75, (symbolTable.findPropertyByDeclaredName("t") as IntValue).value)
-        assertEquals(54, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as Boolean))
+        assertEquals(75, (symbolTable.findPropertyByDeclaredName("t") as Int))
+        assertEquals(54, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -216,10 +214,10 @@ class CoreScopeFunctionTest {
         """.trimIndent(), executionEnvironment = env)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as BooleanValue).value)
-        assertEquals(75, (symbolTable.findPropertyByDeclaredName("t") as IntValue).value)
-        assertEquals(29, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(31, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as Boolean))
+        assertEquals(75, (symbolTable.findPropertyByDeclaredName("t") as Int))
+        assertEquals(29, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(31, (symbolTable.findPropertyByDeclaredName("c") as Int))
     }
 
     @Test
@@ -254,8 +252,8 @@ class CoreScopeFunctionTest {
         """.trimIndent(), executionEnvironment = env)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(590, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(-1, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(590, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(-1, (symbolTable.findPropertyByDeclaredName("b") as Int))
         assertEquals("29\n58\n590\n", console.toString())
     }
 
@@ -291,8 +289,8 @@ class CoreScopeFunctionTest {
         """.trimIndent(), executionEnvironment = env)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(590, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(-1, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(590, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(-1, (symbolTable.findPropertyByDeclaredName("b") as Int))
         assertEquals("29\n58\n590\nnull\nnull\n", console.toString())
     }
 }

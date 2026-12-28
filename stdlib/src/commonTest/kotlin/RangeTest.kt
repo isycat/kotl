@@ -1,7 +1,4 @@
-import com.isycat.kotl.model.BooleanValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.NumberValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 import com.isycat.kotl.stdlib.CollectionsLibModule
 import com.isycat.kotl.stdlib.IOLibModule
@@ -35,15 +32,15 @@ class RangeTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("a") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("b") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("c") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("d") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("e") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("f") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("g") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("h") as BooleanValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("a") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("b") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("c") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("d") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("e") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("f") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("g") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("h") as Boolean))
     }
 
     @Test
@@ -70,15 +67,15 @@ class RangeTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("a") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("b") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("c") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("d") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("e") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("f") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("g") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("h") as BooleanValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("a") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("b") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("c") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("d") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("e") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("f") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("g") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("h") as Boolean))
     }
 
     @Test
@@ -99,9 +96,9 @@ class RangeTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as BooleanValue).value)
-        assertEquals(3, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(15, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as Boolean))
+        assertEquals(3, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(15, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -122,9 +119,9 @@ class RangeTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as BooleanValue).value)
-        assertEquals(3, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(15, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as Boolean))
+        assertEquals(3, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(15, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -151,17 +148,17 @@ class RangeTest {
             """.trimIndent(), executionEnvironment = env, isDebug = true)
             interpreter.eval()
             val symbolTable = interpreter.symbolTable()
-            assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as BooleanValue).value)
-            assertEquals(false, (symbolTable.findPropertyByDeclaredName("a") as BooleanValue).value)
-            assertEquals(true, (symbolTable.findPropertyByDeclaredName("b") as BooleanValue).value)
-            assertEquals(true, (symbolTable.findPropertyByDeclaredName("c") as BooleanValue).value)
-            assertEquals(true, (symbolTable.findPropertyByDeclaredName("d") as BooleanValue).value)
-            assertEquals(true, (symbolTable.findPropertyByDeclaredName("e") as BooleanValue).value)
-            assertEquals(true, (symbolTable.findPropertyByDeclaredName("f") as BooleanValue).value)
-            assertEquals(false, (symbolTable.findPropertyByDeclaredName("g") as BooleanValue).value)
-            assertEquals(false, (symbolTable.findPropertyByDeclaredName("h") as BooleanValue).value)
-            assertEquals(3.cast(), (symbolTable.findPropertyByDeclaredName("start") as NumberValue<*>).value)
-            assertEquals(15.cast(), (symbolTable.findPropertyByDeclaredName("end") as NumberValue<*>).value)
+            assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as Boolean))
+            assertEquals(false, (symbolTable.findPropertyByDeclaredName("a") as Boolean))
+            assertEquals(true, (symbolTable.findPropertyByDeclaredName("b") as Boolean))
+            assertEquals(true, (symbolTable.findPropertyByDeclaredName("c") as Boolean))
+            assertEquals(true, (symbolTable.findPropertyByDeclaredName("d") as Boolean))
+            assertEquals(true, (symbolTable.findPropertyByDeclaredName("e") as Boolean))
+            assertEquals(true, (symbolTable.findPropertyByDeclaredName("f") as Boolean))
+            assertEquals(false, (symbolTable.findPropertyByDeclaredName("g") as Boolean))
+            assertEquals(false, (symbolTable.findPropertyByDeclaredName("h") as Boolean))
+            assertEquals(3.cast(), symbolTable.findPropertyByDeclaredName("start"))
+            assertEquals(15.cast(), symbolTable.findPropertyByDeclaredName("end"))
         }
     }
 
@@ -189,17 +186,17 @@ class RangeTest {
             """.trimIndent(), executionEnvironment = env, isDebug = true)
             interpreter.eval()
             val symbolTable = interpreter.symbolTable()
-            assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as BooleanValue).value)
-            assertEquals(false, (symbolTable.findPropertyByDeclaredName("a") as BooleanValue).value)
-            assertEquals(true, (symbolTable.findPropertyByDeclaredName("b") as BooleanValue).value)
-            assertEquals(true, (symbolTable.findPropertyByDeclaredName("c") as BooleanValue).value)
-            assertEquals(true, (symbolTable.findPropertyByDeclaredName("d") as BooleanValue).value)
-            assertEquals(true, (symbolTable.findPropertyByDeclaredName("e") as BooleanValue).value)
-            assertEquals(false, (symbolTable.findPropertyByDeclaredName("f") as BooleanValue).value)
-            assertEquals(false, (symbolTable.findPropertyByDeclaredName("g") as BooleanValue).value)
-            assertEquals(false, (symbolTable.findPropertyByDeclaredName("h") as BooleanValue).value)
-            assertEquals(3.cast(), (symbolTable.findPropertyByDeclaredName("start") as NumberValue<*>).value)
-            assertEquals(14.cast(), (symbolTable.findPropertyByDeclaredName("end") as NumberValue<*>).value)
+            assertEquals(true, (symbolTable.findPropertyByDeclaredName("typeCheck") as Boolean))
+            assertEquals(false, (symbolTable.findPropertyByDeclaredName("a") as Boolean))
+            assertEquals(true, (symbolTable.findPropertyByDeclaredName("b") as Boolean))
+            assertEquals(true, (symbolTable.findPropertyByDeclaredName("c") as Boolean))
+            assertEquals(true, (symbolTable.findPropertyByDeclaredName("d") as Boolean))
+            assertEquals(true, (symbolTable.findPropertyByDeclaredName("e") as Boolean))
+            assertEquals(false, (symbolTable.findPropertyByDeclaredName("f") as Boolean))
+            assertEquals(false, (symbolTable.findPropertyByDeclaredName("g") as Boolean))
+            assertEquals(false, (symbolTable.findPropertyByDeclaredName("h") as Boolean))
+            assertEquals(3.cast(), symbolTable.findPropertyByDeclaredName("start"))
+            assertEquals(14.cast(), symbolTable.findPropertyByDeclaredName("end"))
         }
     }
 

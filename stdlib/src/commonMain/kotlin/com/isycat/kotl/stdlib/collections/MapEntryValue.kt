@@ -5,13 +5,12 @@ import com.isycat.kotl.model.DataType
 import com.isycat.kotl.model.FunctionModifier
 import com.isycat.kotl.model.DelegatedValue
 import com.isycat.kotl.model.ProvidedClassDefinition
-import com.isycat.kotl.model.RuntimeValue
 import com.isycat.kotl.model.SourcePosition
 import com.isycat.kotl.model.SymbolTable
 import com.isycat.kotl.model.TypeParameter
 
-fun MapEntryValue(value: Map.Entry<RuntimeValue, RuntimeValue>, keyType: DataType, valueType: DataType, symbolTable: SymbolTable)
-    = DelegatedValue<Map.Entry<RuntimeValue, RuntimeValue>>(value, MapEntryClass.clazz, listOf(keyType, valueType), symbolTable)
+fun MapEntryValue(value: Map.Entry<Any?, Any?>, keyType: DataType, valueType: DataType, symbolTable: SymbolTable)
+    = DelegatedValue<Map.Entry<Any?, Any?>>(value, MapEntryClass.clazz, listOf(keyType, valueType), symbolTable)
 
 object MapEntryClass {
     val clazz = ProvidedClassDefinition(
@@ -27,7 +26,7 @@ object MapEntryClass {
     )
 
     /** `for ((key, value) in map)`: the operators a destructuring of an entry calls. */
-    val components = listOf("K" to { entry: Map.Entry<RuntimeValue, RuntimeValue> -> entry.key }, "V" to { entry: Map.Entry<RuntimeValue, RuntimeValue> -> entry.value })
+    val components = listOf("K" to { entry: Map.Entry<Any?, Any?> -> entry.key }, "V" to { entry: Map.Entry<Any?, Any?> -> entry.value })
         .mapIndexed { index, (type, part) ->
             CustomFunctionDefinition(
                 receiverType = "MapEntry<K, V>",
@@ -38,7 +37,7 @@ object MapEntryClass {
                 modifiers = setOf(FunctionModifier.operator),
                 executable = { _, subject, _, _ ->
                     @Suppress("UNCHECKED_CAST")
-                    part((subject as DelegatedValue<Map.Entry<RuntimeValue, RuntimeValue>>).value)
+                    part((subject as DelegatedValue<Map.Entry<Any?, Any?>>).value)
                 },
                 position = SourcePosition("Collections", 1, 1),
             )

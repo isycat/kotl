@@ -8,19 +8,21 @@ import com.isycat.kotl.lexer.Lexer
 import com.isycat.kotl.error.ExecutionLimitException
 import com.isycat.kotl.error.ParseException
 import com.isycat.kotl.error.SemanticException
+import com.isycat.kotl.model.ClassInstance
 import com.isycat.kotl.model.CustomFunctionDefinition
-import com.isycat.kotl.model.ScriptNode
-import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.DoubleValue
+import com.isycat.kotl.model.CustomFunctionParameter
 import com.isycat.kotl.model.ExecutionEnvironment
 import com.isycat.kotl.model.ExecutionLimits
 import com.isycat.kotl.model.ExtensionProperty
+import com.isycat.kotl.model.FunctionDeclarationNode
 import com.isycat.kotl.model.GlobalProperty
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.StringValue
+import com.isycat.kotl.model.LambdaValue
+import com.isycat.kotl.model.ScriptNode
+import com.isycat.kotl.model.SourcePosition
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 
 /** What an application embedding the interpreter relies on: literals it can trace to the source, and limits. */
 class EmbeddingTest {
@@ -28,13 +30,8 @@ class EmbeddingTest {
     private fun environment(limits: ExecutionLimits = ExecutionLimits.NONE) = ExecutionEnvironment(limits = limits).apply {
         listOf("Int", "Double").forEach { type ->
             registerExtensionProperty(
-                ExtensionProperty(declaredName = "written", receiver = type, type = "String", getter = { interpreter, subject, _ ->
-                    val literal = when (subject) {
-                        is IntValue -> subject.literal
-                        is DoubleValue -> subject.literal
-                        else -> null
-                    }
-                    StringValue(literal?.let { "at ${it.index}" } ?: "computed", interpreter.symbolTable())
+                ExtensionProperty(declaredName = "written", receiver = type, type = "String", getter = { interpreter, _, _ ->
+                    interpreter.receiverLiteral?.let { "at ${it.index}" } ?: "computed"
                 }),
             )
         }
@@ -43,7 +40,7 @@ class EmbeddingTest {
     private fun stringOf(code: String, property: String, env: ExecutionEnvironment = environment()): String {
         val interpreter = interpreter(code, isDebug = false, executionEnvironment = env)
         interpreter.eval()
-        return (interpreter.symbolTable().findPropertyByDeclaredName(property) as StringValue).value
+        return interpreter.property(property) as String
     }
 
     @Test
@@ -110,8 +107,8 @@ class EmbeddingTest {
         """.trimIndent()
         val interpreter = interpreter(code, isDebug = false)
         interpreter.eval()
-        assertEquals(-3, (interpreter.symbolTable().findPropertyByDeclaredName("minus") as IntValue).value)
-        assertEquals(103, (interpreter.symbolTable().findPropertyByDeclaredName("plus") as IntValue).value)
+        assertEquals(-3, interpreter.property("minus") as Int)
+        assertEquals(103, interpreter.property("plus") as Int)
     }
 
     @Test
@@ -134,13 +131,13 @@ class EmbeddingTest {
                     functionName = "here",
                     returnType = "Int",
                     parameterTypes = emptyList(),
-                    executable = { interpreter, _, _, _ -> IntValue(interpreter.providedCallPosition.index, interpreter.symbolTable()) },
+                    executable = { interpreter, _, _, _ -> interpreter.providedCallPosition.index },
                 ),
             )
         }
         val interpreter = interpreter("val x = 1\nval at = here()", isDebug = false, executionEnvironment = env)
         interpreter.eval()
-        assertEquals(23, (interpreter.symbolTable().findPropertyByDeclaredName("at") as IntValue).value, "a call is where its arguments open")
+        assertEquals(23, interpreter.property("at") as Int, "a call is where its arguments open")
     }
 
     @Test
@@ -153,7 +150,7 @@ class EmbeddingTest {
                     functionName = "root2",
                     returnType = "Double",
                     parameterTypes = emptyList(),
-                    executable = { interpreter, _, _, _ -> DoubleValue(kotlin.math.sqrt(2.0), interpreter.symbolTable(), definition = "sqrt(2)") },
+                    executable = { interpreter, _, _, _ -> interpreter.withDefinition(kotlin.math.sqrt(2.0), "sqrt(2)") },
                 ),
             )
         }
@@ -163,8 +160,7 @@ class EmbeddingTest {
             executionEnvironment = env,
         )
         interpreter.eval()
-        fun definition(name: String) = (interpreter.symbolTable().findPropertyByDeclaredName(name) as DoubleValue).definition
-        assertEquals(listOf<Any?>("sqrt(2)", "sqrt(2)", "sqrt(2)", null), listOf("a", "b", "c", "d").map(::definition))
+        assertEquals(listOf<Any?>("sqrt(2)", "sqrt(2)", "sqrt(2)", null), listOf("a", "b", "c", "d").map(interpreter::propertyDefinition))
     }
 
     @Test
@@ -176,9 +172,7 @@ class EmbeddingTest {
         fun run(literals: Map<Int, Number>): Pair<Int, Double> {
             val interpreter = Interpreter(tree, env, literals)
             interpreter.eval()
-            val symbols = interpreter.symbolTable()
-            return (symbols.findPropertyByDeclaredName("total") as IntValue).value to
-                (symbols.findPropertyByDeclaredName("scaled") as DoubleValue).value
+            return (interpreter.property("total") as Int) to (interpreter.property("scaled") as Double)
         }
         assertEquals(60 to 90.0, run(emptyMap()))
         val until = code.indexOf("4")
@@ -186,7 +180,7 @@ class EmbeddingTest {
         assertEquals(150 to 300.0, run(mapOf(until to 6, factor to 2.0)), "the literals as the next edit writes them")
         assertEquals(60 to 90.0, run(emptyMap()), "a run leaves the tree as the analysis left it")
         val written = Interpreter(tree, env, mapOf(code.indexOf("2.5") to 7.25)).also { it.eval() }
-        assertEquals("at ${code.indexOf("2.5")}", (written.symbolTable().findPropertyByDeclaredName("written") as StringValue).value)
+        assertEquals("at ${code.indexOf("2.5")}", written.property("written") as String)
     }
 
     @Test
@@ -205,7 +199,7 @@ class EmbeddingTest {
         val tree = Parser(Lexer("<Test>", code)).script()
         SemanticAnalyzer(tree, env).analyze()
         val interpreter = Interpreter(tree, env)
-        fun total() = (interpreter.symbolTable().findPropertyByDeclaredName("total") as IntValue).value
+        fun total() = interpreter.property("total") as Int
         interpreter.eval()
         assertEquals(12, total())
         interpreter.reset(mapOf(code.indexOf("3)") to 5))
@@ -216,17 +210,17 @@ class EmbeddingTest {
         interpreter.reset()
         interpreter.eval()
         assertEquals(12, total(), "a run stopped deep in calls leaves nothing behind")
-        assertEquals(5, (interpreter.symbolTable().findPropertyByDeclaredName("levels") as IntValue).value)
-        assertEquals("at ${code.indexOf("2.5")}", (interpreter.symbolTable().findPropertyByDeclaredName("written") as StringValue).value)
+        assertEquals(5, interpreter.property("levels") as Int)
+        assertEquals("at ${code.indexOf("2.5")}", interpreter.property("written") as String)
     }
 
     @Test
     fun programsFromOneLibraryNeverSeeEachOthersDeclarations() {
         val library = environment()
         var reads = 0
-        fun global(name: String, value: Int) = GlobalProperty(SourcePosition.NONE, name, "Int", isMutable = false, getter = { interpreter ->
+        fun global(name: String, value: Int) = GlobalProperty(SourcePosition.NONE, name, "Int", isMutable = false, getter = {
             reads++
-            IntValue(value, interpreter.symbolTable())
+            value
         })
         fun program(code: String, vararg globals: GlobalProperty): Interpreter {
             val env = library.forProgram(globals.toList())
@@ -247,7 +241,7 @@ class EmbeddingTest {
             global("depth", 5),
         )
         fun x(interpreter: Interpreter) = interpreter.also { it.reset(); it.eval() }
-            .let { (it.symbolTable().findPropertyByDeclaredName("x") as IntValue).value }
+            .let { it.property("x") as Int }
         repeat(2) {
             assertEquals(122, x(first), "the first program's Box, Foo, V and size")
             assertEquals(1008, x(second), "the second program's Box, Foo, V and depth")
@@ -262,7 +256,7 @@ class EmbeddingTest {
         val library = environment()
         fun program(code: String, size: Int): Pair<ScriptNode, ExecutionEnvironment> {
             val env = library.forProgram(
-                listOf(GlobalProperty(SourcePosition.NONE, "size", "Int", isMutable = false, getter = { IntValue(size, it.symbolTable()) })),
+                listOf(GlobalProperty(SourcePosition.NONE, "size", "Int", isMutable = false, getter = { size })),
             )
             val tree = Parser(Lexer("<Test>", code)).script()
             SemanticAnalyzer(tree, env).analyze()
@@ -282,7 +276,7 @@ class EmbeddingTest {
         fun x(program: Pair<ScriptNode, ExecutionEnvironment>): Int {
             runner.reset(program.first, program.second)
             runner.eval()
-            return (runner.symbolTable().findPropertyByDeclaredName("x") as IntValue).value
+            return runner.property("x") as Int
         }
         repeat(3) {
             assertEquals(101, x(ascending), "the first program's V and size")
@@ -308,5 +302,168 @@ class EmbeddingTest {
         val parser = Parser(Lexer("<Test>", code))
         parser.script()
         assertEquals(setOf("1", "4L", "5.5").map(code::indexOf).toSet(), parser.literalPositions, "code only: not comments or string text")
+    }
+
+    @Test
+    fun nullableReceiverLambdaParameterBindsNullThis() {
+        val code = """
+            fun callOnNull(block: Int?.() -> String): String {
+                val x: Int? = null
+                return x.block()
+            }
+            fun <T> runWith(x: T, block: T.() -> String): String = x.block()
+            val a = callOnNull { if (this == null) "ok" else "bad" }
+            val b = runWith<Int?>(null) { if (this == null) "ok2" else "bad2" }
+        """.trimIndent()
+        val interp = KotlInterpreter("<Test>", code, environment())
+        interp.eval()
+        assertEquals("ok", interp.property("a"))
+        assertEquals("ok2", interp.property("b"))
+    }
+
+    @Test
+    fun classInstanceReadHandlesInheritedNullAndUnwrapsAnnotatedNumbers() {
+        val code = """
+            open class Base(val x: String? = null, val n: Int = 42)
+            class Sub : Base()
+            val sub = Sub()
+        """.trimIndent()
+        val interp = KotlInterpreter("<Test>", code, environment())
+        interp.eval()
+        val sub = interp.property("sub") as ClassInstance
+        val baseClazz = interp.symbolTable().findClassDef("Base")!!
+        val xRef = baseClazz.findMemberPropertyTransformedName("x")!!
+        val nRef = baseClazz.findMemberPropertyTransformedName("n")!!
+        assertNull(sub.read(interp, xRef))
+        assertEquals(42, sub.read(interp, nRef))
+    }
+
+    @Test
+    fun evalFunctionCallUnwrapsAnnotatedNumbers() {
+        val code = """
+            fun answer(): Int = 42
+            val x = answer()
+        """.trimIndent()
+        val env = environment()
+        val ast = Parser(Lexer("<Test>", code)).script()
+        SemanticAnalyzer(ast, env).analyze()
+        val interp = Interpreter(ast, env)
+        interp.eval()
+        val fn = ast.nodes.filterIsInstance<FunctionDeclarationNode>().single()
+        val res = interp.evalFunctionCall(
+            arguments = emptyArray(),
+            typeArguments = emptyArray(),
+            callPosition = SourcePosition.NONE,
+            functionNode = fn,
+            extraScopeParameters = emptyMap(),
+            extraTypeResolutions = emptyList(),
+        )
+        assertEquals(42, res.result)
+    }
+
+    @Test
+    fun globalPropertySetterSeesProvenanceAndGetterIsolatesOuterHostCall() {
+        var setterLiteralIndex: Int? = null
+        var setterDef: Any? = null
+        var getterSawReceiverLiteral: SourcePosition? = SourcePosition("stale", 1, 1)
+        var getterSawArgLiteral: SourcePosition? = SourcePosition("stale", 1, 1)
+        val env = environment().apply {
+            registerFunction(
+                CustomFunctionDefinition(
+                    position = SourcePosition.NONE,
+                    receiverType = null,
+                    functionName = "root2",
+                    returnType = "Double",
+                    parameterTypes = emptyList(),
+                    executable = { interpreter, _, _, _ -> interpreter.withDefinition(1.414, "sqrt(2)") },
+                ),
+            )
+            registerFunction(
+                CustomFunctionDefinition(
+                    position = SourcePosition.NONE,
+                    receiverType = "Int",
+                    functionName = "invokeCallback",
+                    returnType = "Double",
+                    parameterTypes = listOf(CustomFunctionParameter("fn", "() -> Double")),
+                    executable = { _, _, args, _ -> (args[0] as LambdaValue).execute(emptyArray()) },
+                ),
+            )
+            registerGlobalProperty(
+                GlobalProperty(
+                    position = SourcePosition.NONE,
+                    declaredName = "g",
+                    type = "Double",
+                    isMutable = true,
+                    getter = { interpreter ->
+                        getterSawReceiverLiteral = interpreter.receiverLiteral
+                        getterSawArgLiteral = interpreter.argumentLiteral(0)
+                        7.0
+                    },
+                    setter = { interpreter, _ ->
+                        setterLiteralIndex = interpreter.argumentLiteral(0)?.index
+                        setterDef = interpreter.argumentDefinition(0)
+                    },
+                ),
+            )
+        }
+        val code = "g = 10.5\nval r1 = 99.invokeCallback { g }\ng = root2()"
+        val interp = KotlInterpreter("<Test>", code, env)
+        interp.eval()
+        assertNull(getterSawReceiverLiteral, "GlobalProperty getter must not see outer host call's receiverLiteral")
+        assertNull(getterSawArgLiteral, "GlobalProperty getter must not see outer host call's argumentLiteral")
+        assertEquals("sqrt(2)", setterDef)
+        assertNull(setterLiteralIndex)
+
+        val codeLit = "g = 10.5"
+        val interpLit = KotlInterpreter("<Test>", codeLit, env)
+        interpLit.eval()
+        assertEquals(codeLit.indexOf("10.5"), setterLiteralIndex)
+    }
+
+    @Test
+    fun scriptExtensionPropertiesAndReceiverLambdaInvokePreserveProvenance() {
+        val env = environment().apply {
+            registerFunction(
+                CustomFunctionDefinition(
+                    position = SourcePosition.NONE,
+                    receiverType = null,
+                    functionName = "root2",
+                    returnType = "Double",
+                    parameterTypes = emptyList(),
+                    executable = { interpreter, _, _, _ -> interpreter.withDefinition(1.414, "sqrt(2)") },
+                ),
+            )
+        }
+        val code = """
+            val Double.same: Double get() = this
+            val a = root2()
+            val b = a.same
+            val c = 20.0.same.written
+            val f: Int.() -> Double = { root2() }
+            val d = f.invoke(1)
+            fun runRecv(block: Int.() -> Double): Double = 1.block()
+            val e = runRecv { root2() }
+        """.trimIndent()
+        val interp = KotlInterpreter("<Test>", code, env)
+        interp.eval()
+        assertEquals("sqrt(2)", interp.propertyDefinition("b"))
+        assertEquals("at ${code.indexOf("20.0")}", interp.property("c"))
+        assertEquals("sqrt(2)", interp.propertyDefinition("d"))
+        assertEquals("sqrt(2)", interp.propertyDefinition("e"))
+    }
+
+    @Test
+    fun whenUsesSubjectEqualsOrderNotBranchConditionEquals() {
+        val code = """
+            class AlwaysEq { override fun equals(other: Any?): Boolean = true }
+            val x: Any? = null
+            val res = when (x) {
+                AlwaysEq() -> "wrong"
+                else -> "right"
+            }
+        """.trimIndent()
+        val interp = KotlInterpreter("<Test>", code, environment())
+        interp.eval()
+        assertEquals("right", interp.property("res"))
     }
 }

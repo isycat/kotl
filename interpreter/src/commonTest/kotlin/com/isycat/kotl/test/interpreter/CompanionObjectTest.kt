@@ -1,6 +1,5 @@
 package com.isycat.kotl.test.interpreter
 
-import com.isycat.kotl.model.IntValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -22,7 +21,7 @@ class CompanionObjectTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(20, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(20, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 }

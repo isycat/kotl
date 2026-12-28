@@ -1,7 +1,6 @@
 package com.isycat.kotl.test.interpreter
 
 import com.isycat.kotl.model.ClassInstance
-import com.isycat.kotl.model.IntValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -50,10 +49,10 @@ class ClassMemberFunctionTest {
         assertEquals(6, symbolTable.propertyValues.size)
         assertTrue(symbolTable.findPropertyByDeclaredName("o1") is ClassInstance)
         assertTrue(symbolTable.findPropertyByDeclaredName("o2") is ClassInstance)
-        assertEquals(11, (symbolTable.findPropertyByDeclaredName("a1") as IntValue).value)
-        assertEquals(13, (symbolTable.findPropertyByDeclaredName("b1") as IntValue).value)
-        assertEquals(31, (symbolTable.findPropertyByDeclaredName("a2") as IntValue).value)
-        assertEquals(24, (symbolTable.findPropertyByDeclaredName("b2") as IntValue).value)
+        assertEquals(11, (symbolTable.findPropertyByDeclaredName("a1") as Int))
+        assertEquals(13, (symbolTable.findPropertyByDeclaredName("b1") as Int))
+        assertEquals(31, (symbolTable.findPropertyByDeclaredName("a2") as Int))
+        assertEquals(24, (symbolTable.findPropertyByDeclaredName("b2") as Int))
     }
 
     @Test
@@ -96,10 +95,10 @@ class ClassMemberFunctionTest {
         assertEquals(6, symbolTable.propertyValues.size)
         assertTrue(symbolTable.findPropertyByDeclaredName("o1") is ClassInstance)
         assertTrue(symbolTable.findPropertyByDeclaredName("o2") is ClassInstance)
-        assertEquals(21, (symbolTable.findPropertyByDeclaredName("a1") as IntValue).value)
-        assertEquals(24, (symbolTable.findPropertyByDeclaredName("b1") as IntValue).value)
-        assertEquals(11, (symbolTable.findPropertyByDeclaredName("a2") as IntValue).value)
-        assertEquals(13, (symbolTable.findPropertyByDeclaredName("b2") as IntValue).value)
+        assertEquals(21, (symbolTable.findPropertyByDeclaredName("a1") as Int))
+        assertEquals(24, (symbolTable.findPropertyByDeclaredName("b1") as Int))
+        assertEquals(11, (symbolTable.findPropertyByDeclaredName("a2") as Int))
+        assertEquals(13, (symbolTable.findPropertyByDeclaredName("b2") as Int))
     }
 
     @Test
@@ -148,10 +147,10 @@ class ClassMemberFunctionTest {
         assertEquals(6, symbolTable.propertyValues.size)
         assertTrue(symbolTable.findPropertyByDeclaredName("o1") is ClassInstance)
         assertTrue(symbolTable.findPropertyByDeclaredName("o2") is ClassInstance)
-        assertEquals(11, (symbolTable.findPropertyByDeclaredName("a1") as IntValue).value)
-        assertEquals(52, (symbolTable.findPropertyByDeclaredName("b1") as IntValue).value)
-        assertEquals(31, (symbolTable.findPropertyByDeclaredName("a2") as IntValue).value)
-        assertEquals(102, (symbolTable.findPropertyByDeclaredName("b2") as IntValue).value)
+        assertEquals(11, (symbolTable.findPropertyByDeclaredName("a1") as Int))
+        assertEquals(52, (symbolTable.findPropertyByDeclaredName("b1") as Int))
+        assertEquals(31, (symbolTable.findPropertyByDeclaredName("a2") as Int))
+        assertEquals(102, (symbolTable.findPropertyByDeclaredName("b2") as Int))
     }
 
     @Test
@@ -182,7 +181,7 @@ class ClassMemberFunctionTest {
         assertEquals(4, symbolTable.propertyValues.size)
         assertTrue(symbolTable.findPropertyByDeclaredName("o1") is ClassInstance)
         assertTrue(symbolTable.findPropertyByDeclaredName("o2") is ClassInstance)
-        assertEquals(4, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(3, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(4, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(3, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 }

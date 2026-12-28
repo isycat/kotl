@@ -1,9 +1,5 @@
 import com.isycat.kotl.error.EvaluateRuntimeException
-import com.isycat.kotl.model.BooleanValue
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.LongValue
 import com.isycat.kotl.stdlib.CoreLibModule
 import com.isycat.kotl.stdlib.IOLibModule
 import kotlin.test.Test
@@ -30,7 +26,7 @@ class CoreTest {
             ++a
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         assertScriptThrows("IllegalStateException", "too wide") { interpreter.eval() }
-        assertEquals(1, (interpreter.symbolTable().findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(1, (interpreter.symbolTable().findPropertyByDeclaredName("a") as Int))
     }
 
     @Test
@@ -58,7 +54,7 @@ class CoreTest {
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
         assertEquals("3\n6\n", console.toString())
-        assertEquals(1, (symbolTable.findPropertyByDeclaredName("counter") as IntValue).value)
+        assertEquals(1, (symbolTable.findPropertyByDeclaredName("counter") as Int))
     }
 
     @Test
@@ -72,7 +68,7 @@ class CoreTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(45, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(45, (symbolTable.findPropertyByDeclaredName("a") as Int))
     }
 
     @Test
@@ -90,12 +86,12 @@ class CoreTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("a") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("b") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("c") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("d") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("e") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("f") as BooleanValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("a") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("b") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("c") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("d") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("e") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("f") as Boolean))
     }
 
     @Test
@@ -116,15 +112,15 @@ class CoreTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(3, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(3L, (symbolTable.findPropertyByDeclaredName("b") as LongValue).value)
-        compareNumber(3.0, symbolTable.findPropertyByDeclaredName("c") as DoubleValue)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("d") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("e") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("f") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("g") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("h") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("i") as BooleanValue).value)
+        assertEquals(3, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(3L, (symbolTable.findPropertyByDeclaredName("b") as Long))
+        compareNumber(3.0, symbolTable.findPropertyByDeclaredName("c") as Double)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("d") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("e") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("f") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("g") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("h") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("i") as Boolean))
     }
 
     @Test
@@ -140,7 +136,7 @@ class CoreTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(1 + 3 + 5 + 7 + 9, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(1 + 3 + 5 + 7 + 9, (symbolTable.findPropertyByDeclaredName("a") as Int))
     }
 
     @Test
@@ -161,7 +157,7 @@ class CoreTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         assertScriptThrows("IllegalStateException", "Check failed.") { interpreter.eval() }
         val symbolTable = interpreter.symbolTable()
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as Int))
     }
 
     @Test
@@ -182,7 +178,7 @@ class CoreTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         assertScriptThrows("IllegalArgumentException", "error message") { interpreter.eval() }
         val symbolTable = interpreter.symbolTable()
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as Int))
     }
 
     @Test
@@ -204,9 +200,9 @@ class CoreTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         assertScriptThrows("IllegalStateException", "Required value was null.") { interpreter.eval() }
         val symbolTable = interpreter.symbolTable()
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(123, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(234, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(123, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(234, (symbolTable.findPropertyByDeclaredName("c") as Int))
     }
 
     @Test
@@ -221,6 +217,6 @@ class CoreTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         assertScriptThrows("NotImplementedError", "An operation is not implemented.") { interpreter.eval() }
         val symbolTable = interpreter.symbolTable()
-        assertEquals(0, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(0, (symbolTable.findPropertyByDeclaredName("a") as Int))
     }
 }

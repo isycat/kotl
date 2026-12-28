@@ -3,7 +3,6 @@ package com.isycat.kotl.test
 import com.isycat.kotl.KotlInterpreter
 import com.isycat.kotl.evalKotlExpression
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -17,10 +16,9 @@ class PublicApiTest {
             executionEnvironment = ExecutionEnvironment(),
         )
         interpreter.eval()
-        val symbolTable = interpreter.symbolTable()
-        val result = symbolTable.findPropertyByDeclaredName("a")
-        assertTrue(result is IntValue)
-        assertEquals(12, result.value)
+        val result = interpreter.property("a")
+        assertTrue(result is Int)
+        assertEquals(12, result)
     }
 
     @Test
@@ -30,7 +28,19 @@ class PublicApiTest {
             code = "(1 + 2) * 4",
             executionEnvironment = ExecutionEnvironment(),
         )
-        assertTrue(result is IntValue)
-        assertEquals(12, result.value)
+        assertTrue(result is Int)
+        assertEquals(12, result)
+    }
+
+    @Test
+    fun evalAsNativeType() {
+        val interpreter = KotlInterpreter(
+            filename = "<Test>",
+            code = "fun area(w: Int, h: Int) = w * h\narea(6, 7)",
+            executionEnvironment = ExecutionEnvironment(),
+        )
+        assertEquals(42, interpreter.eval())
+        interpreter.reset()
+        assertEquals(42, interpreter.evalAs<Int>())
     }
 }

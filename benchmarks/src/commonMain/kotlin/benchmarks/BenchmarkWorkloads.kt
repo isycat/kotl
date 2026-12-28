@@ -6,16 +6,12 @@ import com.isycat.kotl.SemanticAnalyzer
 import com.isycat.kotl.lexer.Lexer
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.ExecutionEnvironment
 import com.isycat.kotl.model.ExecutionLimits
 import com.isycat.kotl.model.ExtensionProperty
 import com.isycat.kotl.model.GlobalProperty
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.ScriptNode
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
-import com.isycat.kotl.model.UnitValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -215,13 +211,8 @@ object BenchmarkWorkloads {
                         declaredName = "written",
                         receiver = type,
                         type = "String",
-                        getter = { interpreter, subject, _ ->
-                            val literal = when (subject) {
-                                is IntValue -> subject.literal
-                                is DoubleValue -> subject.literal
-                                else -> null
-                            }
-                            StringValue(literal?.let { "at ${it.index}" } ?: "computed", interpreter.symbolTable())
+                        getter = { interpreter, _, _ ->
+                            interpreter.receiverLiteral?.let { "at ${it.index}" } ?: "computed"
                         },
                     ),
                 )
@@ -234,8 +225,8 @@ object BenchmarkWorkloads {
                     returnType = "Double",
                     parameterTypes = listOf(CustomFunctionParameter("x", "Double")),
                     executable = { interpreter, _, args, _ ->
-                        val v = (args[0] as DoubleValue).value
-                        DoubleValue(sqrt(v), interpreter.symbolTable(), definition = "sqrt($v)")
+                        val v = args[0] as Double
+                        interpreter.withDefinition(sqrt(v), "sqrt($v)")
                     },
                 ),
             )
@@ -252,9 +243,9 @@ object BenchmarkWorkloads {
                         CustomFunctionParameter("y2", "Double"),
                     ),
                     executable = { _, _, args, _ ->
-                        val v = ((args[0] as DoubleValue).value + (args[2] as DoubleValue).value).roundToInt().toLong()
+                        val v = ((args[0] as Double) + (args[2] as Double)).roundToInt().toLong()
                         sink.record(v + 1L)
-                        UnitValue
+                        Unit
                     },
                 ),
             )
@@ -270,9 +261,9 @@ object BenchmarkWorkloads {
                         CustomFunctionParameter("d", "Double"),
                     ),
                     executable = { _, _, args, _ ->
-                        val v = ((args[0] as DoubleValue).value + (args[2] as DoubleValue).value).roundToInt().toLong()
+                        val v = ((args[0] as Double) + (args[2] as Double)).roundToInt().toLong()
                         sink.record(v + 2L)
-                        UnitValue
+                        Unit
                     },
                 ),
             )
@@ -284,9 +275,9 @@ object BenchmarkWorkloads {
                     returnType = "Unit",
                     parameterTypes = listOf(CustomFunctionParameter("depth", "Double")),
                     executable = { _, _, args, _ ->
-                        val v = (args[0] as DoubleValue).value.roundToInt().toLong()
+                        val v = (args[0] as Double).roundToInt().toLong()
                         sink.record(v + 3L)
-                        UnitValue
+                        Unit
                     },
                 ),
             )
@@ -303,8 +294,8 @@ object BenchmarkWorkloads {
                     CustomFunctionParameter("a", "Int"),
                     CustomFunctionParameter("b", "Int"),
                 ),
-                executable = { interpreter, _, args, _ ->
-                    IntValue((args[0] as IntValue).value + (args[1] as IntValue).value, interpreter.symbolTable())
+                executable = { _, _, args, _ ->
+                    (args[0] as Int) + (args[1] as Int)
                 },
             ),
         )
@@ -313,8 +304,8 @@ object BenchmarkWorkloads {
                 declaredName = "hostDouble",
                 receiver = "Int",
                 type = "Int",
-                getter = { interpreter, subject, _ ->
-                    IntValue((subject as IntValue).value * 2, interpreter.symbolTable())
+                getter = { _, subject, _ ->
+                    (subject as Int) * 2
                 },
             ),
         )
@@ -421,7 +412,7 @@ object BenchmarkWorkloads {
                     val delta = (step++ % 5) * 10.0
                     sink.reset()
                     interpreter.reset(mapOf(cadWidthPos to (80.0 + delta), cadThicknessPos to 6.0))
-                    val volume = (interpreter.eval() as DoubleValue).value.roundToInt()
+                    val volume = (interpreter.eval() as Double).roundToInt()
                     val expected = ((80.0 + delta) * 40.0 * 6.0).roundToInt()
                     check(volume == expected) { "reset-eval-cad expected $expected, got $volume" }
                     check(sink.count == 8) { "reset-eval-cad expected 8 geometry callbacks, got ${sink.count}" }
@@ -435,7 +426,7 @@ object BenchmarkWorkloads {
                 val interpreter = Interpreter(ast, env)
                 BenchCase("eval-numeric-loop", "eval-warm", fnv1a64Hex(numericLoopSource)) {
                     interpreter.reset()
-                    val res = (interpreter.eval() as IntValue).value
+                    val res = interpreter.eval() as Int
                     check(res == 9384) { "eval-numeric-loop expected 9384, got $res" }
                     res.toLong()
                 }
@@ -443,21 +434,21 @@ object BenchmarkWorkloads {
             BenchCaseSpec("prepared-library-reuse", "eval-warm", fnv1a64Hex(preparedProgramA + preparedProgramB)) {
                 val sharedLib = ExecutionEnvironment().apply { install(AllStdLibModules(outputToConsoleFunction = {})) }
                 val envA = sharedLib.forProgram(
-                    listOf(GlobalProperty(SourcePosition.NONE, "seed", "Int", false, getter = { IntValue(5, it.symbolTable()) })),
+                    listOf(GlobalProperty(SourcePosition.NONE, "seed", "Int", false, getter = { 5 })),
                 )
                 val astA = Parser(Lexer("a.kts", preparedProgramA)).script()
                 SemanticAnalyzer(astA, envA).analyze()
                 val envB = sharedLib.forProgram(
-                    listOf(GlobalProperty(SourcePosition.NONE, "seed", "Int", false, getter = { IntValue(7, it.symbolTable()) })),
+                    listOf(GlobalProperty(SourcePosition.NONE, "seed", "Int", false, getter = { 7 })),
                 )
                 val astB = Parser(Lexer("b.kts", preparedProgramB)).script()
                 SemanticAnalyzer(astB, envB).analyze()
                 val sharedRunner = Interpreter(astA, envA)
                 BenchCase("prepared-library-reuse", "eval-warm", fnv1a64Hex(preparedProgramA + preparedProgramB)) {
                     sharedRunner.reset(astA, envA)
-                    val a = (sharedRunner.eval() as IntValue).value
+                    val a = sharedRunner.eval() as Int
                     sharedRunner.reset(astB, envB)
-                    val b = (sharedRunner.eval() as IntValue).value
+                    val b = sharedRunner.eval() as Int
                     check(a == 480 && b == 710) { "prepared-library-reuse expected 480/710, got $a/$b" }
                     (a + b).toLong()
                 }
@@ -469,7 +460,7 @@ object BenchmarkWorkloads {
                 val interpreter = Interpreter(ast, env)
                 BenchCase("collections-pipeline", "eval-warm", fnv1a64Hex(collectionsPipelineSource)) {
                     interpreter.reset()
-                    val res = (interpreter.eval() as IntValue).value
+                    val res = interpreter.eval() as Int
                     check(res == 31804) { "collections-pipeline expected 31804, got $res" }
                     res.toLong()
                 }
@@ -481,7 +472,7 @@ object BenchmarkWorkloads {
                 val interpreter = Interpreter(ast, env)
                 BenchCase("host-calls", "eval-warm", fnv1a64Hex(hostCallsSource)) {
                     interpreter.reset()
-                    val res = (interpreter.eval() as IntValue).value
+                    val res = interpreter.eval() as Int
                     check(res == 94125) { "host-calls expected 94125, got $res" }
                     res.toLong()
                 }
@@ -493,7 +484,7 @@ object BenchmarkWorkloads {
                 val interpreter = Interpreter(ast, env)
                 BenchCase("storage-aliasing-closures", "eval-warm", fnv1a64Hex(storageAliasingClosuresSource)) {
                     interpreter.reset()
-                    val res = (interpreter.eval() as IntValue).value
+                    val res = interpreter.eval() as Int
                     check(res == 18480) { "storage-aliasing-closures expected 18480, got $res" }
                     res.toLong()
                 }

@@ -1,6 +1,5 @@
 package com.isycat.kotl.stdlib.range
 
-import com.isycat.kotl.model.ComparableRuntimeValue
 import com.isycat.kotl.model.DataType
 import com.isycat.kotl.model.DelegatedValue
 import com.isycat.kotl.model.ProvidedClassDefinition
@@ -8,7 +7,7 @@ import com.isycat.kotl.model.SourcePosition
 import com.isycat.kotl.model.SymbolTable
 import com.isycat.kotl.model.TypeParameter
 
-fun ClosedRangeValue(value: ClosedRange<ComparableRuntimeValue<Comparable<Any>, Any>>, valueType: DataType, symbolTable: SymbolTable)
+fun ClosedRangeValue(value: ClosedRange<Comparable<Any>>, valueType: DataType, symbolTable: SymbolTable)
     = DelegatedValue(value, ClosedRangeClass.clazz, listOf(valueType), symbolTable)
 
 object ClosedRangeClass {

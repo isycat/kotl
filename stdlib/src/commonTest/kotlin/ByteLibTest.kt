@@ -1,7 +1,4 @@
-import com.isycat.kotl.model.ByteValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.stdlib.ByteLibModule
 import com.isycat.kotl.stdlib.CollectionsLibModule
 import com.isycat.kotl.stdlib.IOLibModule
@@ -32,8 +29,8 @@ class ByteLibTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(4, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(3, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
+        assertEquals(4, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(3, (symbolTable.findPropertyByDeclaredName("c") as Int))
         assertEquals("31\n45\n12\n108\n", console.toString())
     }
 
@@ -73,7 +70,7 @@ class ByteLibTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals("abcABC123π_!\n^%#", (symbolTable.findPropertyByDeclaredName("s2") as StringValue).value)
+        assertEquals("abcABC123π_!\n^%#", (symbolTable.findPropertyByDeclaredName("s2") as String))
     }
 
     @Test
@@ -95,11 +92,11 @@ class ByteLibTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(4, (symbolTable.findPropertyByDeclaredName("size") as IntValue).value)
-        assertEquals(61, (symbolTable.findPropertyByDeclaredName("a") as ByteValue).value.toInt())
-        assertEquals(45, (symbolTable.findPropertyByDeclaredName("b") as ByteValue).value.toInt())
-        assertEquals(20, (symbolTable.findPropertyByDeclaredName("c") as ByteValue).value.toInt())
-        assertEquals(108, (symbolTable.findPropertyByDeclaredName("d") as ByteValue).value.toInt())
+        assertEquals(4, (symbolTable.findPropertyByDeclaredName("size") as Int))
+        assertEquals(61, (symbolTable.findPropertyByDeclaredName("a") as Byte).toInt())
+        assertEquals(45, (symbolTable.findPropertyByDeclaredName("b") as Byte).toInt())
+        assertEquals(20, (symbolTable.findPropertyByDeclaredName("c") as Byte).toInt())
+        assertEquals(108, (symbolTable.findPropertyByDeclaredName("d") as Byte).toInt())
     }
 
     @Test
@@ -137,7 +134,7 @@ class ByteLibTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(7, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(7, (symbolTable.findPropertyByDeclaredName("b") as Int))
         assertEquals("31\n45\n0\n-2\n-2\n127\n-2\n", console.toString())
     }
 }

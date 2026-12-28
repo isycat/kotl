@@ -1,9 +1,6 @@
 package com.isycat.kotl.test.interpreter
 
 import com.isycat.kotl.error.EvaluateTypeCastException
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.NullValue
-import com.isycat.kotl.model.StringValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -29,9 +26,9 @@ class AsOperatorTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals(12, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("y") as StringValue).value)
-        assertEquals(168, (symbolTable.findPropertyByDeclaredName("z") as IntValue).value)
+        assertEquals(12, (symbolTable.findPropertyByDeclaredName("x") as Int))
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("y") as String))
+        assertEquals(168, (symbolTable.findPropertyByDeclaredName("z") as Int))
     }
 
     @Test
@@ -88,9 +85,9 @@ class AsOperatorTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals(12, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("y") as StringValue).value)
-        assertEquals(168, (symbolTable.findPropertyByDeclaredName("z") as IntValue).value)
+        assertEquals(12, (symbolTable.findPropertyByDeclaredName("x") as Int))
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("y") as String))
+        assertEquals(168, (symbolTable.findPropertyByDeclaredName("z") as Int))
     }
 
     @Test
@@ -110,8 +107,8 @@ class AsOperatorTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertTrue(symbolTable.findPropertyByDeclaredName("x") is NullValue)
-        assertTrue(symbolTable.findPropertyByDeclaredName("y") is NullValue)
+        assertTrue(symbolTable.findPropertyByDeclaredName("x") == null)
+        assertTrue(symbolTable.findPropertyByDeclaredName("y") == null)
     }
 
     @Test
@@ -134,9 +131,9 @@ class AsOperatorTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertTrue(symbolTable.findPropertyByDeclaredName("x") is NullValue)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("y") as StringValue).value)
-        assertEquals(168, (symbolTable.findPropertyByDeclaredName("z") as IntValue).value)
+        assertTrue(symbolTable.findPropertyByDeclaredName("x") == null)
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("y") as String))
+        assertEquals(168, (symbolTable.findPropertyByDeclaredName("z") as Int))
     }
 
     @Test
@@ -154,6 +151,6 @@ class AsOperatorTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(4, symbolTable.propertyValues.size)
-        assertEquals(100, (symbolTable.findPropertyByDeclaredName("x") as IntValue).value)
+        assertEquals(100, (symbolTable.findPropertyByDeclaredName("x") as Int))
     }
 }

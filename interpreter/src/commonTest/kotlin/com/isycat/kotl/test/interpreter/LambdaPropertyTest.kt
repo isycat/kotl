@@ -1,13 +1,12 @@
 package com.isycat.kotl.test.interpreter
 
-import com.isycat.kotl.model.IntValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /** A class keeping a lambda in a property, generic or not, called as Kotlin calls it: `f(x)` inside, `box.f(x)` outside. */
 class LambdaPropertyTest {
     private fun ints(code: String, vararg names: String) = interpreter(code.trimIndent(), isDebug = false).also { it.eval() }
-        .symbolTable().let { table -> names.map { (table.findPropertyByDeclaredName(it) as IntValue).value } }
+        .symbolTable().let { table -> names.map { (table.findPropertyByDeclaredName(it) as Int) } }
 
     @Test
     fun aClassCallsTheLambdaItKeeps() {

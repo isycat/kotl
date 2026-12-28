@@ -5,9 +5,7 @@ import com.isycat.kotl.error.EvaluateRuntimeException
 import com.isycat.kotl.error.ExecutionLimitException
 import com.isycat.kotl.error.LimitKind
 import com.isycat.kotl.error.SemanticException
-import com.isycat.kotl.model.BooleanValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.SandboxPolicy
 import com.isycat.kotl.stdlib.AllStdLibModules
 import kotlin.test.Test
@@ -130,7 +128,7 @@ class SandboxSecurityTest {
         // Huge PrimitiveIterable range operations (previously OOMed via double ArrayList copy!)
         assertEquals(
             1,
-            (KotlInterpreter("range-first.kts", "(1..1_000_000_000).first()", env).eval() as IntValue).value,
+            (KotlInterpreter("range-first.kts", "(1..1_000_000_000).first()", env).eval() as Int),
         )
         assertEquals(
             LimitKind.HOST_WORK,
@@ -234,11 +232,11 @@ class SandboxSecurityTest {
                 a + b + xs.size + ys.size + bytes.size
             """.trimIndent(),
             env,
-        ).eval() as IntValue
+        ).eval() as Int
         val refRng = kotlin.random.Random(42)
         val expectedA = refRng.nextInt(100)
         val expectedB = listOf(10, 20, 30, 40).random(refRng)
-        assertEquals(expectedA + expectedB + 4 + 5 + 16, seededResult.value)
+        assertEquals(expectedA + expectedB + 4 + 5 + 16, seededResult)
 
         // Ambient Random works when explicitly enabled by policy.
         val ambientEnv = ExecutionEnvironment.trusted(
@@ -257,8 +255,8 @@ class SandboxSecurityTest {
                 x in 0 until 1000 && y in 0 until 1000
             """.trimIndent(),
             ambientEnv,
-        ).eval() as BooleanValue
-        assertEquals(true, ambientVal.value)
+        ).eval() as Boolean
+        assertEquals(true, ambientVal)
 
         // Precharged bulk Random operations fail BEFORE host allocation.
         assertFailsWith<ExecutionLimitException> {
@@ -312,7 +310,7 @@ class SandboxSecurityTest {
         }
         assertEquals(
             3,
-            (KotlInterpreter("no-rnd-ok.kts", "1 + 2", noRandomEnv).eval() as IntValue).value,
+            (KotlInterpreter("no-rnd-ok.kts", "1 + 2", noRandomEnv).eval() as Int),
         )
 
         // Excluding MutableList via classFilter automatically strips all stdlib signatures returning/taking MutableList.
@@ -326,7 +324,7 @@ class SandboxSecurityTest {
         // Unrelated immutable List operations continue working cleanly.
         assertEquals(
             6,
-            (KotlInterpreter("list-ok.kts", "listOf(1, 2, 3).sum()", noMutList).eval() as IntValue).value,
+            (KotlInterpreter("list-ok.kts", "listOf(1, 2, 3).sum()", noMutList).eval() as Int),
         )
     }
 
@@ -363,8 +361,8 @@ class SandboxSecurityTest {
                 xs.size + m.size
             """.trimIndent(),
             defaultEnv,
-        ).eval() as IntValue
-        assertEquals(5000, ok.value)
+        ).eval() as Int
+        assertEquals(5000, ok)
 
         // Tight maxCollectionLength must stop MutableMap.getOrPut immediately.
         val tightEnv = sandboxedStdlib({ maxCollectionLength = 20 })
@@ -494,8 +492,8 @@ class SandboxSecurityTest {
                 xs!![0]
             """.trimIndent(),
             env,
-        ).eval() as IntValue
-        assertEquals(10, flatOk.value)
+        ).eval() as Int
+        assertEquals(10, flatOk)
 
         // Unbounded Sequence chain must abort cleanly on EVALUATOR_DEPTH before host stack overflow.
         assertEquals(
@@ -530,8 +528,8 @@ class SandboxSecurityTest {
                 c.compare(1, 2)
             """.trimIndent(),
             env,
-        ).eval() as IntValue
-        assertTrue(flatRevCmp.value < 0)
+        ).eval() as Int
+        assertTrue(flatRevCmp < 0)
 
         assertEquals(
             LimitKind.EVALUATOR_DEPTH,

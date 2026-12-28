@@ -1,6 +1,5 @@
 package com.isycat.kotl.gradle
 
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.sourceindex.ApprovedModuleBundle
 import com.isycat.kotl.sourceindex.CompatibilityProfiles
 import com.isycat.kotl.sourceindex.ManifestHashes
@@ -181,7 +180,7 @@ class KotlGradlePluginFixturesTest {
             assertTrue(bundleFile.isFile, "Expected offline ApprovedModuleBundle to be emitted")
             val bundle = ApprovedModuleBundle.parse(bundleFile.readBytes())
             val interp = bundle.createInterpreter(CompatibilityProfiles.SANDBOX_V1, entryExpression = "runApp()")
-            assertEquals(42, (interp.eval() as IntValue).value)
+            assertEquals(42, interp.eval() as Int)
         }
     }
 
@@ -238,8 +237,8 @@ class KotlGradlePluginFixturesTest {
             assertFalse(provenance.contains("com.example:core:1.0.0"), "Conflict-loser 1.0.0 must not be selected")
 
             val bundle = ApprovedModuleBundle.parse(File(appDir, "build/kotl/checks/sandbox-v1/approved-bundle.yaml").readBytes())
-            val out = bundle.createInterpreter(CompatibilityProfiles.SANDBOX_V1, entryExpression = "answer()").eval() as IntValue
-            assertEquals(201, out.value)
+            val out = bundle.createInterpreter(CompatibilityProfiles.SANDBOX_V1, entryExpression = "answer()").eval() as Int
+            assertEquals(201, out)
         }
     }
 
@@ -272,7 +271,7 @@ class KotlGradlePluginFixturesTest {
             val consumerRes = KotlTestKitSupport.runSuccess(appDir, "checkKotlSandboxV1")
             assertEquals(TaskOutcome.SUCCESS, consumerRes.task(":checkKotlSandboxV1")?.outcome)
             val bundle = ApprovedModuleBundle.parse(File(appDir, "build/kotl/checks/sandbox-v1/approved-bundle.yaml").readBytes())
-            assertEquals(5, (bundle.createInterpreter(CompatibilityProfiles.SANDBOX_V1, "runClamp()").eval() as IntValue).value)
+            assertEquals(5, bundle.createInterpreter(CompatibilityProfiles.SANDBOX_V1, "runClamp()").eval() as Int)
 
             // Whole-library interpreter promise MUST fail!
             File(libDir, "settings.gradle.kts").writeText("rootProject.name = \"geometry\"\n", Charsets.UTF_8)

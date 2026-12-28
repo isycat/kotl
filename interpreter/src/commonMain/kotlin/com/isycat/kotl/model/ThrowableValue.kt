@@ -29,8 +29,8 @@ open class ThrowableValue(
                 CustomFunctionParameter("message", "String?", "null"),
                 CustomFunctionParameter("cause", "Throwable?", "null"),
             ),
-            constructInstance = { interpreter, callArguments, callPosition ->
-                val message = (callArguments[0] as? StringValue)?.value
+            constructInstance = { interpreter, callArguments, _ ->
+                val message = callArguments[0] as? String
                 val cause = callArguments[1] as? ThrowableValue
                 ThrowableValue(interpreter.symbolTable(), message, cause, interpreter.callStack.getStacktrace())
             },
@@ -43,8 +43,8 @@ open class ThrowableValue(
                 typeParameters = emptyList(),
                 receiver = "Throwable",
                 type = "String?",
-                getter = { interpreter, receiver, typeArgs ->
-                    (receiver as ThrowableValue).message?.let { StringValue(it, interpreter.symbolTable()) } ?: NullValue
+                getter = { _, receiver, _ ->
+                    (receiver as ThrowableValue).message
                 },
             ),
             ExtensionProperty(
@@ -52,8 +52,8 @@ open class ThrowableValue(
                 typeParameters = emptyList(),
                 receiver = "Throwable",
                 type = "Throwable?",
-                getter = { interpreter, receiver, typeArgs ->
-                    (receiver as ThrowableValue).cause ?: NullValue
+                getter = { _, receiver, _ ->
+                    (receiver as ThrowableValue).cause
                 },
             ),
             ExtensionProperty(
@@ -61,9 +61,9 @@ open class ThrowableValue(
                 typeParameters = emptyList(),
                 receiver = "Throwable",
                 type = "String",
-                getter = { interpreter, receiver, typeArgs ->
+                getter = { _, receiver, _ ->
                     val value = receiver as ThrowableValue
-                    StringValue(value.externalExceptionClassName ?: value.fullClassName, interpreter.symbolTable())
+                    value.externalExceptionClassName ?: value.fullClassName
                 },
             ),
         )
@@ -75,11 +75,11 @@ open class ThrowableValue(
                 functionName = "stackTraceToString",
                 returnType = "String",
                 parameterTypes = emptyList(),
-                executable = { interpreter, receiver, args, typeArgs ->
+                executable = { interpreter, receiver, _, _ ->
                     val frames = (receiver as ThrowableValue).stacktrace
                     val chars = frames.sumOf { it.length.toLong() + 1L }
                     interpreter.chargeAllocation(chars, 2L, 40L)
-                    frames.joinToString("\n").let { StringValue(it, interpreter.symbolTable()) }
+                    frames.joinToString("\n")
                 },
             ),
         )
@@ -115,8 +115,8 @@ open class ExceptionValue(
                 CustomFunctionParameter("message", "String?", "null"),
                 CustomFunctionParameter("cause", "Throwable?", "null"),
             ),
-            constructInstance = { interpreter, callArguments, callPosition ->
-                val message = (callArguments[0] as? StringValue)?.value
+            constructInstance = { interpreter, callArguments, _ ->
+                val message = callArguments[0] as? String
                 val cause = callArguments[1] as? ThrowableValue
                 ExceptionValue(interpreter.symbolTable(), message, cause, interpreter.callStack.getStacktrace())
             },
@@ -150,8 +150,8 @@ class NullPointerExceptionValue(
                 CustomFunctionParameter("message", "String?", "null"),
                 CustomFunctionParameter("cause", "Throwable?", "null"),
             ),
-            constructInstance = { interpreter, callArguments, callPosition ->
-                val message = (callArguments[0] as? StringValue)?.value
+            constructInstance = { interpreter, callArguments, _ ->
+                val message = callArguments[0] as? String
                 val cause = callArguments[1] as? ThrowableValue
                 NullPointerExceptionValue(interpreter.symbolTable(), message, cause, interpreter.callStack.getStacktrace())
             },
@@ -185,8 +185,8 @@ class TypeCastExceptionValue(
                 CustomFunctionParameter("targetType", "String", null),
             ),
             constructInstance = { interpreter, callArguments, callPosition ->
-                val valueType = (callArguments[0] as StringValue).value
-                val targetType = (callArguments[1] as StringValue).value
+                val valueType = callArguments[0] as String
+                val targetType = callArguments[1] as String
                 interpreter.chargeAllocation(valueType.length.toLong() + targetType.length.toLong(), 2L, 80L, callPosition)
                 TypeCastExceptionValue(interpreter.symbolTable(), valueType, targetType, interpreter.callStack.getStacktrace())
             },

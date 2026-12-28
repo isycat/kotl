@@ -7,7 +7,6 @@ import com.isycat.kotl.model.DelegatedValue
 import com.isycat.kotl.model.ProvidedClassDefinition
 import com.isycat.kotl.model.SandboxDisposition
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.model.SymbolTable
 
 fun RegexValue(value: Regex, symbolTable: SymbolTable) : DelegatedValue<Regex>
@@ -27,7 +26,7 @@ object RegexClass {
         isInstanceCreationAllowed = true,
         primaryConstructorParameters = listOf(CustomFunctionParameter("value", "String")),
         constructInstance = { interpreter, callArguments, callPosition ->
-            RegexValue(Regex((callArguments[0] as StringValue).value), interpreter.symbolTable())
+            RegexValue(Regex(callArguments[0] as String), interpreter.symbolTable())
         },
         position = SourcePosition("Regex", 1, 1),
     ).withContract(REGEX_CONTRACT)

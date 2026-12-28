@@ -3,13 +3,12 @@ package com.isycat.kotl.stdlib.collections
 import com.isycat.kotl.model.DataType
 import com.isycat.kotl.model.DelegatedValue
 import com.isycat.kotl.model.ProvidedClassDefinition
-import com.isycat.kotl.model.RuntimeValue
 import com.isycat.kotl.model.SourcePosition
 import com.isycat.kotl.model.SymbolTable
 import com.isycat.kotl.model.TypeParameter
 
-fun MutableMapValue(value: MutableMap<RuntimeValue, RuntimeValue>, keyType: DataType, valueType: DataType, symbolTable: SymbolTable)
-    = DelegatedValue<MutableMap<RuntimeValue, RuntimeValue>>(value, MutableMapClass.clazz, listOf(keyType, valueType), symbolTable)
+fun MutableMapValue(value: MutableMap<Any?, Any?>, keyType: DataType, valueType: DataType, symbolTable: SymbolTable)
+    = DelegatedValue<MutableMap<Any?, Any?>>(value, MutableMapClass.clazz, listOf(keyType, valueType), symbolTable)
 
 object MutableMapClass {
     val clazz = ProvidedClassDefinition(

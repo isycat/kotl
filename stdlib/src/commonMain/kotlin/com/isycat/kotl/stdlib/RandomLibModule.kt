@@ -6,44 +6,26 @@ import com.isycat.kotl.error.LimitKind
 import com.isycat.kotl.model.AnyType
 import com.isycat.kotl.model.BindingContract
 import com.isycat.kotl.model.BindingEffect
-import com.isycat.kotl.model.BooleanValue
-import com.isycat.kotl.model.ByteValue
-import com.isycat.kotl.model.CharValue
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
-import com.isycat.kotl.model.DataType
 import com.isycat.kotl.model.DelegatedValue
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.ExtensionProperty
-import com.isycat.kotl.model.FloatValue
 import com.isycat.kotl.model.FunctionModifier
 import com.isycat.kotl.model.GlobalProperty
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.KotlinValueHolder
 import com.isycat.kotl.model.LibraryModule
 import com.isycat.kotl.model.ListValue
-import com.isycat.kotl.model.LongValue
-import com.isycat.kotl.model.NullValue
 import com.isycat.kotl.model.ProvidedClassDefinition
-import com.isycat.kotl.model.RuntimeValue
 import com.isycat.kotl.model.SandboxDisposition
-import com.isycat.kotl.model.ShortValue
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.model.SymbolTable
 import com.isycat.kotl.model.TypeParameter
-import com.isycat.kotl.model.UByteValue
-import com.isycat.kotl.model.UIntValue
-import com.isycat.kotl.model.ULongValue
-import com.isycat.kotl.model.UShortValue
-import com.isycat.kotl.model.UnitValue
 import com.isycat.kotl.stdlib.array.UByteArrayStorage
 import com.isycat.kotl.stdlib.array.UByteArrayValue
 import com.isycat.kotl.stdlib.array.UIntArrayStorage
 import com.isycat.kotl.stdlib.array.ULongArrayStorage
 import com.isycat.kotl.stdlib.array.UShortArrayStorage
 import com.isycat.kotl.stdlib.byte.ByteArrayValue
-import com.isycat.kotl.util.wrapPrimitiveValueAsRuntimeValue
 import kotlin.random.Random
 import kotlin.random.nextInt
 import kotlin.random.nextLong
@@ -102,10 +84,10 @@ object RandomClass {
                 returnType = "Boolean",
                 modifiers = setOf(FunctionModifier.override),
                 parameterTypes = listOf(CustomFunctionParameter(name = "other", type = "Any?")),
-                executable = { interpreter, receiver, args, _ ->
+                executable = { _, receiver, args, _ ->
                     val a = (receiver as KotlinValueHolder<*>).value as RandomStorage
                     val b = (args[0] as? KotlinValueHolder<*>)?.value as? RandomStorage
-                    BooleanValue(b != null && a.rng === b.rng, interpreter.symbolTable())
+                    b != null && a.rng === b.rng
                 },
             ),
             CustomFunctionDefinition(
@@ -115,9 +97,9 @@ object RandomClass {
                 returnType = "Int",
                 modifiers = setOf(FunctionModifier.override),
                 parameterTypes = emptyList(),
-                executable = { interpreter, receiver, _, _ ->
+                executable = { _, receiver, _, _ ->
                     val s = (receiver as KotlinValueHolder<*>).value as RandomStorage
-                    IntValue(s.rng.hashCode(), interpreter.symbolTable())
+                    s.rng.hashCode()
                 },
             ),
         ),
@@ -153,7 +135,7 @@ class RandomLibModule : LibraryModule("Random") {
         }
     }
 
-    private fun unwrapRandom(interpreter: Interpreter, value: RuntimeValue?, op: String): Random {
+    private fun unwrapRandom(interpreter: Interpreter, value: Any?, op: String): Random {
         val storage = (value as KotlinValueHolder<*>).value as RandomStorage
         if (storage.isAmbient || storage.rng === Random.Default) {
             checkAmbientAllowed(interpreter, op)
@@ -253,7 +235,7 @@ class RandomLibModule : LibraryModule("Random") {
     private fun buildRandomOperations(
         receiverType: String,
         isAmbient: Boolean,
-        resolveRng: (Interpreter, RuntimeValue?, String) -> Random,
+        resolveRng: (Interpreter, Any?, String) -> Random,
     ): List<CustomFunctionDefinition> {
         fun wrap(opName: String, def: CustomFunctionDefinition): CustomFunctionDefinition =
             if (isAmbient) def.withContract(ambientContract(opName)) else def
@@ -268,7 +250,7 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = listOf(CustomFunctionParameter("bitCount", "Int")),
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextBits")
-                        IntValue(rng.nextBits((args[0] as IntValue).value), interpreter.symbolTable())
+                        rng.nextBits(args[0] as Int)
                     },
                     position = RANDOM_POS,
                 ),
@@ -282,7 +264,7 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = emptyList(),
                     executable = { interpreter, receiver, _, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextInt")
-                        IntValue(rng.nextInt(), interpreter.symbolTable())
+                        rng.nextInt()
                     },
                     position = RANDOM_POS,
                 ),
@@ -296,7 +278,7 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = listOf(CustomFunctionParameter("until", "Int")),
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextInt")
-                        IntValue(rng.nextInt((args[0] as IntValue).value), interpreter.symbolTable())
+                        rng.nextInt(args[0] as Int)
                     },
                     position = RANDOM_POS,
                 ),
@@ -313,10 +295,7 @@ class RandomLibModule : LibraryModule("Random") {
                     ),
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextInt")
-                        IntValue(
-                            rng.nextInt((args[0] as IntValue).value, (args[1] as IntValue).value),
-                            interpreter.symbolTable(),
-                        )
+                        rng.nextInt(args[0] as Int, args[1] as Int)
                     },
                     position = RANDOM_POS,
                 ),
@@ -331,7 +310,7 @@ class RandomLibModule : LibraryModule("Random") {
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextInt")
                         val range = (args[0] as KotlinValueHolder<*>).value as IntRange
-                        IntValue(rng.nextInt(range), interpreter.symbolTable())
+                        rng.nextInt(range)
                     },
                     position = RANDOM_POS,
                 ),
@@ -345,7 +324,7 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = emptyList(),
                     executable = { interpreter, receiver, _, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextLong")
-                        LongValue(rng.nextLong(), interpreter.symbolTable())
+                        rng.nextLong()
                     },
                     position = RANDOM_POS,
                 ),
@@ -359,7 +338,7 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = listOf(CustomFunctionParameter("until", "Long")),
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextLong")
-                        LongValue(rng.nextLong((args[0] as LongValue).value), interpreter.symbolTable())
+                        rng.nextLong(args[0] as Long)
                     },
                     position = RANDOM_POS,
                 ),
@@ -376,10 +355,7 @@ class RandomLibModule : LibraryModule("Random") {
                     ),
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextLong")
-                        LongValue(
-                            rng.nextLong((args[0] as LongValue).value, (args[1] as LongValue).value),
-                            interpreter.symbolTable(),
-                        )
+                        rng.nextLong(args[0] as Long, args[1] as Long)
                     },
                     position = RANDOM_POS,
                 ),
@@ -394,7 +370,7 @@ class RandomLibModule : LibraryModule("Random") {
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextLong")
                         val range = (args[0] as KotlinValueHolder<*>).value as LongRange
-                        LongValue(rng.nextLong(range), interpreter.symbolTable())
+                        rng.nextLong(range)
                     },
                     position = RANDOM_POS,
                 ),
@@ -408,7 +384,7 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = emptyList(),
                     executable = { interpreter, receiver, _, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextBoolean")
-                        BooleanValue(rng.nextBoolean(), interpreter.symbolTable())
+                        rng.nextBoolean()
                     },
                     position = RANDOM_POS,
                 ),
@@ -422,7 +398,7 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = emptyList(),
                     executable = { interpreter, receiver, _, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextDouble")
-                        DoubleValue(rng.nextDouble(), interpreter.symbolTable())
+                        rng.nextDouble()
                     },
                     position = RANDOM_POS,
                 ),
@@ -436,7 +412,7 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = listOf(CustomFunctionParameter("until", "Double")),
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextDouble")
-                        DoubleValue(rng.nextDouble((args[0] as DoubleValue).value), interpreter.symbolTable())
+                        rng.nextDouble(args[0] as Double)
                     },
                     position = RANDOM_POS,
                 ),
@@ -453,10 +429,7 @@ class RandomLibModule : LibraryModule("Random") {
                     ),
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextDouble")
-                        DoubleValue(
-                            rng.nextDouble((args[0] as DoubleValue).value, (args[1] as DoubleValue).value),
-                            interpreter.symbolTable(),
-                        )
+                        rng.nextDouble(args[0] as Double, args[1] as Double)
                     },
                     position = RANDOM_POS,
                 ),
@@ -470,7 +443,7 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = emptyList(),
                     executable = { interpreter, receiver, _, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextFloat")
-                        FloatValue(rng.nextFloat(), interpreter.symbolTable())
+                        rng.nextFloat()
                     },
                     position = RANDOM_POS,
                 ),
@@ -484,7 +457,7 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = listOf(CustomFunctionParameter("size", "Int")),
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextBytes")
-                        val size = (args[0] as IntValue).value
+                        val size = args[0] as Int
                         MeteredOps.prechargeByteArray(interpreter, size)
                         val bytes = ByteArray(size)
                         fillBytesMetered(interpreter, rng, bytes, 0, size)
@@ -507,8 +480,8 @@ class RandomLibModule : LibraryModule("Random") {
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextBytes")
                         val bytes = (args[0] as KotlinValueHolder<*>).value as ByteArray
-                        val fromIndex = (args[1] as IntValue).value
-                        val toIndex = (args[2] as IntValue).value
+                        val fromIndex = args[1] as Int
+                        val toIndex = args[2] as Int
                         checkByteRange(fromIndex, toIndex, bytes.size)
                         fillBytesMetered(interpreter, rng, bytes, fromIndex, toIndex)
                         args[0]
@@ -525,7 +498,7 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = emptyList(),
                     executable = { interpreter, receiver, _, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextUInt")
-                        UIntValue(rng.nextUInt(), interpreter.symbolTable())
+                        rng.nextUInt()
                     },
                     position = RANDOM_POS,
                 ),
@@ -539,7 +512,7 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = listOf(CustomFunctionParameter("until", "UInt")),
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextUInt")
-                        UIntValue(rng.nextUInt((args[0] as UIntValue).value), interpreter.symbolTable())
+                        rng.nextUInt(args[0] as UInt)
                     },
                     position = RANDOM_POS,
                 ),
@@ -556,10 +529,7 @@ class RandomLibModule : LibraryModule("Random") {
                     ),
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextUInt")
-                        UIntValue(
-                            rng.nextUInt((args[0] as UIntValue).value, (args[1] as UIntValue).value),
-                            interpreter.symbolTable(),
-                        )
+                        rng.nextUInt(args[0] as UInt, args[1] as UInt)
                     },
                     position = RANDOM_POS,
                 ),
@@ -573,7 +543,7 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = emptyList(),
                     executable = { interpreter, receiver, _, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextULong")
-                        ULongValue(rng.nextULong(), interpreter.symbolTable())
+                        rng.nextULong()
                     },
                     position = RANDOM_POS,
                 ),
@@ -587,7 +557,7 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = listOf(CustomFunctionParameter("until", "ULong")),
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextULong")
-                        ULongValue(rng.nextULong((args[0] as ULongValue).value), interpreter.symbolTable())
+                        rng.nextULong(args[0] as ULong)
                     },
                     position = RANDOM_POS,
                 ),
@@ -604,10 +574,7 @@ class RandomLibModule : LibraryModule("Random") {
                     ),
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextULong")
-                        ULongValue(
-                            rng.nextULong((args[0] as ULongValue).value, (args[1] as ULongValue).value),
-                            interpreter.symbolTable(),
-                        )
+                        rng.nextULong(args[0] as ULong, args[1] as ULong)
                     },
                     position = RANDOM_POS,
                 ),
@@ -621,7 +588,7 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = listOf(CustomFunctionParameter("size", "Int")),
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextUBytes")
-                        val size = (args[0] as IntValue).value
+                        val size = args[0] as Int
                         MeteredOps.prechargeByteArray(interpreter, size)
                         val bytes = ByteArray(size)
                         fillBytesMetered(interpreter, rng, bytes, 0, size)
@@ -644,8 +611,8 @@ class RandomLibModule : LibraryModule("Random") {
                     executable = { interpreter, receiver, args, _ ->
                         val rng = resolveRng(interpreter, receiver, "nextUBytes")
                         val storage = (args[0] as KotlinValueHolder<*>).value as UByteArrayStorage
-                        val fromIndex = (args[1] as IntValue).value
-                        val toIndex = (args[2] as IntValue).value
+                        val fromIndex = args[1] as Int
+                        val toIndex = args[2] as Int
                         checkByteRange(fromIndex, toIndex, storage.data.size)
                         fillBytesMetered(interpreter, rng, storage.data, fromIndex, toIndex)
                         args[0]
@@ -660,7 +627,7 @@ class RandomLibModule : LibraryModule("Random") {
         arrayType: String,
         elemType: String,
         crossinline sizeOf: (S) -> Int,
-        crossinline getAt: (S, Int, SymbolTable) -> RuntimeValue,
+        crossinline getAt: (S, Int) -> Any?,
         crossinline swapAt: (S, Int, Int) -> Unit,
     ): List<CustomFunctionDefinition> = listOf(
         CustomFunctionDefinition(
@@ -673,7 +640,7 @@ class RandomLibModule : LibraryModule("Random") {
                 val rng = unwrapRandom(interpreter, args[0], "$arrayType.random")
                 val n = sizeOf(arr)
                 if (n == 0) throw NoSuchElementException("Array is empty.")
-                getAt(arr, rng.nextInt(n), interpreter.symbolTable())
+                getAt(arr, rng.nextInt(n))
             },
             position = RANDOM_POS,
         ),
@@ -686,7 +653,7 @@ class RandomLibModule : LibraryModule("Random") {
                 val arr = (receiver as KotlinValueHolder<*>).value as S
                 val n = sizeOf(arr)
                 val rng = unwrapRandom(interpreter, args[0], "$arrayType.randomOrNull")
-                if (n == 0) NullValue else getAt(arr, rng.nextInt(n), interpreter.symbolTable())
+                if (n == 0) null else getAt(arr, rng.nextInt(n))
             },
             position = RANDOM_POS,
         ),
@@ -699,7 +666,7 @@ class RandomLibModule : LibraryModule("Random") {
                 val arr = (receiver as KotlinValueHolder<*>).value as S
                 val rng = unwrapRandom(interpreter, args[0], "$arrayType.shuffle")
                 shuffleIndexedMetered(interpreter, sizeOf(arr), rng) { i, j -> swapAt(arr, i, j) }
-                UnitValue
+                Unit
             },
             position = RANDOM_POS,
         ),
@@ -732,7 +699,7 @@ class RandomLibModule : LibraryModule("Random") {
                 parameterTypes = listOf(CustomFunctionParameter("seed", "Int")),
                 executable = { interpreter, _, args, _ ->
                     interpreter.chargeAllocation(1L, 24L, 32L)
-                    RandomValue(Random((args[0] as IntValue).value), interpreter.symbolTable(), isAmbient = false)
+                    RandomValue(Random(args[0] as Int), interpreter.symbolTable(), isAmbient = false)
                 },
                 position = RANDOM_POS,
             ),
@@ -743,7 +710,7 @@ class RandomLibModule : LibraryModule("Random") {
                 parameterTypes = listOf(CustomFunctionParameter("seed", "Long")),
                 executable = { interpreter, _, args, _ ->
                     interpreter.chargeAllocation(1L, 24L, 32L)
-                    RandomValue(Random((args[0] as LongValue).value), interpreter.symbolTable(), isAmbient = false)
+                    RandomValue(Random(args[0] as Long), interpreter.symbolTable(), isAmbient = false)
                 },
                 position = RANDOM_POS,
             ),
@@ -773,11 +740,11 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = listOf(CustomFunctionParameter("random", "Random")),
                     executable = { interpreter, receiver, args, _ ->
                         @Suppress("UNCHECKED_CAST")
-                        val col = (receiver as KotlinValueHolder<*>).value as Collection<RuntimeValue>
+                        val col = (receiver as KotlinValueHolder<*>).value as Collection<Any?>
                         val rng = unwrapRandom(interpreter, args[0], "Collection.random")
                         if (col.isEmpty()) throw NoSuchElementException("Collection is empty.")
                         val idx = rng.nextInt(col.size)
-                        if (col is List<RuntimeValue>) {
+                        if (col is List<Any?>) {
                             col[idx]
                         } else {
                             if (interpreter.isMetered) interpreter.chargeHostWork(idx.toLong() + 1L)
@@ -794,13 +761,13 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = listOf(CustomFunctionParameter("random", "Random")),
                     executable = { interpreter, receiver, args, _ ->
                         @Suppress("UNCHECKED_CAST")
-                        val col = (receiver as KotlinValueHolder<*>).value as Collection<RuntimeValue>
+                        val col = (receiver as KotlinValueHolder<*>).value as Collection<Any?>
                         val rng = unwrapRandom(interpreter, args[0], "Collection.randomOrNull")
                         if (col.isEmpty()) {
-                            NullValue
+                            null
                         } else {
                             val idx = rng.nextInt(col.size)
-                            if (col is List<RuntimeValue>) {
+                            if (col is List<Any?>) {
                                 col[idx]
                             } else {
                                 if (interpreter.isMetered) interpreter.chargeHostWork(idx.toLong() + 1L)
@@ -818,10 +785,10 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = listOf(CustomFunctionParameter("random", "Random")),
                     executable = { interpreter, receiver, args, _ ->
                         @Suppress("UNCHECKED_CAST")
-                        val list = (receiver as KotlinValueHolder<*>).value as MutableList<RuntimeValue>
+                        val list = (receiver as KotlinValueHolder<*>).value as MutableList<Any?>
                         val rng = unwrapRandom(interpreter, args[0], "MutableList.shuffle")
                         shuffleListMetered(interpreter, list, rng)
-                        UnitValue
+                        Unit
                     },
                     position = RANDOM_POS,
                 ),
@@ -838,7 +805,7 @@ class RandomLibModule : LibraryModule("Random") {
                         MeteredOps.prechargeIterableMaterialize(interpreter, raw, elementBytes = 8L)
                         val knownCount = MeteredOps.knownIterableCount(raw)
                         val initialCap = knownCount?.coerceIn(0L, 65_536L)?.toInt() ?: 16
-                        val copy = ArrayList<RuntimeValue>(initialCap)
+                        val copy = ArrayList<Any?>(initialCap)
                         val st = interpreter.symbolTable()
                         if (interpreter.isMetered) {
                             var work = 0L
@@ -850,12 +817,12 @@ class RandomLibModule : LibraryModule("Random") {
                                 if (knownCount == null) {
                                     interpreter.chargeAllocationWithLength(copy.size.toLong() + 1L, 1L, 8L, 0L)
                                 }
-                                copy.add(if (elem is RuntimeValue) elem else wrapPrimitiveValueAsRuntimeValue(elem, elemType, st))
+                                copy.add(elem)
                             }
                             if (work > 0L) interpreter.chargeHostWork(work)
                         } else {
                             for (elem in raw) {
-                                copy.add(if (elem is RuntimeValue) elem else wrapPrimitiveValueAsRuntimeValue(elem, elemType, st))
+                                copy.add(elem)
                             }
                         }
                         shuffleListMetered(interpreter, copy, rng)
@@ -876,7 +843,7 @@ class RandomLibModule : LibraryModule("Random") {
                         MeteredOps.prechargeIterableMaterialize(interpreter, raw, elementBytes = 16L)
                         val knownCount = MeteredOps.knownIterableCount(raw)
                         val knownSize = knownCount?.coerceIn(0L, 65_536L)?.toInt() ?: 16
-                        val copy = ArrayList<RuntimeValue>(knownSize)
+                        val copy = ArrayList<Any?>(knownSize)
                         val st = interpreter.symbolTable()
                         if (interpreter.isMetered) {
                             var work = 0L
@@ -888,12 +855,12 @@ class RandomLibModule : LibraryModule("Random") {
                                 if (knownCount == null) {
                                     interpreter.chargeAllocationWithLength(copy.size.toLong() + 1L, 1L, 16L, 0L)
                                 }
-                                copy.add(wrapPrimitiveValueAsRuntimeValue(elem, elemType, st))
+                                copy.add(elem)
                             }
                             if (work > 0L) interpreter.chargeHostWork(work)
                         } else {
                             for (elem in raw) {
-                                copy.add(wrapPrimitiveValueAsRuntimeValue(elem, elemType, st))
+                                copy.add(elem)
                             }
                         }
                         shuffleListMetered(interpreter, copy, rng)
@@ -909,7 +876,7 @@ class RandomLibModule : LibraryModule("Random") {
                     executable = { interpreter, receiver, args, _ ->
                         val range = (receiver as KotlinValueHolder<*>).value as IntRange
                         val rng = unwrapRandom(interpreter, args[0], "IntRange.random")
-                        IntValue(range.random(rng), interpreter.symbolTable())
+                        range.random(rng)
                     },
                     position = RANDOM_POS,
                 ),
@@ -921,7 +888,7 @@ class RandomLibModule : LibraryModule("Random") {
                     executable = { interpreter, receiver, args, _ ->
                         val range = (receiver as KotlinValueHolder<*>).value as IntRange
                         val rng = unwrapRandom(interpreter, args[0], "IntRange.randomOrNull")
-                        range.randomOrNull(rng)?.let { IntValue(it, interpreter.symbolTable()) } ?: NullValue
+                        range.randomOrNull(rng)
                     },
                     position = RANDOM_POS,
                 ),
@@ -933,7 +900,7 @@ class RandomLibModule : LibraryModule("Random") {
                     executable = { interpreter, receiver, args, _ ->
                         val range = (receiver as KotlinValueHolder<*>).value as LongRange
                         val rng = unwrapRandom(interpreter, args[0], "LongRange.random")
-                        LongValue(range.random(rng), interpreter.symbolTable())
+                        range.random(rng)
                     },
                     position = RANDOM_POS,
                 ),
@@ -945,7 +912,7 @@ class RandomLibModule : LibraryModule("Random") {
                     executable = { interpreter, receiver, args, _ ->
                         val range = (receiver as KotlinValueHolder<*>).value as LongRange
                         val rng = unwrapRandom(interpreter, args[0], "LongRange.randomOrNull")
-                        range.randomOrNull(rng)?.let { LongValue(it, interpreter.symbolTable()) } ?: NullValue
+                        range.randomOrNull(rng)
                     },
                     position = RANDOM_POS,
                 ),
@@ -955,9 +922,9 @@ class RandomLibModule : LibraryModule("Random") {
                     returnType = "Char",
                     parameterTypes = listOf(CustomFunctionParameter("random", "Random")),
                     executable = { interpreter, receiver, args, _ ->
-                        val s = (receiver as StringValue).value
+                        val s = receiver as String
                         val rng = unwrapRandom(interpreter, args[0], "String.random")
-                        CharValue(s.random(rng), interpreter.symbolTable())
+                        s.random(rng)
                     },
                     position = RANDOM_POS,
                 ),
@@ -967,9 +934,9 @@ class RandomLibModule : LibraryModule("Random") {
                     returnType = "Char?",
                     parameterTypes = listOf(CustomFunctionParameter("random", "Random")),
                     executable = { interpreter, receiver, args, _ ->
-                        val s = (receiver as StringValue).value
+                        val s = receiver as String
                         val rng = unwrapRandom(interpreter, args[0], "String.randomOrNull")
-                        s.randomOrNull(rng)?.let { CharValue(it, interpreter.symbolTable()) } ?: NullValue
+                        s.randomOrNull(rng)
                     },
                     position = RANDOM_POS,
                 ),
@@ -981,7 +948,7 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = listOf(CustomFunctionParameter("random", "Random")),
                     executable = { interpreter, receiver, args, _ ->
                         @Suppress("UNCHECKED_CAST")
-                        val arr = (receiver as KotlinValueHolder<*>).value as Array<RuntimeValue>
+                        val arr = (receiver as KotlinValueHolder<*>).value as Array<Any?>
                         val rng = unwrapRandom(interpreter, args[0], "Array.random")
                         if (arr.isEmpty()) throw NoSuchElementException("Array is empty.")
                         arr[rng.nextInt(arr.size)]
@@ -996,9 +963,9 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = listOf(CustomFunctionParameter("random", "Random")),
                     executable = { interpreter, receiver, args, _ ->
                         @Suppress("UNCHECKED_CAST")
-                        val arr = (receiver as KotlinValueHolder<*>).value as Array<RuntimeValue>
+                        val arr = (receiver as KotlinValueHolder<*>).value as Array<Any?>
                         val rng = unwrapRandom(interpreter, args[0], "Array.randomOrNull")
-                        if (arr.isEmpty()) NullValue else arr[rng.nextInt(arr.size)]
+                        if (arr.isEmpty()) null else arr[rng.nextInt(arr.size)]
                     },
                     position = RANDOM_POS,
                 ),
@@ -1010,12 +977,12 @@ class RandomLibModule : LibraryModule("Random") {
                     parameterTypes = listOf(CustomFunctionParameter("random", "Random")),
                     executable = { interpreter, receiver, args, _ ->
                         @Suppress("UNCHECKED_CAST")
-                        val arr = (receiver as KotlinValueHolder<*>).value as Array<RuntimeValue>
+                        val arr = (receiver as KotlinValueHolder<*>).value as Array<Any?>
                         val rng = unwrapRandom(interpreter, args[0], "Array.shuffle")
                         shuffleIndexedMetered(interpreter, arr.size, rng) { i, j ->
                             val tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp
                         }
-                        UnitValue
+                        Unit
                     },
                     position = RANDOM_POS,
                 ),
@@ -1023,73 +990,73 @@ class RandomLibModule : LibraryModule("Random") {
             arrayRandomFunctions<ByteArray>(
                 "ByteArray", "Byte",
                 sizeOf = { it.size },
-                getAt = { a, i, st -> ByteValue(a[i], st) },
+                getAt = { a, i -> a[i] },
                 swapAt = { a, i, j -> val t = a[i]; a[i] = a[j]; a[j] = t },
             ) +
             arrayRandomFunctions<ShortArray>(
                 "ShortArray", "Short",
                 sizeOf = { it.size },
-                getAt = { a, i, st -> ShortValue(a[i], st) },
+                getAt = { a, i -> a[i] },
                 swapAt = { a, i, j -> val t = a[i]; a[i] = a[j]; a[j] = t },
             ) +
             arrayRandomFunctions<IntArray>(
                 "IntArray", "Int",
                 sizeOf = { it.size },
-                getAt = { a, i, st -> IntValue(a[i], st) },
+                getAt = { a, i -> a[i] },
                 swapAt = { a, i, j -> val t = a[i]; a[i] = a[j]; a[j] = t },
             ) +
             arrayRandomFunctions<LongArray>(
                 "LongArray", "Long",
                 sizeOf = { it.size },
-                getAt = { a, i, st -> LongValue(a[i], st) },
+                getAt = { a, i -> a[i] },
                 swapAt = { a, i, j -> val t = a[i]; a[i] = a[j]; a[j] = t },
             ) +
             arrayRandomFunctions<FloatArray>(
                 "FloatArray", "Float",
                 sizeOf = { it.size },
-                getAt = { a, i, st -> FloatValue(a[i], st) },
+                getAt = { a, i -> a[i] },
                 swapAt = { a, i, j -> val t = a[i]; a[i] = a[j]; a[j] = t },
             ) +
             arrayRandomFunctions<DoubleArray>(
                 "DoubleArray", "Double",
                 sizeOf = { it.size },
-                getAt = { a, i, st -> DoubleValue(a[i], st) },
+                getAt = { a, i -> a[i] },
                 swapAt = { a, i, j -> val t = a[i]; a[i] = a[j]; a[j] = t },
             ) +
             arrayRandomFunctions<BooleanArray>(
                 "BooleanArray", "Boolean",
                 sizeOf = { it.size },
-                getAt = { a, i, st -> BooleanValue(a[i], st) },
+                getAt = { a, i -> a[i] },
                 swapAt = { a, i, j -> val t = a[i]; a[i] = a[j]; a[j] = t },
             ) +
             arrayRandomFunctions<CharArray>(
                 "CharArray", "Char",
                 sizeOf = { it.size },
-                getAt = { a, i, st -> CharValue(a[i], st) },
+                getAt = { a, i -> a[i] },
                 swapAt = { a, i, j -> val t = a[i]; a[i] = a[j]; a[j] = t },
             ) +
             arrayRandomFunctions<UByteArrayStorage>(
                 "UByteArray", "UByte",
                 sizeOf = { it.data.size },
-                getAt = { a, i, st -> UByteValue(a.data[i].toUByte(), st) },
+                getAt = { a, i -> a.data[i].toUByte() },
                 swapAt = { a, i, j -> val t = a.data[i]; a.data[i] = a.data[j]; a.data[j] = t },
             ) +
             arrayRandomFunctions<UShortArrayStorage>(
                 "UShortArray", "UShort",
                 sizeOf = { it.data.size },
-                getAt = { a, i, st -> UShortValue(a.data[i].toUShort(), st) },
+                getAt = { a, i -> a.data[i].toUShort() },
                 swapAt = { a, i, j -> val t = a.data[i]; a.data[i] = a.data[j]; a.data[j] = t },
             ) +
             arrayRandomFunctions<UIntArrayStorage>(
                 "UIntArray", "UInt",
                 sizeOf = { it.data.size },
-                getAt = { a, i, st -> UIntValue(a.data[i].toUInt(), st) },
+                getAt = { a, i -> a.data[i].toUInt() },
                 swapAt = { a, i, j -> val t = a.data[i]; a.data[i] = a.data[j]; a.data[j] = t },
             ) +
             arrayRandomFunctions<ULongArrayStorage>(
                 "ULongArray", "ULong",
                 sizeOf = { it.data.size },
-                getAt = { a, i, st -> ULongValue(a.data[i].toULong(), st) },
+                getAt = { a, i -> a.data[i].toULong() },
                 swapAt = { a, i, j -> val t = a.data[i]; a.data[i] = a.data[j]; a.data[j] = t },
             )
 }

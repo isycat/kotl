@@ -1,8 +1,6 @@
 package com.isycat.kotl.test.interpreter
 
 import com.isycat.kotl.error.SemanticException
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.StringValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -14,7 +12,7 @@ class DestructuringTest {
     private fun run(code: String) = interpreter(code, isDebug = false).also { it.eval() }.symbolTable()
 
     private fun ints(code: String, vararg names: String) = run(code).let { table ->
-        names.map { (table.findPropertyByDeclaredName(it) as IntValue).value }
+        names.map { (table.findPropertyByDeclaredName(it) as Int) }
     }
 
     @Test
@@ -47,8 +45,8 @@ class DestructuringTest {
             for ((k, _) in list("a" to 1, "b" to 2)) { keys += k }
         """.trimIndent()
         val table = run(code)
-        assertEquals(20 + 60, (table.findPropertyByDeclaredName("total") as IntValue).value)
-        assertEquals("ab", (table.findPropertyByDeclaredName("keys") as StringValue).value)
+        assertEquals(20 + 60, (table.findPropertyByDeclaredName("total") as Int))
+        assertEquals("ab", (table.findPropertyByDeclaredName("keys") as String))
     }
 
     @Test

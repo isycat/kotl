@@ -1,6 +1,5 @@
 package com.isycat.kotl.test.interpreter
 
-import com.isycat.kotl.model.IntValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -31,8 +30,8 @@ class InterfaceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(24, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(36, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(24, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(36, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -62,8 +61,8 @@ class InterfaceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(25, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(37, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(25, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(37, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -86,8 +85,8 @@ class InterfaceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(25, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(37, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(25, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(37, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -117,8 +116,8 @@ class InterfaceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(24, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(36, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(24, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(36, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -147,9 +146,9 @@ class InterfaceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(4, symbolTable.propertyValues.size)
-        assertEquals(24, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(20, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(29, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
+        assertEquals(24, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(20, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(29, (symbolTable.findPropertyByDeclaredName("c") as Int))
     }
 
     @Test
@@ -179,9 +178,9 @@ class InterfaceTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(5, symbolTable.propertyValues.size)
-        assertEquals(24, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(24, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(20, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(29, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
+        assertEquals(24, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(24, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(20, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(29, (symbolTable.findPropertyByDeclaredName("d") as Int))
     }
 }

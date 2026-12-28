@@ -24,7 +24,7 @@ class CoreLibModule : AbstractCoreLibModule() {
             executable = { interpreter, receiver, args, typeArgs ->
                 val block = args[0] as LambdaValue
                 block.execute(arrayOf(receiver))
-                receiver!!
+                receiver
             },
             position = SourcePosition(name, 1, 1),
         ),
@@ -36,8 +36,8 @@ class CoreLibModule : AbstractCoreLibModule() {
             parameterTypes = listOf(CustomFunctionParameter("block", "T.() -> Unit")),
             executable = { interpreter, receiver, args, typeArgs ->
                 val block = args[0] as LambdaValue
-                block.execute(arguments = emptyArray(), receiver = receiver!!)
-                receiver!!
+                block.execute(arguments = emptyArray(), receiver = receiver)
+                receiver
             },
             position = SourcePosition(name, 1, 1),
         ),
@@ -67,7 +67,7 @@ class CoreLibModule : AbstractCoreLibModule() {
             parameterTypes = listOf(CustomFunctionParameter("block", "T.() -> R")),
             executable = { interpreter, receiver, args, typeArgs ->
                 val block = args[0] as LambdaValue
-                block.execute(arguments = emptyArray(), receiver = receiver!!)
+                block.execute(arguments = emptyArray(), receiver = receiver)
             },
             position = SourcePosition(name, 1, 1),
         ),

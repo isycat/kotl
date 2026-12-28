@@ -1,17 +1,9 @@
 package com.isycat.kotl.compiler
 
-import com.isycat.kotl.model.BooleanValue
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.LongValue
-import com.isycat.kotl.model.NullValue
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
-import com.isycat.kotl.model.UIntValue
-import com.isycat.kotl.model.ULongValue
-import com.isycat.kotl.model.UnitValue
 
 /**
  * Registers allowlisted [IntrinsicContract] signatures and Phase 7 bounded callback/collection
@@ -37,17 +29,16 @@ object IntrinsicDeclarations {
                     parameterTypes = contract.paramTypes.mapIndexed { idx, t ->
                         CustomFunctionParameter(contract.paramNames[idx], kotlinTypeName(t))
                     },
-                    executable = { interpreter, _, _, _ ->
-                        val st = interpreter.symbolTable()
+                    executable = { _, _, _, _ ->
                         when (contract.returnType) {
-                            IrType.I32 -> IntValue(0, st)
-                            IrType.I64 -> LongValue(0L, st)
-                            IrType.U32 -> UIntValue(0u, st)
-                            IrType.U64 -> ULongValue(0uL, st)
-                            IrType.BOOL -> BooleanValue(false, st)
-                            is IrType.StrView -> StringValue("", st)
-                            is IrType.Nullable -> NullValue
-                            IrType.UNIT, IrType.VOID -> UnitValue
+                            IrType.I32 -> 0
+                            IrType.I64 -> 0L
+                            IrType.U32 -> 0u
+                            IrType.U64 -> 0uL
+                            IrType.BOOL -> false
+                            is IrType.StrView -> ""
+                            is IrType.Nullable -> null
+                            IrType.UNIT, IrType.VOID -> Unit
                             is IrType.IntArray,
                             is IrType.StructVal,
                             is IrType.StructRef,
@@ -76,7 +67,7 @@ object IntrinsicDeclarations {
                 functionName = "registerHandler",
                 returnType = "Unit",
                 parameterTypes = listOf(CustomFunctionParameter("handler", "() -> Unit")),
-                executable = { _, _, _, _ -> UnitValue },
+                executable = { _, _, _, _ -> Unit },
             )
         )
         env.registerFunction(
@@ -86,7 +77,7 @@ object IntrinsicDeclarations {
                 functionName = "dispatchHandler",
                 returnType = "Unit",
                 parameterTypes = emptyList(),
-                executable = { _, _, _, _ -> UnitValue },
+                executable = { _, _, _, _ -> Unit },
             )
         )
         env.registerFunction(
@@ -96,7 +87,7 @@ object IntrinsicDeclarations {
                 functionName = "clearHandler",
                 returnType = "Unit",
                 parameterTypes = emptyList(),
-                executable = { _, _, _, _ -> UnitValue },
+                executable = { _, _, _, _ -> Unit },
             )
         )
         env.registerFunction(

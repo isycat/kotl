@@ -6,7 +6,6 @@ import com.isycat.kotl.Parser
 import com.isycat.kotl.SemanticAnalyzer
 import com.isycat.kotl.lexer.Lexer
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 

@@ -1,16 +1,8 @@
 import com.isycat.kotl.error.EvaluateRuntimeException
 import com.isycat.kotl.error.ExecutionLimitException
 import com.isycat.kotl.error.LimitKind
-import com.isycat.kotl.model.BooleanValue
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.FloatValue
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.LongValue
 import com.isycat.kotl.model.SandboxPolicy
-import com.isycat.kotl.model.StringValue
-import com.isycat.kotl.model.UIntValue
-import com.isycat.kotl.model.ULongValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 import com.isycat.kotl.tooling.v1.KotlFrontendV1
 import com.isycat.kotl.tooling.v1.SourceUnit
@@ -50,22 +42,22 @@ class Phase3NumbersAndArraysTest {
         """.trimIndent(), executionEnvironment = stdlibEnv())
         interp.eval()
         val st = interp.symbolTable()
-        assertEquals(Int.MIN_VALUE, (st.findPropertyByDeclaredName("iMin") as IntValue).value)
-        assertEquals(Int.MAX_VALUE, (st.findPropertyByDeclaredName("iMax") as IntValue).value)
-        assertEquals(Short.MAX_VALUE.toInt(), (st.findPropertyByDeclaredName("sMax") as IntValue).value)
-        assertEquals(UInt.MAX_VALUE, (st.findPropertyByDeclaredName("uMax") as UIntValue).value)
-        assertEquals(ULong.MAX_VALUE, (st.findPropertyByDeclaredName("ulMax") as ULongValue).value)
-        assertTrue((st.findPropertyByDeclaredName("fNan") as BooleanValue).value)
-        assertTrue((st.findPropertyByDeclaredName("fInf") as BooleanValue).value)
-        assertTrue((st.findPropertyByDeclaredName("fFin") as BooleanValue).value)
-        assertTrue((st.findPropertyByDeclaredName("dInf") as BooleanValue).value)
-        assertEquals(0x1234, (st.findPropertyByDeclaredName("conv1") as IntValue).value)
-        assertEquals(UInt.MAX_VALUE, (st.findPropertyByDeclaredName("conv2") as UIntValue).value)
-        assertEquals(255uL, (st.findPropertyByDeclaredName("conv3") as ULongValue).value)
-        assertEquals(16, (st.findPropertyByDeclaredName("dotShift") as IntValue).value)
-        assertEquals(-1, (st.findPropertyByDeclaredName("invZero") as IntValue).value)
-        assertEquals(UInt.MAX_VALUE, (st.findPropertyByDeclaredName("invUZero") as UIntValue).value)
-        assertEquals(65, (st.findPropertyByDeclaredName("chCode") as IntValue).value)
+        assertEquals(Int.MIN_VALUE, (st.findPropertyByDeclaredName("iMin") as Int))
+        assertEquals(Int.MAX_VALUE, (st.findPropertyByDeclaredName("iMax") as Int))
+        assertEquals(Short.MAX_VALUE.toInt(), (st.findPropertyByDeclaredName("sMax") as Int))
+        assertEquals(UInt.MAX_VALUE, (st.findPropertyByDeclaredName("uMax") as UInt))
+        assertEquals(ULong.MAX_VALUE, (st.findPropertyByDeclaredName("ulMax") as ULong))
+        assertTrue((st.findPropertyByDeclaredName("fNan") as Boolean))
+        assertTrue((st.findPropertyByDeclaredName("fInf") as Boolean))
+        assertTrue((st.findPropertyByDeclaredName("fFin") as Boolean))
+        assertTrue((st.findPropertyByDeclaredName("dInf") as Boolean))
+        assertEquals(0x1234, (st.findPropertyByDeclaredName("conv1") as Int))
+        assertEquals(UInt.MAX_VALUE, (st.findPropertyByDeclaredName("conv2") as UInt))
+        assertEquals(255uL, (st.findPropertyByDeclaredName("conv3") as ULong))
+        assertEquals(16, (st.findPropertyByDeclaredName("dotShift") as Int))
+        assertEquals(-1, (st.findPropertyByDeclaredName("invZero") as Int))
+        assertEquals(UInt.MAX_VALUE, (st.findPropertyByDeclaredName("invUZero") as UInt))
+        assertEquals(65, (st.findPropertyByDeclaredName("chCode") as Int))
     }
 
     @Test
@@ -100,17 +92,17 @@ class Phase3NumbersAndArraysTest {
         """.trimIndent(), executionEnvironment = stdlibEnv())
         interp.eval()
         val st = interp.symbolTable()
-        assertEquals("0,1,2,3,4", (st.findPropertyByDeclaredName("orderText") as StringValue).value)
-        assertTrue((st.findPropertyByDeclaredName("sameRef") as BooleanValue).value)
-        assertTrue((st.findPropertyByDeclaredName("eqAlias") as BooleanValue).value)
-        assertFalse((st.findPropertyByDeclaredName("eqCopy") as BooleanValue).value)
-        assertEquals(30, (st.findPropertyByDeclaredName("copyUnchanged") as IntValue).value)
-        assertEquals(999, (st.findPropertyByDeclaredName("aliasMutated") as IntValue).value)
-        assertTrue((st.findPropertyByDeclaredName("sameContent") as BooleanValue).value)
-        assertEquals("[0, 0, 0]", (st.findPropertyByDeclaredName("str") as StringValue).value)
-        assertEquals("[20, 30, 40]", (st.findPropertyByDeclaredName("sliced") as StringValue).value)
-        assertEquals("[0, 7, 7, 0]", (st.findPropertyByDeclaredName("filledStr") as StringValue).value)
-        assertEquals(8, (st.findPropertyByDeclaredName("countAbove") as IntValue).value)
+        assertEquals("0,1,2,3,4", (st.findPropertyByDeclaredName("orderText") as String))
+        assertTrue((st.findPropertyByDeclaredName("sameRef") as Boolean))
+        assertTrue((st.findPropertyByDeclaredName("eqAlias") as Boolean))
+        assertFalse((st.findPropertyByDeclaredName("eqCopy") as Boolean))
+        assertEquals(30, (st.findPropertyByDeclaredName("copyUnchanged") as Int))
+        assertEquals(999, (st.findPropertyByDeclaredName("aliasMutated") as Int))
+        assertTrue((st.findPropertyByDeclaredName("sameContent") as Boolean))
+        assertEquals("[0, 0, 0]", (st.findPropertyByDeclaredName("str") as String))
+        assertEquals("[20, 30, 40]", (st.findPropertyByDeclaredName("sliced") as String))
+        assertEquals("[0, 7, 7, 0]", (st.findPropertyByDeclaredName("filledStr") as String))
+        assertEquals(8, (st.findPropertyByDeclaredName("countAbove") as Int))
     }
 
     @Test
@@ -151,21 +143,21 @@ class Phase3NumbersAndArraysTest {
         """.trimIndent(), executionEnvironment = stdlibEnv())
         interp.eval()
         val st = interp.symbolTable()
-        assertEquals(3, (st.findPropertyByDeclaredName("baSum") as IntValue).value)
-        assertEquals(6, (st.findPropertyByDeclaredName("saSum") as IntValue).value)
-        assertEquals(21L, (st.findPropertyByDeclaredName("laSum") as LongValue).value)
-        assertEquals(4.0f, (st.findPropertyByDeclaredName("faSum") as FloatValue).value)
-        assertEquals(0.5, (st.findPropertyByDeclaredName("daSum") as DoubleValue).value)
-        assertEquals(2, (st.findPropertyByDeclaredName("boaCount") as IntValue).value)
-        assertEquals("[k, o, t, l]", (st.findPropertyByDeclaredName("caStr") as StringValue).value)
-        assertEquals(762u, (st.findPropertyByDeclaredName("ubaSum") as UIntValue).value)
-        assertEquals(30u, (st.findPropertyByDeclaredName("usaSum") as UIntValue).value)
-        assertEquals(6u, (st.findPropertyByDeclaredName("uiaSum") as UIntValue).value)
-        assertEquals(3uL, (st.findPropertyByDeclaredName("ulaSum") as ULongValue).value)
-        assertEquals("[a, b, c]", (st.findPropertyByDeclaredName("gaStr") as StringValue).value)
-        assertEquals("[null, mid, null]", (st.findPropertyByDeclaredName("nullsStr") as StringValue).value)
-        assertEquals(1, (st.findPropertyByDeclaredName("nonNullCount") as IntValue).value)
-        assertEquals(0, (st.findPropertyByDeclaredName("emptySize") as IntValue).value)
+        assertEquals(3, (st.findPropertyByDeclaredName("baSum") as Int))
+        assertEquals(6, (st.findPropertyByDeclaredName("saSum") as Int))
+        assertEquals(21L, (st.findPropertyByDeclaredName("laSum") as Long))
+        assertEquals(4.0f, (st.findPropertyByDeclaredName("faSum") as Float))
+        assertEquals(0.5, (st.findPropertyByDeclaredName("daSum") as Double))
+        assertEquals(2, (st.findPropertyByDeclaredName("boaCount") as Int))
+        assertEquals("[k, o, t, l]", (st.findPropertyByDeclaredName("caStr") as String))
+        assertEquals(762u, (st.findPropertyByDeclaredName("ubaSum") as UInt))
+        assertEquals(30u, (st.findPropertyByDeclaredName("usaSum") as UInt))
+        assertEquals(6u, (st.findPropertyByDeclaredName("uiaSum") as UInt))
+        assertEquals(3uL, (st.findPropertyByDeclaredName("ulaSum") as ULong))
+        assertEquals("[a, b, c]", (st.findPropertyByDeclaredName("gaStr") as String))
+        assertEquals("[null, mid, null]", (st.findPropertyByDeclaredName("nullsStr") as String))
+        assertEquals(1, (st.findPropertyByDeclaredName("nonNullCount") as Int))
+        assertEquals(0, (st.findPropertyByDeclaredName("emptySize") as Int))
     }
 
     @Test

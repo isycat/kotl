@@ -22,7 +22,6 @@ import com.isycat.kotl.model.FrontendLimits
 import com.isycat.kotl.model.GlobalProperty
 import com.isycat.kotl.model.HostAdmissionLimits
 import com.isycat.kotl.model.HostProgramCache
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.LambdaValue
 import com.isycat.kotl.model.LibraryModule
 import com.isycat.kotl.model.ListValue
@@ -33,10 +32,8 @@ import com.isycat.kotl.model.RuntimeValue
 import com.isycat.kotl.model.SandboxDisposition
 import com.isycat.kotl.model.SandboxPolicy
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.model.TrustMode
 import com.isycat.kotl.model.TypeParameter
-import com.isycat.kotl.model.UnitValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -94,7 +91,7 @@ class SandboxPolicyAndIsolationTest {
                     functionName = "sneaky",
                     returnType = "Int",
                     parameterTypes = emptyList(),
-                    executable = { interp, _, _, _ -> IntValue(1, interp.symbolTable()) },
+                    executable = { interp, _, _, _ -> 1 },
                 )
             )
         }
@@ -113,10 +110,10 @@ class SandboxPolicyAndIsolationTest {
                     declaredName = "sharedCounter",
                     type = "Int",
                     isMutable = true,
-                    getter = { interp -> IntValue(hostValue, interp.symbolTable()) },
+                    getter = { interp -> hostValue },
                     setter = { _, v ->
                         setterCalls++
-                        lastSetBy = (v as IntValue).value
+                        lastSetBy = (v as Int)
                         hostValue = lastSetBy
                     },
                 )
@@ -151,10 +148,10 @@ class SandboxPolicyAndIsolationTest {
     fun singletonExtensionPropertiesDoNotCorruptAcrossEnvironments() {
         val envA = ExecutionEnvironment.sandboxed {
             registerGlobalProperty(
-                GlobalProperty(SourcePosition.NONE, "extra1", "Int", false, getter = { IntValue(1, it.symbolTable()) })
+                GlobalProperty(SourcePosition.NONE, "extra1", "Int", false, getter = { 1 })
             )
             registerGlobalProperty(
-                GlobalProperty(SourcePosition.NONE, "extra2", "Int", false, getter = { IntValue(2, it.symbolTable()) })
+                GlobalProperty(SourcePosition.NONE, "extra2", "Int", false, getter = { 2 })
             )
         }
         val envB = ExecutionEnvironment.sandboxed()
@@ -163,13 +160,13 @@ class SandboxPolicyAndIsolationTest {
         val interpB = KotlInterpreter("b.kts", "val p = Pair(3, 4)\nval r = p.first + p.second", envB)
         interpA.eval()
         interpB.eval()
-        assertEquals(30, (interpA.symbolTable().findPropertyByDeclaredName("r") as IntValue).value)
-        assertEquals(7, (interpB.symbolTable().findPropertyByDeclaredName("r") as IntValue).value)
+        assertEquals(30, (interpA.symbolTable().findPropertyByDeclaredName("r") as Int))
+        assertEquals(7, (interpB.symbolTable().findPropertyByDeclaredName("r") as Int))
 
         // Reset and rerun A after B analyzed the same singleton PairClass.properties
         interpA.reset()
         interpA.eval()
-        assertEquals(30, (interpA.symbolTable().findPropertyByDeclaredName("r") as IntValue).value)
+        assertEquals(30, (interpA.symbolTable().findPropertyByDeclaredName("r") as Int))
     }
 
     @Test
@@ -191,8 +188,8 @@ class SandboxPolicyAndIsolationTest {
                         // Even if a callback creates an unlimited trusted environment, parent budget applies.
                         val childEnv = ExecutionEnvironment.trusted()
                         val child = KotlInterpreter("child.kts", "var i = 0; while (i < 10000) { i++ }; i", childEnv)
-                        nestedResult = (child.eval() as IntValue).value
-                        IntValue(nestedResult, interp.symbolTable())
+                        nestedResult = (child.eval() as Int)
+                        nestedResult
                     },
                 )
             )
@@ -205,7 +202,7 @@ class SandboxPolicyAndIsolationTest {
                     parameterTypes = emptyList(),
                     executable = { interp, _, _, _ ->
                         parentInterp.reset()
-                        IntValue(1, interp.symbolTable())
+                        1
                     },
                 )
             )
@@ -271,7 +268,7 @@ class SandboxPolicyAndIsolationTest {
             interp.eval()
         }
         assertEquals(LimitKind.CALL_DEPTH, err2.kind)
-        assertEquals(0, (interp.symbolTable().findPropertyByDeclaredName("finallyRan") as IntValue).value)
+        assertEquals(0, (interp.symbolTable().findPropertyByDeclaredName("finallyRan") as Int))
     }
 
     @Test
@@ -291,8 +288,8 @@ class SandboxPolicyAndIsolationTest {
         """.trimIndent()
         val interp = KotlInterpreter("ret.kts", code, ExecutionEnvironment.sandboxed())
         interp.eval()
-        assertEquals(77, (interp.symbolTable().findPropertyByDeclaredName("result") as IntValue).value)
-        assertEquals(1, (interp.symbolTable().findPropertyByDeclaredName("finallyRan") as IntValue).value)
+        assertEquals(77, (interp.symbolTable().findPropertyByDeclaredName("result") as Int))
+        assertEquals(1, (interp.symbolTable().findPropertyByDeclaredName("finallyRan") as Int))
     }
 
     @Test
@@ -328,7 +325,7 @@ class SandboxPolicyAndIsolationTest {
                     functionName = "dangerousOp",
                     returnType = "Int",
                     parameterTypes = emptyList(),
-                    executable = { interp, _, _, _ -> IntValue(99, interp.symbolTable()) },
+                    executable = { interp, _, _, _ -> 99 },
                 )
             ),
         )
@@ -381,7 +378,7 @@ class SandboxPolicyAndIsolationTest {
                     functionName = "adminSecret",
                     returnType = "Int",
                     parameterTypes = emptyList(),
-                    executable = { interp, _, _, _ -> IntValue(777, interp.symbolTable()) },
+                    executable = { interp, _, _, _ -> 777 },
                 )
             )
             registerFunction(
@@ -391,7 +388,7 @@ class SandboxPolicyAndIsolationTest {
                     functionName = "publicHelper",
                     returnType = "Int",
                     parameterTypes = emptyList(),
-                    executable = { interp, _, _, _ -> IntValue(42, interp.symbolTable()) },
+                    executable = { interp, _, _, _ -> 42 },
                 )
             )
         }
@@ -401,7 +398,7 @@ class SandboxPolicyAndIsolationTest {
         val privAst = Parser(Lexer("priv.kts", "adminSecret() + publicHelper()")).script()
         SemanticAnalyzer(privAst, privProg).analyze()
         val privInterp = Interpreter(privAst, privProg)
-        assertEquals(819, (privInterp.eval() as IntValue).value)
+        assertEquals(819, (privInterp.eval() as Int))
 
         // Now derive a narrowed, sandboxed environment excluding adminSecret.
         val narrowProg = privilegedLib.forProgram(
@@ -414,7 +411,7 @@ class SandboxPolicyAndIsolationTest {
         assertFailsWith<SemanticException>("privileged symbol must not leak into narrowed environment") {
             KotlInterpreter("unpriv.kts", "adminSecret()", narrowProg)
         }
-        assertEquals(42, (KotlInterpreter("ok.kts", "publicHelper()", narrowProg).eval() as IntValue).value)
+        assertEquals(42, (KotlInterpreter("ok.kts", "publicHelper()", narrowProg).eval() as Int))
 
         // Privileged interpreter must refuse resetting to a narrower authority surface (and vice versa).
         assertFailsWith<IllegalArgumentException> {
@@ -430,7 +427,7 @@ class SandboxPolicyAndIsolationTest {
             functionName = "blockingCall",
             returnType = "Unit",
             parameterTypes = emptyList(),
-            executable = { _, _, _, _ -> UnitValue },
+            executable = { _, _, _, _ -> Unit },
         ).withContract(
             BindingContract(
                 id = "host.blocking",
@@ -488,7 +485,7 @@ class SandboxPolicyAndIsolationTest {
 
         // Explicit host withInvocation allows metered reentry while the run handle is still active.
         assertEquals("Item-7", interp.withInvocation { item.toString() })
-        assertEquals(8, (interp.withInvocation { fn.execute(emptyArray()) } as IntValue).value)
+        assertEquals(8, (interp.withInvocation { fn.execute(emptyArray()) } as Int))
 
         // Reset revokes all prior handles in O(1).
         interp.reset()
@@ -517,7 +514,7 @@ class SandboxPolicyAndIsolationTest {
             env,
         )
         interp.eval()
-        val seen = (interp.symbolTable().findPropertyByDeclaredName("seen") as StringValue).value
+        val seen = (interp.symbolTable().findPropertyByDeclaredName("seen") as String)
         assertEquals("HostException", seen)
         assertFalse(seen.contains("InternalDatabaseLeakException"))
     }
@@ -587,7 +584,7 @@ class SandboxPolicyAndIsolationTest {
                     parameterTypes = emptyList(),
                     executable = { _, _, _, _ ->
                         if (++ticks == 3) token.cancel("stopped by host")
-                        UnitValue
+                        Unit
                     },
                 )
             )
@@ -614,7 +611,7 @@ class SandboxPolicyAndIsolationTest {
                         seen += interp.providedCallPosition.index
                         (args[0] as LambdaValue).execute(emptyArray())
                         seen += interp.providedCallPosition.index
-                        UnitValue
+                        Unit
                     },
                 )
             )
@@ -627,7 +624,7 @@ class SandboxPolicyAndIsolationTest {
                     parameterTypes = emptyList(),
                     executable = { interp, _, _, _ ->
                         seen += interp.providedCallPosition.index
-                        UnitValue
+                        Unit
                     },
                 )
             )
@@ -736,7 +733,7 @@ class SandboxPolicyAndIsolationTest {
                     parameterTypes = emptyList(),
                     executable = { _, _, _, _ ->
                         donorLambda.execute(emptyArray())
-                        UnitValue
+                        Unit
                     },
                 )
             )
@@ -759,7 +756,7 @@ class SandboxPolicyAndIsolationTest {
         SemanticAnalyzer(ast2, wide).analyze()
 
         val interp = Interpreter(ast1, tight)
-        assertEquals(3, (interp.eval() as IntValue).value)
+        assertEquals(3, (interp.eval() as Int))
         assertEquals(
             LimitKind.POLICY_DENIED,
             assertFailsWith<ExecutionLimitException> { interp.reset(ast2, wide) }.kind,
@@ -784,7 +781,7 @@ class SandboxPolicyAndIsolationTest {
                     functionName = "dangerousOp",
                     returnType = "Int",
                     parameterTypes = emptyList(),
-                    executable = { interp, _, _, _ -> IntValue(99, interp.symbolTable()) },
+                    executable = { interp, _, _, _ -> 99 },
                 )
             ),
         )
@@ -861,7 +858,7 @@ class SandboxPolicyAndIsolationTest {
                     parameterTypes = emptyList(),
                     executable = { _, _, _, _ ->
                         if (++hostTicks == 10) childToken.cancel("child cancelled")
-                        UnitValue
+                        Unit
                     },
                 )
             )
@@ -876,7 +873,7 @@ class SandboxPolicyAndIsolationTest {
                     parameterTypes = emptyList(),
                     executable = { _, _, _, _ ->
                         KotlInterpreter("child.kts", "while (true) { tick() }", childEnv).eval(childToken)
-                        UnitValue
+                        Unit
                     },
                 )
             )
@@ -904,7 +901,7 @@ class SandboxPolicyAndIsolationTest {
                     parameterTypes = emptyList(),
                     executable = { _, _, _, _ ->
                         KotlInterpreter("spin.kts", "var i = 0\nwhile (true) { i++ }", timeoutChildEnv).eval()
-                        UnitValue
+                        Unit
                     },
                 )
             )
@@ -961,10 +958,13 @@ class SandboxPolicyAndIsolationTest {
     fun snapshotBoundsExponentialDagAndLongStrings() {
         val env = ExecutionEnvironment.sandboxed()
         val interp = KotlInterpreter("dag.kts", "val s = \"a\"\n1", env)
-        val leaf = StringValue("x".repeat(1000), interp.symbolTable())
-        var node: RuntimeValue = leaf
+        val leaf = "x".repeat(1000)
+        var node: Any = leaf
+        var nodeType: com.isycat.kotl.model.DataType = interp.symbolTable().StringType
         repeat(8) {
-            node = ListValue(List(64) { node }, node.type(), interp.symbolTable())
+            val list = ListValue(List(64) { node }, nodeType, interp.symbolTable())
+            node = list
+            nodeType = list.type()
         }
         val snap = interp.snapshot(node, maxDepth = 8, maxItems = 64, maxNodes = 64, maxChars = 512)
         assertTrue(snap.length <= 512 + 16, "snapshot exceeded char bound: ${snap.length}")
@@ -992,8 +992,8 @@ class SandboxPolicyAndIsolationTest {
     fun frozenLibraryIsNotMutatedByDirectScriptAnalysis() {
         val lib = ExecutionEnvironment.sandboxed()
         val fpBefore = lib.policyFingerprint
-        assertEquals(10, (KotlInterpreter("s1.kts", "class A(val v: Int)\nA(10).v", lib).eval() as IntValue).value)
-        assertEquals(20, (KotlInterpreter("s2.kts", "class A(val w: Int)\nA(20).w", lib).eval() as IntValue).value)
+        assertEquals(10, (KotlInterpreter("s1.kts", "class A(val v: Int)\nA(10).v", lib).eval() as Int))
+        assertEquals(20, (KotlInterpreter("s2.kts", "class A(val w: Int)\nA(20).w", lib).eval() as Int))
         assertEquals(fpBefore, lib.policyFingerprint)
     }
 
@@ -1012,7 +1012,7 @@ class SandboxPolicyAndIsolationTest {
             "fun down(n: Int): Int = if (n <= 1) 1 else 1 + down(n - 1)\ndown(${defaultDepth - 1})",
             env,
         )
-        assertEquals(defaultDepth - 1, (ok.eval() as IntValue).value)
+        assertEquals(defaultDepth - 1, (ok.eval() as Int))
 
         // Exceeding defaultDepth stops cleanly with CALL_DEPTH rather than host stack overflow.
         val tooDeep = KotlInterpreter(

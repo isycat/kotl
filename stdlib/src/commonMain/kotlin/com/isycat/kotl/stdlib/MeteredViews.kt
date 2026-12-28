@@ -1,11 +1,9 @@
 package com.isycat.kotl.stdlib
 
 import com.isycat.kotl.Interpreter
+import com.isycat.kotl.model.kotlToString
 import com.isycat.kotl.error.ExecutionLimitException
 import com.isycat.kotl.error.LimitKind
-import com.isycat.kotl.model.DataType
-import com.isycat.kotl.model.RuntimeValue
-import com.isycat.kotl.util.wrapPrimitiveValueAsRuntimeValue
 
 /** Iterator wrapper charging host work per element read and checking abort/cancellation. */
 internal class MeteredIterator<T>(
@@ -98,31 +96,6 @@ internal class MeteredListView<T>(
     }
 }
 
-/** Lazy, zero-materialization metered view over a PrimitiveIterable (e.g. IntRange, LongRange). */
-internal class MeteredPrimitiveIterableView<T>(
-    internal val delegate: Iterable<*>,
-    private val elementType: DataType,
-    private val interpreter: Interpreter,
-    private val transform: (RuntimeValue) -> T,
-) : Iterable<T> {
-    override fun iterator(): Iterator<T> {
-        val it = delegate.iterator()
-        return object : Iterator<T> {
-            override fun hasNext(): Boolean {
-                interpreter.checkExecutionAllowed()
-                return it.hasNext()
-            }
-
-            override fun next(): T {
-                interpreter.chargeHostWork(1L)
-                val raw = it.next()
-                val wrapped = wrapPrimitiveValueAsRuntimeValue(raw, elementType, interpreter.symbolTable())
-                return transform(wrapped)
-            }
-        }
-    }
-}
-
 /**
  * Unified flat list view supporting arbitrary interleavings of `asReversed()` and `subList()`
  * in strictly constant depth = 1, preventing wrapper-stacking host StackOverflowError.
@@ -141,11 +114,11 @@ internal class FlatListSlice<T>(
 }
 
 internal class MeteredSequenceWrapper(
-    val delegate: Sequence<RuntimeValue>,
+    val delegate: Sequence<Any?>,
     val interpreter: Interpreter,
     val depth: Int,
-) : Sequence<RuntimeValue> {
-    override fun iterator(): Iterator<RuntimeValue> = MeteredIterator(delegate.iterator(), interpreter)
+) : Sequence<Any?> {
+    override fun iterator(): Iterator<Any?> = MeteredIterator(delegate.iterator(), interpreter)
 }
 
 internal fun <T> meterList(raw: List<*>, interpreter: Interpreter, transform: (Any?) -> T): List<T> =
@@ -161,14 +134,7 @@ internal fun <T> meterIterable(raw: Iterable<*>, interpreter: Interpreter, trans
         else -> MeteredIterableView(raw, interpreter, transform)
     }
 
-internal fun <T> meterPrimitiveIterable(
-    raw: Iterable<*>,
-    elementType: DataType,
-    interpreter: Interpreter,
-    transform: (RuntimeValue) -> T,
-): Iterable<T> = MeteredPrimitiveIterableView(raw, elementType, interpreter, transform)
-
-internal fun meteredSequence(raw: Sequence<RuntimeValue>, interpreter: Interpreter, depth: Int? = null): Sequence<RuntimeValue> {
+internal fun meteredSequence(raw: Sequence<Any?>, interpreter: Interpreter, depth: Int? = null): Sequence<Any?> {
     if (raw is MeteredSequenceWrapper && raw.interpreter === interpreter && depth == null) {
         return raw
     }
@@ -416,7 +382,6 @@ internal object MeteredOps {
             is MeteredListView<*> -> raw.delegate
             is MeteredCollectionView<*> -> raw.delegate
             is MeteredIterableView<*> -> raw.delegate
-            is MeteredPrimitiveIterableView<*> -> raw.delegate
             else -> raw
         }
         return when (target) {
@@ -511,7 +476,7 @@ internal object MeteredOps {
         transform: ((T) -> CharSequence)?,
     ): String {
         if (!interpreter.isMetered) {
-            return iterable.joinToString(separator, prefix, postfix, limit, truncated, transform)
+            return iterable.joinToString(separator, prefix, postfix, limit, truncated, transform ?: { kotlToString(it) })
         }
         val sb = StringBuilder()
         interpreter.chargeAllocation(0L, 2L, 40L)
@@ -528,7 +493,7 @@ internal object MeteredOps {
             interpreter.chargeHostWork(1L)
             if (++count > 1) appendChecked(separator)
             if (limit < 0 || count <= limit) {
-                val text: CharSequence = if (transform != null) transform(element) else element.toString()
+                val text: CharSequence = if (transform != null) transform(element) else kotlToString(element)
                 appendChecked(text)
             } else {
                 break

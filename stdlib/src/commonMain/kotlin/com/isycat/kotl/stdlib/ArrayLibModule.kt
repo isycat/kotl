@@ -1,38 +1,22 @@
 package com.isycat.kotl.stdlib
 
 import com.isycat.kotl.Interpreter
-import com.isycat.kotl.model.BooleanValue
-import com.isycat.kotl.model.ByteValue
-import com.isycat.kotl.model.CharValue
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
 import com.isycat.kotl.model.DataType
-import com.isycat.kotl.model.DelegatedValue
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.ExtensionProperty
-import com.isycat.kotl.model.FloatValue
 import com.isycat.kotl.model.FunctionModifier
 import com.isycat.kotl.model.GlobalProperty
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.IteratorValue
 import com.isycat.kotl.model.KotlinValueHolder
 import com.isycat.kotl.model.LambdaValue
 import com.isycat.kotl.model.LibraryModule
 import com.isycat.kotl.model.ListValue
-import com.isycat.kotl.model.LongValue
-import com.isycat.kotl.model.NullValue
 import com.isycat.kotl.model.ProvidedClassDefinition
-import com.isycat.kotl.model.RuntimeValue
-import com.isycat.kotl.model.ShortValue
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.model.SymbolTable
 import com.isycat.kotl.model.TypeParameter
-import com.isycat.kotl.model.UByteValue
-import com.isycat.kotl.model.UIntValue
-import com.isycat.kotl.model.ULongValue
-import com.isycat.kotl.model.UShortValue
-import com.isycat.kotl.model.UnitValue
+import com.isycat.kotl.model.kotlToString
 import com.isycat.kotl.stdlib.array.ArrayClass
 import com.isycat.kotl.stdlib.array.BooleanArrayClass
 import com.isycat.kotl.stdlib.array.BooleanArrayValue
@@ -107,11 +91,11 @@ private class PrimitiveArraySpec<S : Any>(
     val elemBytes: Long,
     val clazz: ProvidedClassDefinition,
     val elemDataType: (SymbolTable) -> DataType,
-    val wrapArray: (S, SymbolTable) -> RuntimeValue,
+    val wrapArray: (S, SymbolTable) -> Any?,
     val allocate: (Int) -> S,
     val sizeOf: (S) -> Int,
-    val getBoxed: (S, Int, SymbolTable) -> RuntimeValue,
-    val setBoxed: (S, Int, RuntimeValue) -> Unit,
+    val getBoxed: (S, Int) -> Any,
+    val setBoxed: (S, Int, Any?) -> Unit,
     val copyOf: (S, Int) -> S,
     val copyOfRange: (S, Int, Int) -> S,
     val contentEquals: (S, S) -> Boolean,
@@ -121,17 +105,17 @@ private class PrimitiveArraySpec<S : Any>(
     val sortDesc: ((S) -> Unit)? = null,
     val sortExtraAllocBytesPerElem: Long = 0L,
     val maxCharsPerElement: Long = 12L,
-    val elementEquals: ((S, Int, RuntimeValue) -> Boolean)? = null,
+    val elementEquals: ((S, Int, Any?) -> Boolean)? = null,
     val sumTypeName: String? = null,
-    val sumOf: ((S, SymbolTable) -> RuntimeValue)? = null,
+    val sumOf: ((S) -> Any)? = null,
     val averageOf: ((S) -> Double)? = null,
 ) {
     @Suppress("UNCHECKED_CAST")
-    private fun unwrap(rv: RuntimeValue): S = (rv as KotlinValueHolder<*>).value as S
+    private fun unwrap(rv: Any?): S = (rv as KotlinValueHolder<*>).value as S
 
     @Suppress("UNCHECKED_CAST")
-    private fun unwrapNullable(rv: RuntimeValue?): S? =
-        if (rv == null || rv === NullValue) null else (rv as KotlinValueHolder<*>).value as S
+    private fun unwrapNullable(rv: Any?): S? =
+        if (rv == null) null else (rv as KotlinValueHolder<*>).value as S
 
     private fun fn(
         receiver: String? = arrayTypeName,
@@ -140,7 +124,7 @@ private class PrimitiveArraySpec<S : Any>(
         params: List<CustomFunctionParameter> = emptyList(),
         typeParams: List<TypeParameter> = emptyList(),
         modifiers: Set<FunctionModifier> = emptySet(),
-        exec: (Interpreter, RuntimeValue?, List<RuntimeValue>, Map<String, DataType>) -> RuntimeValue,
+        exec: (Interpreter, Any?, List<Any?>, Map<String, DataType>) -> Any?,
     ) = CustomFunctionDefinition(
         receiverType = receiver,
         functionName = name,
@@ -157,13 +141,13 @@ private class PrimitiveArraySpec<S : Any>(
             declaredName = "size",
             receiver = arrayTypeName,
             type = "Int",
-            getter = { interpreter, recv, _ -> IntValue(sizeOf(unwrap(recv)), interpreter.symbolTable()) },
+            getter = { _, recv, _ -> sizeOf(unwrap(recv)) },
         ),
         ExtensionProperty(
             declaredName = "lastIndex",
             receiver = arrayTypeName,
             type = "Int",
-            getter = { interpreter, recv, _ -> IntValue(sizeOf(unwrap(recv)) - 1, interpreter.symbolTable()) },
+            getter = { _, recv, _ -> sizeOf(unwrap(recv)) - 1 },
         ),
         ExtensionProperty(
             declaredName = "indices",
@@ -181,7 +165,7 @@ private class PrimitiveArraySpec<S : Any>(
             returnType = arrayTypeName,
             params = listOf(CustomFunctionParameter("size", "Int")),
         ) { interpreter, _, args, _ ->
-            val size = (args[0] as IntValue).value
+            val size = args[0] as Int
             prechargeArrayInt(interpreter, arrayTypeName, size, elemBytes)
             wrapArray(allocate(size), interpreter.symbolTable())
         })
@@ -194,14 +178,14 @@ private class PrimitiveArraySpec<S : Any>(
                 CustomFunctionParameter("init", "(Int) -> $elemTypeName"),
             ),
         ) { interpreter, _, args, _ ->
-            val size = (args[0] as IntValue).value
+            val size = args[0] as Int
             val init = args[1] as LambdaValue
             prechargeArrayInt(interpreter, arrayTypeName, size, elemBytes)
             val arr = allocate(size)
             val st = interpreter.symbolTable()
             for (i in 0 until size) {
                 interpreter.chargeHostWork(1L)
-                setBoxed(arr, i, init.execute(arrayOf(IntValue(i, st))))
+                setBoxed(arr, i, init.execute(arrayOf(i)))
             }
             wrapArray(arr, st)
         })
@@ -213,7 +197,7 @@ private class PrimitiveArraySpec<S : Any>(
             params = listOf(CustomFunctionParameter("elements", elemTypeName, modifiers = setOf("vararg"))),
         ) { interpreter, _, args, _ ->
             @Suppress("UNCHECKED_CAST")
-            val elems = (args[0] as KotlinValueHolder<List<RuntimeValue>>).value
+            val elems = (args[0] as KotlinValueHolder<List<Any?>>).value
             prechargeArrayInt(interpreter, arrayTypeName, elems.size, elemBytes)
             val arr = allocate(elems.size)
             for (i in elems.indices) {
@@ -227,11 +211,11 @@ private class PrimitiveArraySpec<S : Any>(
             returnType = elemTypeName,
             params = listOf(CustomFunctionParameter("index", "Int")),
             modifiers = setOf(FunctionModifier.operator),
-        ) { interpreter, recv, args, _ ->
+        ) { _, recv, args, _ ->
             val arr = unwrap(recv!!)
-            val idx = (args[0] as IntValue).value
+            val idx = args[0] as Int
             checkBounds(idx, sizeOf(arr))
-            getBoxed(arr, idx, interpreter.symbolTable())
+            getBoxed(arr, idx)
         })
         add(fn(
             name = "set",
@@ -243,10 +227,10 @@ private class PrimitiveArraySpec<S : Any>(
             modifiers = setOf(FunctionModifier.operator),
         ) { _, recv, args, _ ->
             val arr = unwrap(recv!!)
-            val idx = (args[0] as IntValue).value
+            val idx = args[0] as Int
             checkBounds(idx, sizeOf(arr))
             setBoxed(arr, idx, args[1])
-            UnitValue
+            Unit
         })
         add(fn(
             name = "iterator",
@@ -257,18 +241,18 @@ private class PrimitiveArraySpec<S : Any>(
             val st = interpreter.symbolTable()
             val len = sizeOf(arr)
             val checkHandle = interpreter.captureActiveRunGuard()
-            val it = object : Iterator<RuntimeValue> {
+            val it = object : Iterator<Any?> {
                 var idx = 0
                 override fun hasNext(): Boolean {
                     checkHandle()
                     interpreter.checkExecutionAllowed()
                     return idx < len
                 }
-                override fun next(): RuntimeValue {
+                override fun next(): Any? {
                     checkHandle()
                     if (idx >= len) throw NoSuchElementException()
                     interpreter.chargeHostWork(1L)
-                    return getBoxed(arr, idx++, st)
+                    return getBoxed(arr, idx++)
                 }
             }
             IteratorValue(it, elemDataType(st), st)
@@ -283,16 +267,15 @@ private class PrimitiveArraySpec<S : Any>(
             val target = args[0]
             val len = sizeOf(arr)
             MeteredOps.prechargeLinearWork(interpreter, len)
-            val st = interpreter.symbolTable()
             var found = false
             for (i in 0 until len) {
-                val matched = elementEquals?.invoke(arr, i, target) ?: (getBoxed(arr, i, st) == target)
+                val matched = elementEquals?.invoke(arr, i, target) ?: (getBoxed(arr, i) == target)
                 if (matched) {
                     found = true
                     break
                 }
             }
-            BooleanValue(found, st)
+            found
         })
         add(fn(
             name = "plus",
@@ -322,11 +305,10 @@ private class PrimitiveArraySpec<S : Any>(
             prechargeArray(interpreter, arrayTypeName, total, elemBytes)
             MeteredOps.prechargeLinearWork(interpreter, lenA + lenB)
             val out = copyOf(a, total.toInt())
-            val st = interpreter.symbolTable()
             for (i in 0 until lenB) {
-                setBoxed(out, lenA + i, getBoxed(b, i, st))
+                setBoxed(out, lenA + i, getBoxed(b, i))
             }
-            wrapArray(out, st)
+            wrapArray(out, interpreter.symbolTable())
         })
         // Structural equality & formatting
         add(fn(
@@ -338,7 +320,7 @@ private class PrimitiveArraySpec<S : Any>(
         ) { interpreter, recv, args, _ ->
             val a = unwrapNullable(recv)
             val b = unwrapNullable(args[0])
-            val res = when {
+            when {
                 a === b -> true
                 a == null || b == null -> false
                 else -> {
@@ -346,7 +328,6 @@ private class PrimitiveArraySpec<S : Any>(
                     contentEquals(a, b)
                 }
             }
-            BooleanValue(res, interpreter.symbolTable())
         })
         add(fn(
             receiver = "$arrayTypeName?",
@@ -354,8 +335,7 @@ private class PrimitiveArraySpec<S : Any>(
             returnType = "String",
         ) { interpreter, recv, _, _ ->
             val arr = unwrapNullable(recv)
-            val st = interpreter.symbolTable()
-            if (arr == null) return@fn StringValue("null", st)
+            if (arr == null) return@fn "null"
             val len = sizeOf(arr)
             MeteredOps.prechargeLinearWork(interpreter, len)
             MeteredOps.prechargeStringChars(interpreter, len.toLong() * maxCharsPerElement + 2L)
@@ -366,7 +346,7 @@ private class PrimitiveArraySpec<S : Any>(
                 sb.append(elementString(arr, i))
             }
             sb.append(']')
-            StringValue(sb.toString(), st)
+            sb.toString()
         })
         add(fn(
             receiver = "$arrayTypeName?",
@@ -374,10 +354,9 @@ private class PrimitiveArraySpec<S : Any>(
             returnType = "Int",
         ) { interpreter, recv, _, _ ->
             val arr = unwrapNullable(recv)
-            val st = interpreter.symbolTable()
-            if (arr == null) return@fn IntValue(0, st)
+            if (arr == null) return@fn 0
             MeteredOps.prechargeLinearWork(interpreter, sizeOf(arr))
-            IntValue(contentHashCode(arr), st)
+            contentHashCode(arr)
         })
         // Copy / slice / fill / reverse
         add(fn(name = "copyOf", returnType = arrayTypeName) { interpreter, recv, _, _ ->
@@ -393,7 +372,7 @@ private class PrimitiveArraySpec<S : Any>(
             params = listOf(CustomFunctionParameter("newSize", "Int")),
         ) { interpreter, recv, args, _ ->
             val arr = unwrap(recv!!)
-            val newSize = (args[0] as IntValue).value
+            val newSize = args[0] as Int
             prechargeArrayInt(interpreter, arrayTypeName, newSize, elemBytes)
             MeteredOps.prechargeLinearWork(interpreter, newSize)
             wrapArray(copyOf(arr, newSize), interpreter.symbolTable())
@@ -407,8 +386,8 @@ private class PrimitiveArraySpec<S : Any>(
             ),
         ) { interpreter, recv, args, _ ->
             val arr = unwrap(recv!!)
-            val from = (args[0] as IntValue).value
-            val to = (args[1] as IntValue).value
+            val from = args[0] as Int
+            val to = args[1] as Int
             checkRange(from, to, sizeOf(arr))
             val len = to - from
             prechargeArrayInt(interpreter, arrayTypeName, len, elemBytes)
@@ -445,30 +424,29 @@ private class PrimitiveArraySpec<S : Any>(
         ) { interpreter, recv, args, _ ->
             val arr = unwrap(recv!!)
             val elem = args[0]
-            val from = (args[1] as IntValue).value
-            val to = (args[2] as IntValue).value
+            val from = args[1] as Int
+            val to = args[2] as Int
             checkRange(from, to, sizeOf(arr))
             MeteredOps.prechargeLinearWork(interpreter, to - from)
             for (i in from until to) {
                 setBoxed(arr, i, elem)
             }
-            UnitValue
+            Unit
         })
         add(fn(name = "reverse", returnType = "Unit") { interpreter, recv, _, _ ->
             val arr = unwrap(recv!!)
             val len = sizeOf(arr)
             MeteredOps.prechargeLinearWork(interpreter, len)
-            val st = interpreter.symbolTable()
             var lo = 0
             var hi = len - 1
             while (lo < hi) {
-                val tmp = getBoxed(arr, lo, st)
-                setBoxed(arr, lo, getBoxed(arr, hi, st))
+                val tmp = getBoxed(arr, lo)
+                setBoxed(arr, lo, getBoxed(arr, hi))
                 setBoxed(arr, hi, tmp)
                 lo++
                 hi--
             }
-            UnitValue
+            Unit
         })
         add(fn(name = "reversedArray", returnType = arrayTypeName) { interpreter, recv, _, _ ->
             val arr = unwrap(recv!!)
@@ -476,11 +454,10 @@ private class PrimitiveArraySpec<S : Any>(
             prechargeArrayInt(interpreter, arrayTypeName, len, elemBytes)
             MeteredOps.prechargeLinearWork(interpreter, len)
             val out = allocate(len)
-            val st = interpreter.symbolTable()
             for (i in 0 until len) {
-                setBoxed(out, len - 1 - i, getBoxed(arr, i, st))
+                setBoxed(out, len - 1 - i, getBoxed(arr, i))
             }
-            wrapArray(out, st)
+            wrapArray(out, interpreter.symbolTable())
         })
         if (sortAsc != null) {
             add(fn(name = "sort", returnType = "Unit") { interpreter, recv, _, _ ->
@@ -491,7 +468,7 @@ private class PrimitiveArraySpec<S : Any>(
                     interpreter.chargeAllocation(len.toLong(), sortExtraAllocBytesPerElem, 48L)
                 }
                 sortAsc(arr)
-                UnitValue
+                Unit
             })
             add(fn(name = "sortedArray", returnType = arrayTypeName) { interpreter, recv, _, _ ->
                 val arr = unwrap(recv!!)
@@ -515,7 +492,7 @@ private class PrimitiveArraySpec<S : Any>(
                     interpreter.chargeAllocation(len.toLong(), sortExtraAllocBytesPerElem, 48L)
                 }
                 sortDesc(arr)
-                UnitValue
+                Unit
             })
             add(fn(name = "sortedArrayDescending", returnType = arrayTypeName) { interpreter, recv, _, _ ->
                 val arr = unwrap(recv!!)
@@ -537,35 +514,35 @@ private class PrimitiveArraySpec<S : Any>(
             val len = sizeOf(arr)
             val checkHandle = interpreter.captureActiveRunGuard()
             val seq = Sequence {
-                object : Iterator<RuntimeValue> {
+                object : Iterator<Any?> {
                     var idx = 0
                     override fun hasNext(): Boolean {
                         checkHandle()
                         return idx < len
                     }
-                    override fun next(): RuntimeValue {
+                    override fun next(): Any? {
                         checkHandle()
                         if (idx >= len) throw NoSuchElementException()
-                        return getBoxed(arr, idx++, st)
+                        return getBoxed(arr, idx++)
                     }
                 }
             }
             SequenceValue(meteredSequence(seq, interpreter), elemDataType(st), st)
         })
-        add(fn(name = "isEmpty", returnType = "Boolean") { interpreter, recv, _, _ ->
-            BooleanValue(sizeOf(unwrap(recv!!)) == 0, interpreter.symbolTable())
+        add(fn(name = "isEmpty", returnType = "Boolean") { _, recv, _, _ ->
+            sizeOf(unwrap(recv!!)) == 0
         })
-        add(fn(name = "isNotEmpty", returnType = "Boolean") { interpreter, recv, _, _ ->
-            BooleanValue(sizeOf(unwrap(recv!!)) != 0, interpreter.symbolTable())
+        add(fn(name = "isNotEmpty", returnType = "Boolean") { _, recv, _, _ ->
+            sizeOf(unwrap(recv!!)) != 0
         })
         add(fn(
             name = "getOrNull",
             returnType = "$elemTypeName?",
             params = listOf(CustomFunctionParameter("index", "Int")),
-        ) { interpreter, recv, args, _ ->
+        ) { _, recv, args, _ ->
             val arr = unwrap(recv!!)
-            val idx = (args[0] as IntValue).value
-            if (idx in 0 until sizeOf(arr)) getBoxed(arr, idx, interpreter.symbolTable()) else NullValue
+            val idx = args[0] as Int
+            if (idx in 0 until sizeOf(arr)) getBoxed(arr, idx) else null
         })
         add(fn(
             name = "getOrElse",
@@ -574,12 +551,11 @@ private class PrimitiveArraySpec<S : Any>(
                 CustomFunctionParameter("index", "Int"),
                 CustomFunctionParameter("defaultValue", "(Int) -> $elemTypeName"),
             ),
-        ) { interpreter, recv, args, _ ->
+        ) { _, recv, args, _ ->
             val arr = unwrap(recv!!)
-            val idx = (args[0] as IntValue).value
-            val st = interpreter.symbolTable()
-            if (idx in 0 until sizeOf(arr)) getBoxed(arr, idx, st)
-            else (args[1] as LambdaValue).execute(arrayOf(IntValue(idx, st)))
+            val idx = args[0] as Int
+            if (idx in 0 until sizeOf(arr)) getBoxed(arr, idx)
+            else (args[1] as LambdaValue).execute(arrayOf(idx))
         })
         add(fn(
             name = "indexOf",
@@ -589,40 +565,39 @@ private class PrimitiveArraySpec<S : Any>(
             val arr = unwrap(recv!!)
             val len = sizeOf(arr)
             MeteredOps.prechargeLinearWork(interpreter, len)
-            val st = interpreter.symbolTable()
             val target = args[0]
             var found = -1
             for (i in 0 until len) {
-                val matched = elementEquals?.invoke(arr, i, target) ?: (getBoxed(arr, i, st) == target)
+                val matched = elementEquals?.invoke(arr, i, target) ?: (getBoxed(arr, i) == target)
                 if (matched) {
                     found = i
                     break
                 }
             }
-            IntValue(found, st)
+            found
         })
-        add(fn(name = "first", returnType = elemTypeName) { interpreter, recv, _, _ ->
+        add(fn(name = "first", returnType = elemTypeName) { _, recv, _, _ ->
             val arr = unwrap(recv!!)
             if (sizeOf(arr) == 0) throw NoSuchElementException("Array is empty.")
-            getBoxed(arr, 0, interpreter.symbolTable())
+            getBoxed(arr, 0)
         })
-        add(fn(name = "last", returnType = elemTypeName) { interpreter, recv, _, _ ->
+        add(fn(name = "last", returnType = elemTypeName) { _, recv, _, _ ->
             val arr = unwrap(recv!!)
             val len = sizeOf(arr)
             if (len == 0) throw NoSuchElementException("Array is empty.")
-            getBoxed(arr, len - 1, interpreter.symbolTable())
+            getBoxed(arr, len - 1)
         })
-        add(fn(name = "firstOrNull", returnType = "$elemTypeName?") { interpreter, recv, _, _ ->
+        add(fn(name = "firstOrNull", returnType = "$elemTypeName?") { _, recv, _, _ ->
             val arr = unwrap(recv!!)
-            if (sizeOf(arr) == 0) NullValue else getBoxed(arr, 0, interpreter.symbolTable())
+            if (sizeOf(arr) == 0) null else getBoxed(arr, 0)
         })
-        add(fn(name = "lastOrNull", returnType = "$elemTypeName?") { interpreter, recv, _, _ ->
+        add(fn(name = "lastOrNull", returnType = "$elemTypeName?") { _, recv, _, _ ->
             val arr = unwrap(recv!!)
             val len = sizeOf(arr)
-            if (len == 0) NullValue else getBoxed(arr, len - 1, interpreter.symbolTable())
+            if (len == 0) null else getBoxed(arr, len - 1)
         })
-        add(fn(name = "count", returnType = "Int") { interpreter, recv, _, _ ->
-            IntValue(sizeOf(unwrap(recv!!)), interpreter.symbolTable())
+        add(fn(name = "count", returnType = "Int") { _, recv, _, _ ->
+            sizeOf(unwrap(recv!!))
         })
         add(fn(
             name = "count",
@@ -632,13 +607,12 @@ private class PrimitiveArraySpec<S : Any>(
             val arr = unwrap(recv!!)
             val len = sizeOf(arr)
             val pred = args[0] as LambdaValue
-            val st = interpreter.symbolTable()
             var c = 0
             for (i in 0 until len) {
                 interpreter.chargeHostWork(1L)
-                if ((pred.execute(arrayOf(getBoxed(arr, i, st))) as BooleanValue).value) c++
+                if (pred.execute(arrayOf(getBoxed(arr, i))) as Boolean) c++
             }
-            IntValue(c, st)
+            c
         })
         add(fn(
             name = "any",
@@ -648,14 +622,13 @@ private class PrimitiveArraySpec<S : Any>(
             val arr = unwrap(recv!!)
             val len = sizeOf(arr)
             val pred = args[0] as LambdaValue
-            val st = interpreter.symbolTable()
             for (i in 0 until len) {
                 interpreter.chargeHostWork(1L)
-                if ((pred.execute(arrayOf(getBoxed(arr, i, st))) as BooleanValue).value) {
-                    return@fn BooleanValue(true, st)
+                if (pred.execute(arrayOf(getBoxed(arr, i))) as Boolean) {
+                    return@fn true
                 }
             }
-            BooleanValue(false, st)
+            false
         })
         add(fn(
             name = "all",
@@ -665,17 +638,16 @@ private class PrimitiveArraySpec<S : Any>(
             val arr = unwrap(recv!!)
             val len = sizeOf(arr)
             val pred = args[0] as LambdaValue
-            val st = interpreter.symbolTable()
             for (i in 0 until len) {
                 interpreter.chargeHostWork(1L)
-                if (!(pred.execute(arrayOf(getBoxed(arr, i, st))) as BooleanValue).value) {
-                    return@fn BooleanValue(false, st)
+                if (!(pred.execute(arrayOf(getBoxed(arr, i))) as Boolean)) {
+                    return@fn false
                 }
             }
-            BooleanValue(true, st)
+            true
         })
-        add(fn(name = "none", returnType = "Boolean") { interpreter, recv, _, _ ->
-            BooleanValue(sizeOf(unwrap(recv!!)) == 0, interpreter.symbolTable())
+        add(fn(name = "none", returnType = "Boolean") { _, recv, _, _ ->
+            sizeOf(unwrap(recv!!)) == 0
         })
         add(fn(
             name = "forEach",
@@ -685,12 +657,11 @@ private class PrimitiveArraySpec<S : Any>(
             val arr = unwrap(recv!!)
             val len = sizeOf(arr)
             val action = args[0] as LambdaValue
-            val st = interpreter.symbolTable()
             for (i in 0 until len) {
                 interpreter.chargeHostWork(1L)
-                action.execute(arrayOf(getBoxed(arr, i, st)))
+                action.execute(arrayOf(getBoxed(arr, i)))
             }
-            UnitValue
+            Unit
         })
         add(fn(
             name = "forEachIndexed",
@@ -700,12 +671,11 @@ private class PrimitiveArraySpec<S : Any>(
             val arr = unwrap(recv!!)
             val len = sizeOf(arr)
             val action = args[0] as LambdaValue
-            val st = interpreter.symbolTable()
             for (i in 0 until len) {
                 interpreter.chargeHostWork(1L)
-                action.execute(arrayOf(IntValue(i, st), getBoxed(arr, i, st)))
+                action.execute(arrayOf(i, getBoxed(arr, i)))
             }
-            UnitValue
+            Unit
         })
         add(fn(
             name = "map",
@@ -718,10 +688,10 @@ private class PrimitiveArraySpec<S : Any>(
             MeteredOps.prechargeListInit(interpreter, len)
             val transform = args[0] as LambdaValue
             val st = interpreter.symbolTable()
-            val out = ArrayList<RuntimeValue>(len)
+            val out = ArrayList<Any?>(len)
             for (i in 0 until len) {
                 interpreter.chargeHostWork(1L)
-                out += transform.execute(arrayOf(getBoxed(arr, i, st)))
+                out += transform.execute(arrayOf(getBoxed(arr, i)))
             }
             ListValue(out, typeArgs["R"]!!, st)
         })
@@ -736,10 +706,10 @@ private class PrimitiveArraySpec<S : Any>(
             MeteredOps.prechargeListInit(interpreter, len)
             val transform = args[0] as LambdaValue
             val st = interpreter.symbolTable()
-            val out = ArrayList<RuntimeValue>(len)
+            val out = ArrayList<Any?>(len)
             for (i in 0 until len) {
                 interpreter.chargeHostWork(1L)
-                out += transform.execute(arrayOf(IntValue(i, st), getBoxed(arr, i, st)))
+                out += transform.execute(arrayOf(i, getBoxed(arr, i)))
             }
             ListValue(out, typeArgs["R"]!!, st)
         })
@@ -752,11 +722,11 @@ private class PrimitiveArraySpec<S : Any>(
             val len = sizeOf(arr)
             val pred = args[0] as LambdaValue
             val st = interpreter.symbolTable()
-            val out = ArrayList<RuntimeValue>()
+            val out = ArrayList<Any?>()
             for (i in 0 until len) {
                 interpreter.chargeHostWork(1L)
-                val v = getBoxed(arr, i, st)
-                if ((pred.execute(arrayOf(v)) as BooleanValue).value) {
+                val v = getBoxed(arr, i)
+                if (pred.execute(arrayOf(v)) as Boolean) {
                     interpreter.chargeAllocationWithLength(out.size.toLong() + 1L, 1L, 16L, 0L)
                     out += v
                 }
@@ -769,7 +739,7 @@ private class PrimitiveArraySpec<S : Any>(
             MeteredOps.prechargeLinearWork(interpreter, len)
             MeteredOps.prechargeListInit(interpreter, len)
             val st = interpreter.symbolTable()
-            ListValue(List(len) { getBoxed(arr, it, st) }, elemDataType(st), st)
+            ListValue(List<Any?>(len) { getBoxed(arr, it) }, elemDataType(st), st)
         })
         add(fn(name = "toMutableList", returnType = "MutableList<$elemTypeName>") { interpreter, recv, _, _ ->
             val arr = unwrap(recv!!)
@@ -777,7 +747,7 @@ private class PrimitiveArraySpec<S : Any>(
             MeteredOps.prechargeLinearWork(interpreter, len)
             MeteredOps.prechargeListInit(interpreter, len)
             val st = interpreter.symbolTable()
-            MutableListValue(MutableList(len) { getBoxed(arr, it, st) }, elemDataType(st), st)
+            MutableListValue(MutableList<Any?>(len) { getBoxed(arr, it) }, elemDataType(st), st)
         })
         add(fn(name = "asList", returnType = "List<$elemTypeName>") { interpreter, recv, _, _ ->
             val arr = unwrap(recv!!)
@@ -785,7 +755,7 @@ private class PrimitiveArraySpec<S : Any>(
             MeteredOps.prechargeLinearWork(interpreter, len)
             MeteredOps.prechargeListInit(interpreter, len)
             val st = interpreter.symbolTable()
-            ListValue(List(len) { getBoxed(arr, it, st) }, elemDataType(st), st)
+            ListValue(List<Any?>(len) { getBoxed(arr, it) }, elemDataType(st), st)
         })
         add(fn(name = "toSet", returnType = "Set<$elemTypeName>") { interpreter, recv, _, _ ->
             val arr = unwrap(recv!!)
@@ -793,8 +763,8 @@ private class PrimitiveArraySpec<S : Any>(
             MeteredOps.prechargeLinearWork(interpreter, len)
             interpreter.chargeAllocation(len.toLong(), 32L, 48L)
             val st = interpreter.symbolTable()
-            val out = LinkedHashSet<RuntimeValue>(len)
-            for (i in 0 until len) out.add(getBoxed(arr, i, st))
+            val out = LinkedHashSet<Any?>(len)
+            for (i in 0 until len) out.add(getBoxed(arr, i))
             SetValue(out, elemDataType(st), st)
         })
         add(fn(
@@ -809,11 +779,11 @@ private class PrimitiveArraySpec<S : Any>(
             ),
         ) { interpreter, recv, args, _ ->
             val arr = unwrap(recv!!)
-            val sep = (args[0] as StringValue).value
-            val prefix = (args[1] as StringValue).value
-            val postfix = (args[2] as StringValue).value
-            val limit = (args[3] as IntValue).value
-            val truncated = (args[4] as StringValue).value
+            val sep = args[0] as String
+            val prefix = args[1] as String
+            val postfix = args[2] as String
+            val limit = args[3] as Int
+            val truncated = args[4] as String
             val len = sizeOf(arr)
             val sb = StringBuilder()
             interpreter.chargeAllocation(0L, 2L, 40L)
@@ -836,20 +806,20 @@ private class PrimitiveArraySpec<S : Any>(
             }
             if (limit >= 0 && count > limit) appendChecked(truncated)
             appendChecked(postfix)
-            StringValue(sb.toString(), interpreter.symbolTable())
+            sb.toString()
         })
         if (sumTypeName != null && sumOf != null) {
             add(fn(name = "sum", returnType = sumTypeName) { interpreter, recv, _, _ ->
                 val arr = unwrap(recv!!)
                 MeteredOps.prechargeLinearWork(interpreter, sizeOf(arr))
-                sumOf(arr, interpreter.symbolTable())
+                sumOf(arr)
             })
         }
         if (averageOf != null) {
             add(fn(name = "average", returnType = "Double") { interpreter, recv, _, _ ->
                 val arr = unwrap(recv!!)
                 MeteredOps.prechargeLinearWork(interpreter, sizeOf(arr))
-                DoubleValue(averageOf(arr), interpreter.symbolTable())
+                averageOf(arr)
             })
         }
     }
@@ -875,8 +845,8 @@ class ArrayLibModule : LibraryModule("Array") {
             wrapArray = ::IntArrayValue,
             allocate = ::IntArray,
             sizeOf = IntArray::size,
-            getBoxed = { a, i, st -> IntValue(a[i], st) },
-            setBoxed = { a, i, v -> a[i] = (v as IntValue).value },
+            getBoxed = { a, i -> a[i] },
+            setBoxed = { a, i, v -> a[i] = v as Int },
             copyOf = IntArray::copyOf,
             copyOfRange = IntArray::copyOfRange,
             contentEquals = IntArray::contentEquals,
@@ -886,7 +856,7 @@ class ArrayLibModule : LibraryModule("Array") {
             sortDesc = IntArray::sortDescending,
             maxCharsPerElement = 12L,
             sumTypeName = "Int",
-            sumOf = { a, st -> IntValue(a.sum(), st) },
+            sumOf = { a -> a.sum() },
             averageOf = IntArray::average,
         ),
         PrimitiveArraySpec(
@@ -899,8 +869,8 @@ class ArrayLibModule : LibraryModule("Array") {
             wrapArray = ::ShortArrayValue,
             allocate = ::ShortArray,
             sizeOf = ShortArray::size,
-            getBoxed = { a, i, st -> ShortValue(a[i], st) },
-            setBoxed = { a, i, v -> a[i] = (v as ShortValue).value },
+            getBoxed = { a, i -> a[i] },
+            setBoxed = { a, i, v -> a[i] = v as Short },
             copyOf = ShortArray::copyOf,
             copyOfRange = ShortArray::copyOfRange,
             contentEquals = ShortArray::contentEquals,
@@ -910,7 +880,7 @@ class ArrayLibModule : LibraryModule("Array") {
             sortDesc = ShortArray::sortDescending,
             maxCharsPerElement = 8L,
             sumTypeName = "Int",
-            sumOf = { a, st -> IntValue(a.sum(), st) },
+            sumOf = { a -> a.sum() },
             averageOf = ShortArray::average,
         ),
         PrimitiveArraySpec(
@@ -923,8 +893,8 @@ class ArrayLibModule : LibraryModule("Array") {
             wrapArray = ::LongArrayValue,
             allocate = ::LongArray,
             sizeOf = LongArray::size,
-            getBoxed = { a, i, st -> LongValue(a[i], st) },
-            setBoxed = { a, i, v -> a[i] = (v as LongValue).value },
+            getBoxed = { a, i -> a[i] },
+            setBoxed = { a, i, v -> a[i] = v as Long },
             copyOf = LongArray::copyOf,
             copyOfRange = LongArray::copyOfRange,
             contentEquals = LongArray::contentEquals,
@@ -934,7 +904,7 @@ class ArrayLibModule : LibraryModule("Array") {
             sortDesc = LongArray::sortDescending,
             maxCharsPerElement = 24L,
             sumTypeName = "Long",
-            sumOf = { a, st -> LongValue(a.sum(), st) },
+            sumOf = { a -> a.sum() },
             averageOf = LongArray::average,
         ),
         PrimitiveArraySpec(
@@ -947,8 +917,8 @@ class ArrayLibModule : LibraryModule("Array") {
             wrapArray = ::FloatArrayValue,
             allocate = ::FloatArray,
             sizeOf = FloatArray::size,
-            getBoxed = { a, i, st -> FloatValue(a[i], st) },
-            setBoxed = { a, i, v -> a[i] = (v as FloatValue).value },
+            getBoxed = { a, i -> a[i] },
+            setBoxed = { a, i, v -> a[i] = v as Float },
             copyOf = FloatArray::copyOf,
             copyOfRange = FloatArray::copyOfRange,
             contentEquals = FloatArray::contentEquals,
@@ -957,9 +927,9 @@ class ArrayLibModule : LibraryModule("Array") {
             sortAsc = FloatArray::sort,
             sortDesc = FloatArray::sortDescending,
             maxCharsPerElement = 16L,
-            elementEquals = { a, i, target -> target is FloatValue && a[i] == target.value },
+            elementEquals = { a, i, target -> target is Float && a[i] == target },
             sumTypeName = "Float",
-            sumOf = { a, st -> FloatValue(a.sum(), st) },
+            sumOf = { a -> a.sum() },
             averageOf = FloatArray::average,
         ),
         PrimitiveArraySpec(
@@ -972,8 +942,8 @@ class ArrayLibModule : LibraryModule("Array") {
             wrapArray = ::DoubleArrayValue,
             allocate = ::DoubleArray,
             sizeOf = DoubleArray::size,
-            getBoxed = { a, i, st -> DoubleValue(a[i], st) },
-            setBoxed = { a, i, v -> a[i] = (v as DoubleValue).value },
+            getBoxed = { a, i -> a[i] },
+            setBoxed = { a, i, v -> a[i] = v as Double },
             copyOf = DoubleArray::copyOf,
             copyOfRange = DoubleArray::copyOfRange,
             contentEquals = DoubleArray::contentEquals,
@@ -982,9 +952,9 @@ class ArrayLibModule : LibraryModule("Array") {
             sortAsc = DoubleArray::sort,
             sortDesc = DoubleArray::sortDescending,
             maxCharsPerElement = 24L,
-            elementEquals = { a, i, target -> target is DoubleValue && a[i] == target.value },
+            elementEquals = { a, i, target -> target is Double && a[i] == target },
             sumTypeName = "Double",
-            sumOf = { a, st -> DoubleValue(a.sum(), st) },
+            sumOf = { a -> a.sum() },
             averageOf = DoubleArray::average,
         ),
         PrimitiveArraySpec(
@@ -997,8 +967,8 @@ class ArrayLibModule : LibraryModule("Array") {
             wrapArray = ::BooleanArrayValue,
             allocate = ::BooleanArray,
             sizeOf = BooleanArray::size,
-            getBoxed = { a, i, st -> BooleanValue(a[i], st) },
-            setBoxed = { a, i, v -> a[i] = (v as BooleanValue).value },
+            getBoxed = { a, i -> a[i] },
+            setBoxed = { a, i, v -> a[i] = v as Boolean },
             copyOf = BooleanArray::copyOf,
             copyOfRange = BooleanArray::copyOfRange,
             contentEquals = BooleanArray::contentEquals,
@@ -1016,8 +986,8 @@ class ArrayLibModule : LibraryModule("Array") {
             wrapArray = ::CharArrayValue,
             allocate = ::CharArray,
             sizeOf = CharArray::size,
-            getBoxed = { a, i, st -> CharValue(a[i], st) },
-            setBoxed = { a, i, v -> a[i] = (v as CharValue).value },
+            getBoxed = { a, i -> a[i] },
+            setBoxed = { a, i, v -> a[i] = v as Char },
             copyOf = CharArray::copyOf,
             copyOfRange = CharArray::copyOfRange,
             contentEquals = CharArray::contentEquals,
@@ -1037,8 +1007,8 @@ class ArrayLibModule : LibraryModule("Array") {
             wrapArray = ::UByteArrayValue,
             allocate = { UByteArrayStorage(ByteArray(it)) },
             sizeOf = { it.data.size },
-            getBoxed = { a, i, st -> UByteValue(a.data[i].toUByte(), st) },
-            setBoxed = { a, i, v -> a.data[i] = (v as UByteValue).value.toByte() },
+            getBoxed = { a, i -> a.data[i].toUByte() },
+            setBoxed = { a, i, v -> a.data[i] = (v as UByte).toByte() },
             copyOf = { a, n -> UByteArrayStorage(a.data.copyOf(n)) },
             copyOfRange = { a, f, t -> UByteArrayStorage(a.data.copyOfRange(f, t)) },
             contentEquals = { a, b -> a.data.contentEquals(b.data) },
@@ -1055,10 +1025,10 @@ class ArrayLibModule : LibraryModule("Array") {
             sortExtraAllocBytesPerElem = 32L,
             maxCharsPerElement = 6L,
             sumTypeName = "UInt",
-            sumOf = { a, st ->
+            sumOf = { a ->
                 var acc = 0u
                 for (b in a.data) acc += b.toUByte().toUInt()
-                UIntValue(acc, st)
+                acc
             },
         ),
         PrimitiveArraySpec(
@@ -1071,8 +1041,8 @@ class ArrayLibModule : LibraryModule("Array") {
             wrapArray = ::UShortArrayValue,
             allocate = { UShortArrayStorage(ShortArray(it)) },
             sizeOf = { it.data.size },
-            getBoxed = { a, i, st -> UShortValue(a.data[i].toUShort(), st) },
-            setBoxed = { a, i, v -> a.data[i] = (v as UShortValue).value.toShort() },
+            getBoxed = { a, i -> a.data[i].toUShort() },
+            setBoxed = { a, i, v -> a.data[i] = (v as UShort).toShort() },
             copyOf = { a, n -> UShortArrayStorage(a.data.copyOf(n)) },
             copyOfRange = { a, f, t -> UShortArrayStorage(a.data.copyOfRange(f, t)) },
             contentEquals = { a, b -> a.data.contentEquals(b.data) },
@@ -1089,10 +1059,10 @@ class ArrayLibModule : LibraryModule("Array") {
             sortExtraAllocBytesPerElem = 32L,
             maxCharsPerElement = 8L,
             sumTypeName = "UInt",
-            sumOf = { a, st ->
+            sumOf = { a ->
                 var acc = 0u
                 for (v in a.data) acc += v.toUShort().toUInt()
-                UIntValue(acc, st)
+                acc
             },
         ),
         PrimitiveArraySpec(
@@ -1105,8 +1075,8 @@ class ArrayLibModule : LibraryModule("Array") {
             wrapArray = ::UIntArrayValue,
             allocate = { UIntArrayStorage(IntArray(it)) },
             sizeOf = { it.data.size },
-            getBoxed = { a, i, st -> UIntValue(a.data[i].toUInt(), st) },
-            setBoxed = { a, i, v -> a.data[i] = (v as UIntValue).value.toInt() },
+            getBoxed = { a, i -> a.data[i].toUInt() },
+            setBoxed = { a, i, v -> a.data[i] = (v as UInt).toInt() },
             copyOf = { a, n -> UIntArrayStorage(a.data.copyOf(n)) },
             copyOfRange = { a, f, t -> UIntArrayStorage(a.data.copyOfRange(f, t)) },
             contentEquals = { a, b -> a.data.contentEquals(b.data) },
@@ -1123,10 +1093,10 @@ class ArrayLibModule : LibraryModule("Array") {
             sortExtraAllocBytesPerElem = 32L,
             maxCharsPerElement = 12L,
             sumTypeName = "UInt",
-            sumOf = { a, st ->
+            sumOf = { a ->
                 var acc = 0u
                 for (v in a.data) acc += v.toUInt()
-                UIntValue(acc, st)
+                acc
             },
         ),
         PrimitiveArraySpec(
@@ -1139,8 +1109,8 @@ class ArrayLibModule : LibraryModule("Array") {
             wrapArray = ::ULongArrayValue,
             allocate = { ULongArrayStorage(LongArray(it)) },
             sizeOf = { it.data.size },
-            getBoxed = { a, i, st -> ULongValue(a.data[i].toULong(), st) },
-            setBoxed = { a, i, v -> a.data[i] = (v as ULongValue).value.toLong() },
+            getBoxed = { a, i -> a.data[i].toULong() },
+            setBoxed = { a, i, v -> a.data[i] = (v as ULong).toLong() },
             copyOf = { a, n -> ULongArrayStorage(a.data.copyOf(n)) },
             copyOfRange = { a, f, t -> ULongArrayStorage(a.data.copyOfRange(f, t)) },
             contentEquals = { a, b -> a.data.contentEquals(b.data) },
@@ -1157,21 +1127,21 @@ class ArrayLibModule : LibraryModule("Array") {
             sortExtraAllocBytesPerElem = 32L,
             maxCharsPerElement = 24L,
             sumTypeName = "ULong",
-            sumOf = { a, st ->
+            sumOf = { a ->
                 var acc = 0uL
                 for (v in a.data) acc += v.toULong()
-                ULongValue(acc, st)
+                acc
             },
         ),
     )
 
     @Suppress("UNCHECKED_CAST")
-    private fun unwrapGeneric(rv: RuntimeValue): Array<RuntimeValue> =
-        (rv as KotlinValueHolder<*>).value as Array<RuntimeValue>
+    private fun unwrapGeneric(rv: Any?): Array<Any?> =
+        (rv as KotlinValueHolder<*>).value as Array<Any?>
 
     @Suppress("UNCHECKED_CAST")
-    private fun unwrapGenericNullable(rv: RuntimeValue?): Array<RuntimeValue>? =
-        if (rv == null || rv === NullValue) null else (rv as KotlinValueHolder<*>).value as Array<RuntimeValue>
+    private fun unwrapGenericNullable(rv: Any?): Array<Any?>? =
+        if (rv == null) null else (rv as KotlinValueHolder<*>).value as Array<Any?>
 
     private fun genericFn(
         receiver: String? = "Array<T>",
@@ -1180,7 +1150,7 @@ class ArrayLibModule : LibraryModule("Array") {
         params: List<CustomFunctionParameter> = emptyList(),
         typeParams: List<TypeParameter> = listOf(TypeParameter("T", null)),
         modifiers: Set<FunctionModifier> = emptySet(),
-        exec: (Interpreter, RuntimeValue?, List<RuntimeValue>, Map<String, DataType>) -> RuntimeValue,
+        exec: (Interpreter, Any?, List<Any?>, Map<String, DataType>) -> Any?,
     ) = CustomFunctionDefinition(
         receiverType = receiver,
         functionName = name,
@@ -1198,14 +1168,14 @@ class ArrayLibModule : LibraryModule("Array") {
             typeParameters = listOf(TypeParameter("T", null)),
             receiver = "Array<T>",
             type = "Int",
-            getter = { interpreter, recv, _ -> IntValue(unwrapGeneric(recv).size, interpreter.symbolTable()) },
+            getter = { _, recv, _ -> unwrapGeneric(recv).size },
         ),
         ExtensionProperty(
             declaredName = "lastIndex",
             typeParameters = listOf(TypeParameter("T", null)),
             receiver = "Array<T>",
             type = "Int",
-            getter = { interpreter, recv, _ -> IntValue(unwrapGeneric(recv).size - 1, interpreter.symbolTable()) },
+            getter = { _, recv, _ -> unwrapGeneric(recv).size - 1 },
         ),
         ExtensionProperty(
             declaredName = "indices",
@@ -1226,14 +1196,14 @@ class ArrayLibModule : LibraryModule("Array") {
                 CustomFunctionParameter("init", "(Int) -> T"),
             ),
         ) { interpreter, _, args, typeArgs ->
-            val size = (args[0] as IntValue).value
+            val size = args[0] as Int
             val init = args[1] as LambdaValue
             prechargeArrayInt(interpreter, "Array", size, 8L)
-            val arr = Array<RuntimeValue>(size) { NullValue }
+            val arr = arrayOfNulls<Any?>(size)
             val st = interpreter.symbolTable()
             for (i in 0 until size) {
                 interpreter.chargeHostWork(1L)
-                arr[i] = init.execute(arrayOf(IntValue(i, st)))
+                arr[i] = init.execute(arrayOf(i))
             }
             GenericArrayValue(arr, typeArgs["T"]!!, st)
         },
@@ -1244,9 +1214,9 @@ class ArrayLibModule : LibraryModule("Array") {
             params = listOf(CustomFunctionParameter("elements", "T", modifiers = setOf("vararg"))),
         ) { interpreter, _, args, typeArgs ->
             @Suppress("UNCHECKED_CAST")
-            val elems = (args[0] as KotlinValueHolder<List<RuntimeValue>>).value
+            val elems = (args[0] as KotlinValueHolder<List<Any?>>).value
             prechargeArrayInt(interpreter, "Array", elems.size, 8L)
-            val arr = Array<RuntimeValue>(elems.size) { elems[it] }
+            val arr = Array<Any?>(elems.size) { elems[it] }
             GenericArrayValue(arr, typeArgs["T"]!!, interpreter.symbolTable())
         },
         genericFn(
@@ -1255,9 +1225,9 @@ class ArrayLibModule : LibraryModule("Array") {
             returnType = "Array<T?>",
             params = listOf(CustomFunctionParameter("size", "Int")),
         ) { interpreter, _, args, typeArgs ->
-            val size = (args[0] as IntValue).value
+            val size = args[0] as Int
             prechargeArrayInt(interpreter, "Array", size, 8L)
-            val arr = Array<RuntimeValue>(size) { NullValue }
+            val arr = arrayOfNulls<Any?>(size)
             GenericArrayValue(arr, typeArgs["T"]!!.copyOf(isNullable = true), interpreter.symbolTable())
         },
         genericFn(
@@ -1274,7 +1244,7 @@ class ArrayLibModule : LibraryModule("Array") {
             modifiers = setOf(FunctionModifier.operator),
         ) { _, recv, args, _ ->
             val arr = unwrapGeneric(recv!!)
-            val idx = (args[0] as IntValue).value
+            val idx = args[0] as Int
             checkBounds(idx, arr.size)
             arr[idx]
         },
@@ -1288,10 +1258,10 @@ class ArrayLibModule : LibraryModule("Array") {
             modifiers = setOf(FunctionModifier.operator),
         ) { _, recv, args, _ ->
             val arr = unwrapGeneric(recv!!)
-            val idx = (args[0] as IntValue).value
+            val idx = args[0] as Int
             checkBounds(idx, arr.size)
             arr[idx] = args[1]
-            UnitValue
+            Unit
         },
         genericFn(
             name = "iterator",
@@ -1301,14 +1271,14 @@ class ArrayLibModule : LibraryModule("Array") {
             val arr = unwrapGeneric(recv!!)
             val st = interpreter.symbolTable()
             val checkHandle = interpreter.captureActiveRunGuard()
-            val it = object : Iterator<RuntimeValue> {
+            val it = object : Iterator<Any?> {
                 var idx = 0
                 override fun hasNext(): Boolean {
                     checkHandle()
                     interpreter.checkExecutionAllowed()
                     return idx < arr.size
                 }
-                override fun next(): RuntimeValue {
+                override fun next(): Any? {
                     checkHandle()
                     if (idx >= arr.size) throw NoSuchElementException()
                     interpreter.chargeHostWork(1L)
@@ -1333,7 +1303,7 @@ class ArrayLibModule : LibraryModule("Array") {
                     break
                 }
             }
-            BooleanValue(found, interpreter.symbolTable())
+            found
         },
         genericFn(
             receiver = "Array<T>?",
@@ -1344,7 +1314,7 @@ class ArrayLibModule : LibraryModule("Array") {
         ) { interpreter, recv, args, _ ->
             val a = unwrapGenericNullable(recv)
             val b = unwrapGenericNullable(args[0])
-            val res = when {
+            when {
                 a === b -> true
                 a == null || b == null -> false
                 a.size != b.size -> false
@@ -1360,7 +1330,6 @@ class ArrayLibModule : LibraryModule("Array") {
                     eq
                 }
             }
-            BooleanValue(res, interpreter.symbolTable())
         },
         genericFn(
             receiver = "Array<T>?",
@@ -1368,8 +1337,7 @@ class ArrayLibModule : LibraryModule("Array") {
             returnType = "String",
         ) { interpreter, recv, _, _ ->
             val arr = unwrapGenericNullable(recv)
-            val st = interpreter.symbolTable()
-            if (arr == null) return@genericFn StringValue("null", st)
+            if (arr == null) return@genericFn "null"
             MeteredOps.prechargeLinearWork(interpreter, arr.size)
             val sb = StringBuilder()
             interpreter.chargeAllocation(0L, 2L, 40L)
@@ -1379,14 +1347,14 @@ class ArrayLibModule : LibraryModule("Array") {
                     interpreter.chargeAllocationWithLength(sb.length.toLong() + 2L, 2L, 2L, 0L)
                     sb.append(", ")
                 }
-                val part = arr[i].convertToString()
+                val part = kotlToString(arr[i])
                 if (part.isNotEmpty()) {
                     interpreter.chargeAllocationWithLength(sb.length.toLong() + part.length.toLong(), part.length.toLong(), 2L, 0L)
                     sb.append(part)
                 }
             }
             sb.append(']')
-            StringValue(sb.toString(), st)
+            sb.toString()
         },
         genericFn(
             receiver = "Array<T>?",
@@ -1394,14 +1362,13 @@ class ArrayLibModule : LibraryModule("Array") {
             returnType = "Int",
         ) { interpreter, recv, _, _ ->
             val arr = unwrapGenericNullable(recv)
-            val st = interpreter.symbolTable()
-            if (arr == null) return@genericFn IntValue(0, st)
+            if (arr == null) return@genericFn 0
             MeteredOps.prechargeLinearWork(interpreter, arr.size)
             var h = 1
             for (item in arr) {
-                h = 31 * h + if (item === NullValue) 0 else item.hashCode()
+                h = 31 * h + (item?.hashCode() ?: 0)
             }
-            IntValue(h, st)
+            h
         },
         genericFn(name = "copyOf", returnType = "Array<T>") { interpreter, recv, _, typeArgs ->
             val arr = unwrapGeneric(recv!!)
@@ -1415,10 +1382,10 @@ class ArrayLibModule : LibraryModule("Array") {
             params = listOf(CustomFunctionParameter("newSize", "Int")),
         ) { interpreter, recv, args, typeArgs ->
             val arr = unwrapGeneric(recv!!)
-            val newSize = (args[0] as IntValue).value
+            val newSize = args[0] as Int
             prechargeArrayInt(interpreter, "Array", newSize, 8L)
             MeteredOps.prechargeLinearWork(interpreter, newSize)
-            val out = Array<RuntimeValue>(newSize) { if (it < arr.size) arr[it] else NullValue }
+            val out = Array<Any?>(newSize) { if (it < arr.size) arr[it] else null }
             GenericArrayValue(out, typeArgs["T"]!!.copyOf(isNullable = true), interpreter.symbolTable())
         },
         genericFn(
@@ -1430,8 +1397,8 @@ class ArrayLibModule : LibraryModule("Array") {
             ),
         ) { interpreter, recv, args, typeArgs ->
             val arr = unwrapGeneric(recv!!)
-            val from = (args[0] as IntValue).value
-            val to = (args[1] as IntValue).value
+            val from = args[0] as Int
+            val to = args[1] as Int
             checkRange(from, to, arr.size)
             val len = to - from
             prechargeArrayInt(interpreter, "Array", len, 8L)
@@ -1467,18 +1434,18 @@ class ArrayLibModule : LibraryModule("Array") {
             ),
         ) { interpreter, recv, args, _ ->
             val arr = unwrapGeneric(recv!!)
-            val from = (args[1] as IntValue).value
-            val to = (args[2] as IntValue).value
+            val from = args[1] as Int
+            val to = args[2] as Int
             checkRange(from, to, arr.size)
             MeteredOps.prechargeLinearWork(interpreter, to - from)
             for (i in from until to) arr[i] = args[0]
-            UnitValue
+            Unit
         },
         genericFn(name = "reverse", returnType = "Unit") { interpreter, recv, _, _ ->
             val arr = unwrapGeneric(recv!!)
             MeteredOps.prechargeLinearWork(interpreter, arr.size)
             arr.reverse()
-            UnitValue
+            Unit
         },
         genericFn(name = "reversedArray", returnType = "Array<T>") { interpreter, recv, _, typeArgs ->
             val arr = unwrapGeneric(recv!!)
@@ -1491,13 +1458,13 @@ class ArrayLibModule : LibraryModule("Array") {
             val st = interpreter.symbolTable()
             val checkHandle = interpreter.captureActiveRunGuard()
             val seq = Sequence {
-                object : Iterator<RuntimeValue> {
+                object : Iterator<Any?> {
                     var idx = 0
                     override fun hasNext(): Boolean {
                         checkHandle()
                         return idx < arr.size
                     }
-                    override fun next(): RuntimeValue {
+                    override fun next(): Any? {
                         checkHandle()
                         if (idx >= arr.size) throw NoSuchElementException()
                         return arr[idx++]
@@ -1506,11 +1473,11 @@ class ArrayLibModule : LibraryModule("Array") {
             }
             SequenceValue(meteredSequence(seq, interpreter), typeArgs["T"]!!, st)
         },
-        genericFn(name = "isEmpty", returnType = "Boolean") { interpreter, recv, _, _ ->
-            BooleanValue(unwrapGeneric(recv!!).isEmpty(), interpreter.symbolTable())
+        genericFn(name = "isEmpty", returnType = "Boolean") { _, recv, _, _ ->
+            unwrapGeneric(recv!!).isEmpty()
         },
-        genericFn(name = "isNotEmpty", returnType = "Boolean") { interpreter, recv, _, _ ->
-            BooleanValue(unwrapGeneric(recv!!).isNotEmpty(), interpreter.symbolTable())
+        genericFn(name = "isNotEmpty", returnType = "Boolean") { _, recv, _, _ ->
+            unwrapGeneric(recv!!).isNotEmpty()
         },
         genericFn(
             name = "getOrNull",
@@ -1518,8 +1485,8 @@ class ArrayLibModule : LibraryModule("Array") {
             params = listOf(CustomFunctionParameter("index", "Int")),
         ) { _, recv, args, _ ->
             val arr = unwrapGeneric(recv!!)
-            val idx = (args[0] as IntValue).value
-            if (idx in arr.indices) arr[idx] else NullValue
+            val idx = args[0] as Int
+            if (idx in arr.indices) arr[idx] else null
         },
         genericFn(
             name = "getOrElse",
@@ -1528,11 +1495,11 @@ class ArrayLibModule : LibraryModule("Array") {
                 CustomFunctionParameter("index", "Int"),
                 CustomFunctionParameter("defaultValue", "(Int) -> T"),
             ),
-        ) { interpreter, recv, args, _ ->
+        ) { _, recv, args, _ ->
             val arr = unwrapGeneric(recv!!)
-            val idx = (args[0] as IntValue).value
+            val idx = args[0] as Int
             if (idx in arr.indices) arr[idx]
-            else (args[1] as LambdaValue).execute(arrayOf(IntValue(idx, interpreter.symbolTable())))
+            else (args[1] as LambdaValue).execute(arrayOf(idx))
         },
         genericFn(
             name = "indexOf",
@@ -1541,20 +1508,20 @@ class ArrayLibModule : LibraryModule("Array") {
         ) { interpreter, recv, args, _ ->
             val arr = unwrapGeneric(recv!!)
             MeteredOps.prechargeLinearWork(interpreter, arr.size)
-            IntValue(arr.indexOf(args[0]), interpreter.symbolTable())
+            arr.indexOf(args[0])
         },
         genericFn(name = "first", returnType = "T") { _, recv, _, _ -> unwrapGeneric(recv!!).first() },
         genericFn(name = "last", returnType = "T") { _, recv, _, _ -> unwrapGeneric(recv!!).last() },
         genericFn(name = "firstOrNull", returnType = "T?") { _, recv, _, _ ->
             val arr = unwrapGeneric(recv!!)
-            if (arr.isEmpty()) NullValue else arr[0]
+            if (arr.isEmpty()) null else arr[0]
         },
         genericFn(name = "lastOrNull", returnType = "T?") { _, recv, _, _ ->
             val arr = unwrapGeneric(recv!!)
-            if (arr.isEmpty()) NullValue else arr[arr.lastIndex]
+            if (arr.isEmpty()) null else arr[arr.lastIndex]
         },
-        genericFn(name = "count", returnType = "Int") { interpreter, recv, _, _ ->
-            IntValue(unwrapGeneric(recv!!).size, interpreter.symbolTable())
+        genericFn(name = "count", returnType = "Int") { _, recv, _, _ ->
+            unwrapGeneric(recv!!).size
         },
         genericFn(
             name = "count",
@@ -1566,9 +1533,9 @@ class ArrayLibModule : LibraryModule("Array") {
             var c = 0
             for (item in arr) {
                 interpreter.chargeHostWork(1L)
-                if ((pred.execute(arrayOf(item)) as BooleanValue).value) c++
+                if (pred.execute(arrayOf(item)) as Boolean) c++
             }
-            IntValue(c, interpreter.symbolTable())
+            c
         },
         genericFn(
             name = "forEach",
@@ -1581,7 +1548,7 @@ class ArrayLibModule : LibraryModule("Array") {
                 interpreter.chargeHostWork(1L)
                 action.execute(arrayOf(item))
             }
-            UnitValue
+            Unit
         },
         genericFn(
             name = "forEachIndexed",
@@ -1590,12 +1557,11 @@ class ArrayLibModule : LibraryModule("Array") {
         ) { interpreter, recv, args, _ ->
             val arr = unwrapGeneric(recv!!)
             val action = args[0] as LambdaValue
-            val st = interpreter.symbolTable()
             for (i in arr.indices) {
                 interpreter.chargeHostWork(1L)
-                action.execute(arrayOf(IntValue(i, st), arr[i]))
+                action.execute(arrayOf(i, arr[i]))
             }
-            UnitValue
+            Unit
         },
         genericFn(
             name = "map",
@@ -1606,7 +1572,7 @@ class ArrayLibModule : LibraryModule("Array") {
             val arr = unwrapGeneric(recv!!)
             MeteredOps.prechargeListInit(interpreter, arr.size)
             val transform = args[0] as LambdaValue
-            val out = ArrayList<RuntimeValue>(arr.size)
+            val out = ArrayList<Any?>(arr.size)
             for (item in arr) {
                 interpreter.chargeHostWork(1L)
                 out += transform.execute(arrayOf(item))
@@ -1620,10 +1586,10 @@ class ArrayLibModule : LibraryModule("Array") {
         ) { interpreter, recv, args, typeArgs ->
             val arr = unwrapGeneric(recv!!)
             val pred = args[0] as LambdaValue
-            val out = ArrayList<RuntimeValue>()
+            val out = ArrayList<Any?>()
             for (item in arr) {
                 interpreter.chargeHostWork(1L)
-                if ((pred.execute(arrayOf(item)) as BooleanValue).value) {
+                if (pred.execute(arrayOf(item)) as Boolean) {
                     interpreter.chargeAllocationWithLength(out.size.toLong() + 1L, 1L, 16L, 0L)
                     out += item
                 }
@@ -1638,9 +1604,9 @@ class ArrayLibModule : LibraryModule("Array") {
         ) { interpreter, recv, _, typeArgs ->
             val arr = unwrapGeneric(recv!!)
             MeteredOps.prechargeLinearWork(interpreter, arr.size)
-            val out = ArrayList<RuntimeValue>()
+            val out = ArrayList<Any?>()
             for (item in arr) {
-                if (item !== NullValue) {
+                if (item != null) {
                     interpreter.chargeAllocationWithLength(out.size.toLong() + 1L, 1L, 16L, 0L)
                     out += item
                 }
@@ -1680,7 +1646,7 @@ class ArrayLibModule : LibraryModule("Array") {
             val arr = unwrapGeneric(recv!!)
             prechargeArray(interpreter, "Array", arr.size.toLong() + 1L, 8L)
             MeteredOps.prechargeLinearWork(interpreter, arr.size)
-            GenericArrayValue(arr + args[0], typeArgs["T"]!!, interpreter.symbolTable())
+            GenericArrayValue(arr.plus(element = args[0]), typeArgs["T"]!!, interpreter.symbolTable())
         },
         genericFn(
             name = "plus",
@@ -1692,7 +1658,7 @@ class ArrayLibModule : LibraryModule("Array") {
             val b = unwrapGeneric(args[0])
             prechargeArray(interpreter, "Array", a.size.toLong() + b.size.toLong(), 8L)
             MeteredOps.prechargeLinearWork(interpreter, a.size + b.size)
-            GenericArrayValue(a + b, typeArgs["T"]!!, interpreter.symbolTable())
+            GenericArrayValue(a.plus(elements = b), typeArgs["T"]!!, interpreter.symbolTable())
         },
     )
 
@@ -1715,7 +1681,7 @@ class ArrayLibModule : LibraryModule("Array") {
             returnType = "ByteArray",
             parameterTypes = listOf(CustomFunctionParameter("size", "Int")),
             executable = { interpreter, _, args, _ ->
-                val size = (args[0] as IntValue).value
+                val size = args[0] as Int
                 prechargeArrayInt(interpreter, "ByteArray", size, 1L)
                 ByteArrayValue(ByteArray(size), interpreter.symbolTable())
             },
@@ -1730,14 +1696,14 @@ class ArrayLibModule : LibraryModule("Array") {
                 CustomFunctionParameter("init", "(Int) -> Byte"),
             ),
             executable = { interpreter, _, args, _ ->
-                val size = (args[0] as IntValue).value
+                val size = args[0] as Int
                 val init = args[1] as LambdaValue
                 prechargeArrayInt(interpreter, "ByteArray", size, 1L)
                 val arr = ByteArray(size)
                 val st = interpreter.symbolTable()
                 for (i in 0 until size) {
                     interpreter.chargeHostWork(1L)
-                    arr[i] = (init.execute(arrayOf(IntValue(i, st))) as ByteValue).value
+                    arr[i] = init.execute(arrayOf(i)) as Byte
                 }
                 ByteArrayValue(arr, st)
             },
@@ -1753,16 +1719,16 @@ class ArrayLibModule : LibraryModule("Array") {
                 val st = interpreter.symbolTable()
                 val checkHandle = interpreter.captureActiveRunGuard()
                 val seq = Sequence {
-                    object : Iterator<RuntimeValue> {
+                    object : Iterator<Any?> {
                         var idx = 0
                         override fun hasNext(): Boolean {
                             checkHandle()
                             return idx < arr.size
                         }
-                        override fun next(): RuntimeValue {
+                        override fun next(): Any? {
                             checkHandle()
                             if (idx >= arr.size) throw NoSuchElementException()
-                            return ByteValue(arr[idx++], st)
+                            return arr[idx++]
                         }
                     }
                 }
@@ -1775,8 +1741,8 @@ class ArrayLibModule : LibraryModule("Array") {
             functionName = "isEmpty",
             returnType = "Boolean",
             parameterTypes = emptyList(),
-            executable = { interpreter, recv, _, _ ->
-                BooleanValue(((recv as KotlinValueHolder<*>).value as ByteArray).isEmpty(), interpreter.symbolTable())
+            executable = { _, recv, _, _ ->
+                ((recv as KotlinValueHolder<*>).value as ByteArray).isEmpty()
             },
             position = ARR_POS,
         ),
@@ -1785,8 +1751,8 @@ class ArrayLibModule : LibraryModule("Array") {
             functionName = "isNotEmpty",
             returnType = "Boolean",
             parameterTypes = emptyList(),
-            executable = { interpreter, recv, _, _ ->
-                BooleanValue(((recv as KotlinValueHolder<*>).value as ByteArray).isNotEmpty(), interpreter.symbolTable())
+            executable = { _, recv, _, _ ->
+                ((recv as KotlinValueHolder<*>).value as ByteArray).isNotEmpty()
             },
             position = ARR_POS,
         ),
@@ -1799,7 +1765,7 @@ class ArrayLibModule : LibraryModule("Array") {
             executable = { interpreter, recv, args, _ ->
                 val arr = (recv as KotlinValueHolder<*>).value as ByteArray
                 MeteredOps.prechargeLinearWork(interpreter, arr.size)
-                BooleanValue(arr.contains((args[0] as ByteValue).value), interpreter.symbolTable())
+                arr.contains(args[0] as Byte)
             },
             position = ARR_POS,
         ),

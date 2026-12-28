@@ -1,7 +1,6 @@
 package com.isycat.kotl.test.interpreter
 
 import com.isycat.kotl.error.SemanticException
-import com.isycat.kotl.model.IntValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -21,7 +20,7 @@ class ExpectedTypeInferenceTest {
     """.trimIndent()
 
     private fun ints(code: String, vararg names: String) = interpreter(helpers + "\n" + code.trimIndent(), isDebug = false).also { it.eval() }
-        .symbolTable().let { table -> names.map { (table.findPropertyByDeclaredName(it) as IntValue).value } }
+        .symbolTable().let { table -> names.map { (table.findPropertyByDeclaredName(it) as Int) } }
 
     @Test
     fun anArgumentTakesTheTypeItsParameterExpects() {

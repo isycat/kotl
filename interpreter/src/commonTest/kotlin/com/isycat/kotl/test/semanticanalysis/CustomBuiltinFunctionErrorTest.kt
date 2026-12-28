@@ -3,9 +3,7 @@ package com.isycat.kotl.test.semanticanalysis
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
 import kotlin.test.Test
 
 class CustomBuiltinFunctionErrorTest {
@@ -20,8 +18,8 @@ class CustomBuiltinFunctionErrorTest {
                 CustomFunctionParameter("c", "String"),
             ),
             executable = { interpreter, _, args, typeArgs ->
-                val s = StringValue("${(args[0] as StringValue).value}|${(args[1] as IntValue).value + 100}|${(args[2] as StringValue).value}", interpreter.symbolTable())
-                println(s.value)
+                val s = "${(args[0] as String)}|${(args[1] as Int) + 100}|${(args[2] as String)}"
+                println(s)
                 s
             },
             position = SourcePosition("<Test>", 1, 1),
@@ -32,7 +30,7 @@ class CustomBuiltinFunctionErrorTest {
             returnType = "Int",
             parameterTypes = listOf(CustomFunctionParameter("factor", "Int")),
             executable = { interpreter, receiver, args, typeArgs ->
-                IntValue((receiver as StringValue).value.length, interpreter.symbolTable())
+                (receiver as String).length
             },
             position = SourcePosition("<Test>", 1, 1),
         ))
@@ -114,8 +112,8 @@ class CustomBuiltinFunctionErrorTest {
                     CustomFunctionParameter("c", "String"),
                 ),
                 executable = { interpreter, _, args, typeArgs ->
-                    val s = StringValue("${(args[0] as StringValue).value}|${(args[1] as IntValue).value + 100}|${(args[2] as StringValue).value}", interpreter.symbolTable())
-                    println(s.value)
+                    val s = "${(args[0] as String)}|${(args[1] as Int) + 100}|${(args[2] as String)}"
+                    println(s)
                     s
                 },
                 position = SourcePosition("<Test>", 1, 1),
@@ -130,8 +128,8 @@ class CustomBuiltinFunctionErrorTest {
                     CustomFunctionParameter("c", "String"),
                 ),
                 executable = { interpreter, _, args, typeArgs ->
-                    val s = StringValue("${(args[0] as StringValue).value}|${(args[1] as IntValue).value + 100}|${(args[2] as StringValue).value}", interpreter.symbolTable())
-                    println(s.value)
+                    val s = "${(args[0] as String)}|${(args[1] as Int) + 100}|${(args[2] as String)}"
+                    println(s)
                     s
                 },
                 position = SourcePosition("<Test>", 1, 1),
@@ -151,7 +149,7 @@ class CustomBuiltinFunctionErrorTest {
                 returnType = "Int",
                 parameterTypes = listOf(CustomFunctionParameter("factor", "Int")),
                 executable = { interpreter, receiver, args, typeArgs ->
-                    IntValue((receiver as StringValue).value.length, interpreter.symbolTable())
+                    (receiver as String).length
                 },
                 position = SourcePosition("<Test>", 1, 1),
             ))
@@ -161,7 +159,7 @@ class CustomBuiltinFunctionErrorTest {
                 returnType = "Int",
                 parameterTypes = listOf(CustomFunctionParameter("factor", "Int")),
                 executable = { interpreter, receiver, args, typeArgs ->
-                    IntValue((receiver as StringValue).value.length, interpreter.symbolTable())
+                    (receiver as String).length
                 },
                 position = SourcePosition("<Test>", 1, 1),
             ))

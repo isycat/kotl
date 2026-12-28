@@ -3,13 +3,12 @@ package com.isycat.kotl.stdlib.collections
 import com.isycat.kotl.model.DataType
 import com.isycat.kotl.model.DelegatedValue
 import com.isycat.kotl.model.ProvidedClassDefinition
-import com.isycat.kotl.model.RuntimeValue
 import com.isycat.kotl.model.SourcePosition
 import com.isycat.kotl.model.SymbolTable
 import com.isycat.kotl.model.TypeParameter
 
-fun SetValue(value: Set<RuntimeValue>, typeArgument: DataType, symbolTable: SymbolTable)
-    = DelegatedValue<Set<RuntimeValue>>(value, SetClass.clazz, listOf(typeArgument), symbolTable)
+fun SetValue(value: Set<Any?>, typeArgument: DataType, symbolTable: SymbolTable)
+    = DelegatedValue<Set<Any?>>(value, SetClass.clazz, listOf(typeArgument), symbolTable)
 
 object SetClass {
     val clazz = ProvidedClassDefinition(

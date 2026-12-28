@@ -3,7 +3,6 @@ package corpus
 import com.isycat.kotl.model.ExecutionEnvironment
 import com.isycat.kotl.model.ExecutionLimits
 import com.isycat.kotl.model.GlobalProperty
-import com.isycat.kotl.model.RuntimeValue
 
 /**
  * A reusable behavior fixture describing a Kotl program, its host environment, inputs, execution limits,
@@ -110,7 +109,7 @@ sealed interface ExpectedValue {
     data object NullVal : ExpectedValue
 
     /** Custom predicate for structured/host-specific assertions. */
-    class Custom(val description: String, val check: (RuntimeValue) -> Unit) : ExpectedValue
+    class Custom(val description: String, val check: (Any?) -> Unit) : ExpectedValue
 
     data object UncheckedDefinition
 }

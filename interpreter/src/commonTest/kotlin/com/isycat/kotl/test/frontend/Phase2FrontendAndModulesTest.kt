@@ -7,13 +7,8 @@ import com.isycat.kotl.SemanticAnalyzer
 import com.isycat.kotl.error.ParseException
 import com.isycat.kotl.error.SemanticException
 import com.isycat.kotl.lexer.Lexer
-import com.isycat.kotl.model.BooleanValue
-import com.isycat.kotl.model.ByteValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.LongValue
 import com.isycat.kotl.model.SandboxPolicy
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.tooling.v1.CheckMode
 import com.isycat.kotl.tooling.v1.DeclarationKind
 import com.isycat.kotl.tooling.v1.ImplicitOpKind
@@ -58,12 +53,12 @@ class Phase2FrontendAndModulesTest {
 
         // Verify 64-bit override does not truncate to Int
         val bigValue = 5_000_000_000L
-        val result = Interpreter(ast, env, literals = mapOf(offset4 to bigValue)).eval() as LongValue
-        assertEquals(bigValue + 7L, result.value)
+        val result = Interpreter(ast, env, literals = mapOf(offset4 to bigValue)).eval() as Long
+        assertEquals(bigValue + 7L, result)
 
         // Verify fresh parse agrees with direct evaluation
-        val fresh = KotlInterpreter("long_fresh.kt", code, env).eval() as LongValue
-        assertEquals(11L, fresh.value)
+        val fresh = KotlInterpreter("long_fresh.kt", code, env).eval() as Long
+        assertEquals(11L, fresh)
     }
 
     @Test
@@ -84,8 +79,8 @@ class Phase2FrontendAndModulesTest {
         assertTrue(offset12 in analyzer.literalsRead)
         assertTrue(offset128 in analyzer.literalsRead)
 
-        val ok = Interpreter(ast, env).eval() as ByteValue
-        assertEquals((-128).toByte(), ok.value)
+        val ok = Interpreter(ast, env).eval() as Byte
+        assertEquals((-128).toByte(), ok)
 
         // Overriding '12' to 200 (out of Byte range) must fail at runtime rather than silently wrapping
         assertFailsWith<Throwable> {
@@ -108,7 +103,7 @@ class Phase2FrontendAndModulesTest {
 
         val expectedOffsets = listOf("1", "2", "3", "4", "5", "6").map { code.indexOf(it) }.toSet()
         assertEquals(expectedOffsets, parser.literalPositions)
-        assertEquals(32, (Interpreter(ast, env).eval() as IntValue).value)
+        assertEquals(32, (Interpreter(ast, env).eval() as Int))
     }
 
     @Test
@@ -120,8 +115,8 @@ class Phase2FrontendAndModulesTest {
             h.first() + h.second() + checksum(1, 2, 3)
         """.trimIndent()
         val env = ExecutionEnvironment.sandboxed()
-        val res = KotlInterpreter("gen_soft.kt", code, env).eval() as IntValue
-        assertEquals(36, res.value)
+        val res = KotlInterpreter("gen_soft.kt", code, env).eval() as Int
+        assertEquals(36, res)
     }
 
     // -------------------------------------------------------------------------
@@ -179,7 +174,7 @@ class Phase2FrontendAndModulesTest {
         )
 
         val interp = KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "run()")
-        assertEquals(142, (interp.eval() as IntValue).value)
+        assertEquals(142, (interp.eval() as Int))
     }
 
     @Test
@@ -232,7 +227,7 @@ class Phase2FrontendAndModulesTest {
 
         val interp = KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "app.test()")
         // (5+10) + (7+100) + (3+10) + 10 + 100 = 15 + 107 + 13 + 110 = 245
-        assertEquals(245, (interp.eval() as IntValue).value)
+        assertEquals(245, (interp.eval() as Int))
     }
 
     @Test
@@ -304,7 +299,7 @@ class Phase2FrontendAndModulesTest {
             ),
         )
         val okInterp = KotlFrontendV1.createModuleInterpreter(okPrivate, env, entryExpression = "p.fromOne() + p.fromTwo()")
-        assertEquals(30, (okInterp.eval() as IntValue).value)
+        assertEquals(30, (okInterp.eval() as Int))
 
         // 2. Importing private declaration across files fails
         assertFailsWith<SemanticException> {
@@ -332,7 +327,7 @@ class Phase2FrontendAndModulesTest {
                 ),
             ),
         )
-        assertEquals(7, (KotlFrontendV1.createModuleInterpreter(okInternal, env, entryExpression = "q.exposed()").eval() as IntValue).value)
+        assertEquals(7, (KotlFrontendV1.createModuleInterpreter(okInternal, env, entryExpression = "q.exposed()").eval() as Int))
 
         assertFailsWith<SemanticException> {
             KotlFrontendV1.checkModules(
@@ -372,7 +367,7 @@ class Phase2FrontendAndModulesTest {
                 ),
             ),
         )
-        assertEquals(15, (KotlFrontendV1.createModuleInterpreter(memberVisOk, env, entryExpression = "p.Sub(10, 5).readProt()").eval() as IntValue).value)
+        assertEquals(15, (KotlFrontendV1.createModuleInterpreter(memberVisOk, env, entryExpression = "p.Sub(10, 5).readProt()").eval() as Int))
 
         // External read of private member fails
         assertFailsWith<SemanticException> {
@@ -447,7 +442,7 @@ class Phase2FrontendAndModulesTest {
                 ),
             ),
         )
-        assertEquals(true, (KotlFrontendV1.createModuleInterpreter(mutual, env, entryExpression = "p.isEven(6)").eval() as BooleanValue).value)
+        assertEquals(true, (KotlFrontendV1.createModuleInterpreter(mutual, env, entryExpression = "p.isEven(6)").eval() as Boolean))
 
         // Recursive type inference cycle without explicit return type must fail cleanly
         val cycleErr = assertFailsWith<SemanticException> {
@@ -497,7 +492,7 @@ class Phase2FrontendAndModulesTest {
         )
         val view = KotlFrontendV1.checkModules(ordered, env)
         assertEquals(listOf("p.base", "p.derived"), view.modules.single().topLevelInitOrder)
-        assertEquals(41, (KotlFrontendV1.createModuleInterpreter(ordered, env, entryExpression = "p.answer()").eval() as IntValue).value)
+        assertEquals(41, (KotlFrontendV1.createModuleInterpreter(ordered, env, entryExpression = "p.answer()").eval() as Int))
 
         // Direct initialization cycle must fail
         val directCycle = assertFailsWith<SemanticException> {
@@ -697,7 +692,7 @@ class Phase2FrontendAndModulesTest {
                 ),
             ),
         )
-        assertEquals(99, (KotlFrontendV1.createModuleInterpreter(safePriv, env, entryExpression = "p.Vault(1).readOther(p.Vault(99))").eval() as IntValue).value)
+        assertEquals(99, (KotlFrontendV1.createModuleInterpreter(safePriv, env, entryExpression = "p.Vault(1).readOther(p.Vault(99))").eval() as Int))
     }
 
     @Test
@@ -764,7 +759,7 @@ class Phase2FrontendAndModulesTest {
                 ),
             ),
         )
-        assertEquals(42, (KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "q.run()").eval() as IntValue).value)
+        assertEquals(42, (KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "q.run()").eval() as Int))
     }
 
     @Test
@@ -808,7 +803,7 @@ class Phase2FrontendAndModulesTest {
                 ),
             ),
         )
-        assertEquals(42, (KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "shared.fromB()").eval() as IntValue).value)
+        assertEquals(42, (KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "shared.fromB()").eval() as Int))
     }
 
     @Test
@@ -846,7 +841,7 @@ class Phase2FrontendAndModulesTest {
             ),
         )
         // 1 + 11 + 1 + 29 = 42
-        assertEquals(42, (KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "p.test()").eval() as IntValue).value)
+        assertEquals(42, (KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "p.test()").eval() as Int))
     }
 
     @Test
@@ -866,6 +861,6 @@ class Phase2FrontendAndModulesTest {
         assertTrue("syntax.data-class" in view.requirements.features)
         assertTrue("syntax.sealed-class" in view.requirements.features)
         assertFalse("calls.recursion" in view.requirements.features, "Distinct A.work/B.work must not trigger false recursion")
-        assertEquals(31, (KotlInterpreter("h4h7.kt", code, env).eval() as IntValue).value)
+        assertEquals(31, (KotlInterpreter("h4h7.kt", code, env).eval() as Int))
     }
 }

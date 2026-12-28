@@ -1,7 +1,6 @@
 package com.isycat.kotl.test.semanticanalysis
 
 import com.isycat.kotl.error.SemanticException
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.test.interpreter.interpreter
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -21,8 +20,8 @@ class PropertyImmutableTest {
         interpreter.eval()
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(3, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(3, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -39,8 +38,8 @@ class PropertyImmutableTest {
         interpreter.eval()
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(3, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(3, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test

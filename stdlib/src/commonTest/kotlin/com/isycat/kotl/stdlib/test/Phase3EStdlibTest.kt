@@ -7,12 +7,8 @@ import com.isycat.kotl.error.EvaluateRuntimeException
 import com.isycat.kotl.error.ExecutionLimitException
 import com.isycat.kotl.error.LimitKind
 import com.isycat.kotl.lexer.Lexer
-import com.isycat.kotl.model.BooleanValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.LongValue
 import com.isycat.kotl.model.SandboxPolicy
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -72,16 +68,16 @@ class Phase3EStdlibTest {
 
         val interp = evalStdlib(code)
         val st = interp.symbolTable()
-        assertEquals(true, (st.findPropertyByDeclaredName("empty0") as BooleanValue).value)
-        assertEquals(false, (st.findPropertyByDeclaredName("notEmpty0") as BooleanValue).value)
-        assertEquals("hello 42 null [ok]".length, (st.findPropertyByDeclaredName("len1") as IntValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("notEmpty1") as BooleanValue).value)
-        assertEquals("hello 42 null [ok]", (st.findPropertyByDeclaredName("s1") as StringValue).value)
-        assertEquals("hello 42 null [ok]", (st.findPropertyByDeclaredName("interp1") as StringValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("emptyAfterClear") as BooleanValue).value)
-        assertEquals("line1\n\n99\n", (st.findPropertyByDeclaredName("s2") as StringValue).value)
-        assertEquals("cap", (st.findPropertyByDeclaredName("sbCap") as StringValue).value)
-        assertEquals("init:done", (st.findPropertyByDeclaredName("sbInit") as StringValue).value)
+        assertEquals(true, (st.findPropertyByDeclaredName("empty0") as Boolean))
+        assertEquals(false, (st.findPropertyByDeclaredName("notEmpty0") as Boolean))
+        assertEquals("hello 42 null [ok]".length, (st.findPropertyByDeclaredName("len1") as Int))
+        assertEquals(true, (st.findPropertyByDeclaredName("notEmpty1") as Boolean))
+        assertEquals("hello 42 null [ok]", (st.findPropertyByDeclaredName("s1") as String))
+        assertEquals("hello 42 null [ok]", (st.findPropertyByDeclaredName("interp1") as String))
+        assertEquals(true, (st.findPropertyByDeclaredName("emptyAfterClear") as Boolean))
+        assertEquals("line1\n\n99\n", (st.findPropertyByDeclaredName("s2") as String))
+        assertEquals("cap", (st.findPropertyByDeclaredName("sbCap") as String))
+        assertEquals("init:done", (st.findPropertyByDeclaredName("sbInit") as String))
     }
 
     @Test
@@ -163,29 +159,29 @@ class Phase3EStdlibTest {
 
         val interp = evalStdlib(code)
         val st = interp.symbolTable()
-        assertEquals(true, (st.findPropertyByDeclaredName("okSuccess") as BooleanValue).value)
-        assertEquals(false, (st.findPropertyByDeclaredName("okFailure") as BooleanValue).value)
-        assertEquals(42, (st.findPropertyByDeclaredName("okOrNull") as IntValue).value)
-        assertEquals(42, (st.findPropertyByDeclaredName("okOrDef") as IntValue).value)
-        assertEquals(42, (st.findPropertyByDeclaredName("okOrElse") as IntValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("okExNull") as BooleanValue).value)
-        assertEquals(50, (st.findPropertyByDeclaredName("okMapped") as IntValue).value)
-        assertEquals("val=42", (st.findPropertyByDeclaredName("okFolded") as StringValue).value)
-        assertEquals("Success(42)", (st.findPropertyByDeclaredName("okStr") as StringValue).value)
+        assertEquals(true, (st.findPropertyByDeclaredName("okSuccess") as Boolean))
+        assertEquals(false, (st.findPropertyByDeclaredName("okFailure") as Boolean))
+        assertEquals(42, (st.findPropertyByDeclaredName("okOrNull") as Int))
+        assertEquals(42, (st.findPropertyByDeclaredName("okOrDef") as Int))
+        assertEquals(42, (st.findPropertyByDeclaredName("okOrElse") as Int))
+        assertEquals(true, (st.findPropertyByDeclaredName("okExNull") as Boolean))
+        assertEquals(50, (st.findPropertyByDeclaredName("okMapped") as Int))
+        assertEquals("val=42", (st.findPropertyByDeclaredName("okFolded") as String))
+        assertEquals("Success(42)", (st.findPropertyByDeclaredName("okStr") as String))
 
-        assertEquals(false, (st.findPropertyByDeclaredName("failSuccess") as BooleanValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("failFailure") as BooleanValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("failOrNull") as BooleanValue).value)
-        assertEquals(99, (st.findPropertyByDeclaredName("failOrDef") as IntValue).value)
-        assertEquals("boom", (st.findPropertyByDeclaredName("failMsg") as StringValue).value)
-        assertEquals(4, (st.findPropertyByDeclaredName("failOrElse") as IntValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("failMappedIsFail") as BooleanValue).value)
-        assertEquals("err=boom", (st.findPropertyByDeclaredName("failFolded") as StringValue).value)
+        assertEquals(false, (st.findPropertyByDeclaredName("failSuccess") as Boolean))
+        assertEquals(true, (st.findPropertyByDeclaredName("failFailure") as Boolean))
+        assertEquals(true, (st.findPropertyByDeclaredName("failOrNull") as Boolean))
+        assertEquals(99, (st.findPropertyByDeclaredName("failOrDef") as Int))
+        assertEquals("boom", (st.findPropertyByDeclaredName("failMsg") as String))
+        assertEquals(4, (st.findPropertyByDeclaredName("failOrElse") as Int))
+        assertEquals(true, (st.findPropertyByDeclaredName("failMappedIsFail") as Boolean))
+        assertEquals("err=boom", (st.findPropertyByDeclaredName("failFolded") as String))
 
-        assertEquals(true, (st.findPropertyByDeclaredName("divZeroFailed") as BooleanValue).value)
-        assertEquals(42, (st.findPropertyByDeclaredName("recvOk") as IntValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("directOkEq") as BooleanValue).value)
-        assertEquals("nope", (st.findPropertyByDeclaredName("directFailMsg") as StringValue).value)
+        assertEquals(true, (st.findPropertyByDeclaredName("divZeroFailed") as Boolean))
+        assertEquals(42, (st.findPropertyByDeclaredName("recvOk") as Int))
+        assertEquals(true, (st.findPropertyByDeclaredName("directOkEq") as Boolean))
+        assertEquals("nope", (st.findPropertyByDeclaredName("directFailMsg") as String))
     }
 
     @Test
@@ -241,13 +237,13 @@ class Phase3EStdlibTest {
 
         val interp = evalStdlib(code)
         val st = interp.symbolTable()
-        assertEquals("1..5:true:false:false", (st.findPropertyByDeclaredName("ci") as StringValue).value)
-        assertEquals("5..1:false:false:true", (st.findPropertyByDeclaredName("ciEmpty") as StringValue).value)
-        assertEquals("1..<5:true:false:false", (st.findPropertyByDeclaredName("oi") as StringValue).value)
-        assertEquals("10..20:true:false:false", (st.findPropertyByDeclaredName("cl") as StringValue).value)
-        assertEquals("10..<20:true:false:false", (st.findPropertyByDeclaredName("ol") as StringValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("strClosedOk") as BooleanValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("strOpenOk") as BooleanValue).value)
+        assertEquals("1..5:true:false:false", (st.findPropertyByDeclaredName("ci") as String))
+        assertEquals("5..1:false:false:true", (st.findPropertyByDeclaredName("ciEmpty") as String))
+        assertEquals("1..<5:true:false:false", (st.findPropertyByDeclaredName("oi") as String))
+        assertEquals("10..20:true:false:false", (st.findPropertyByDeclaredName("cl") as String))
+        assertEquals("10..<20:true:false:false", (st.findPropertyByDeclaredName("ol") as String))
+        assertEquals(true, (st.findPropertyByDeclaredName("strClosedOk") as Boolean))
+        assertEquals(true, (st.findPropertyByDeclaredName("strOpenOk") as Boolean))
     }
 
     @Test
@@ -268,12 +264,12 @@ class Phase3EStdlibTest {
 
         val interp = evalStdlib(code)
         val st = interp.symbolTable()
-        assertEquals(10, (st.findPropertyByDeclaredName("intSum") as IntValue).value)
-        assertEquals(10, (st.findPropertyByDeclaredName("rIntSum") as IntValue).value)
-        assertEquals(33L, (st.findPropertyByDeclaredName("longSum") as LongValue).value)
-        assertEquals(10L, (st.findPropertyByDeclaredName("rLongFirst") as LongValue).value)
-        assertEquals(30, (st.findPropertyByDeclaredName("listProd") as IntValue).value)
-        assertEquals(3, (st.findPropertyByDeclaredName("xsSize") as IntValue).value)
+        assertEquals(10, (st.findPropertyByDeclaredName("intSum") as Int))
+        assertEquals(10, (st.findPropertyByDeclaredName("rIntSum") as Int))
+        assertEquals(33L, (st.findPropertyByDeclaredName("longSum") as Long))
+        assertEquals(10L, (st.findPropertyByDeclaredName("rLongFirst") as Long))
+        assertEquals(30, (st.findPropertyByDeclaredName("listProd") as Int))
+        assertEquals(3, (st.findPropertyByDeclaredName("xsSize") as Int))
     }
 
     @Test
@@ -303,14 +299,14 @@ class Phase3EStdlibTest {
 
         val interp = evalStdlib(code)
         val st = interp.symbolTable()
-        assertEquals("null,1,2,3", (st.findPropertyByDeclaredName("asc") as StringValue).value)
-        assertEquals("3,2,1,null", (st.findPropertyByDeclaredName("desc") as StringValue).value)
-        assertEquals("null,1,2,4", (st.findPropertyByDeclaredName("mutAsc") as StringValue).value)
-        assertEquals("4,2,1,null", (st.findPropertyByDeclaredName("mutDesc") as StringValue).value)
-        assertEquals("2,4,3,1", (st.findPropertyByDeclaredName("rangeSorted") as StringValue).value)
-        assertEquals(2, (st.findPropertyByDeclaredName("idx3") as IntValue).value)
-        assertEquals(0, (st.findPropertyByDeclaredName("idxNull") as IntValue).value)
-        assertEquals(1, (st.findPropertyByDeclaredName("idxBy") as IntValue).value)
-        assertEquals(0, (st.findPropertyByDeclaredName("idxByNull") as IntValue).value)
+        assertEquals("null,1,2,3", (st.findPropertyByDeclaredName("asc") as String))
+        assertEquals("3,2,1,null", (st.findPropertyByDeclaredName("desc") as String))
+        assertEquals("null,1,2,4", (st.findPropertyByDeclaredName("mutAsc") as String))
+        assertEquals("4,2,1,null", (st.findPropertyByDeclaredName("mutDesc") as String))
+        assertEquals("2,4,3,1", (st.findPropertyByDeclaredName("rangeSorted") as String))
+        assertEquals(2, (st.findPropertyByDeclaredName("idx3") as Int))
+        assertEquals(0, (st.findPropertyByDeclaredName("idxNull") as Int))
+        assertEquals(1, (st.findPropertyByDeclaredName("idxBy") as Int))
+        assertEquals(0, (st.findPropertyByDeclaredName("idxByNull") as Int))
     }
 }

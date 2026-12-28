@@ -143,6 +143,7 @@ import com.isycat.kotl.model.isNonNullNumberType
 import com.isycat.kotl.model.isNonNullNumberTypeOrByte
 import com.isycat.kotl.model.spreadElementType
 import com.isycat.kotl.model.typeUpperBoundOrAny
+import com.isycat.kotl.model.runtimeTypeOf
 import com.isycat.kotl.util.ClassMemberResolver
 import com.isycat.kotl.util.ClassSemanticAnalyzer
 import com.isycat.kotl.util.FunctionAndTypes
@@ -2631,7 +2632,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
                     interpreter.evalClassMemberAnyFunctionCall(position, subject, function, arrayOf(value), typeArgumentsOf(typeArgs))
                 }
             },
-        )
+        ).also { it.isScriptExtension = true }
         property.generateTransformedName()
         currentScope.declareExtensionProperty(position, property.transformedName!!, property)
         extension = ScriptExtensionProperty(getter, setter, property)
@@ -6961,7 +6962,7 @@ open class SemanticAnalyzer(val rootNode: ASTNode, val executionEnvironment: Exe
             is TypeAliasDeclarationNode -> typeRegistry["Unit"]!!
             is TypeNode -> this
             is TypeParameterNode -> TODO()
-            is ValueNode -> value.type().toTypeNode()
+            is ValueNode -> runtimeTypeOf(value, symbolTable).toTypeNode()
             is KPropertyNode -> TypeNode(position, "KProperty", listOf(KPropertyClass.VALUE_TYPE), false)
             is DestructuringDeclarationNode -> typeRegistry["Unit"]!!
             is DeclarationsNode -> typeRegistry["Unit"]!!

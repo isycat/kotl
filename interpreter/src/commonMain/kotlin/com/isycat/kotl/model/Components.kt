@@ -5,7 +5,7 @@ import com.isycat.kotl.lexer.BuiltinFilename
 private val BUILTIN = SourcePosition(BuiltinFilename.BUILTIN, 1, 1)
 
 /** `componentN` of a built-in class: the operator a destructuring calls for the value's [index]th part (from 0). */
-private fun component(index: Int, receiver: String, returns: String, typeParameters: List<String>, part: (RuntimeValue) -> RuntimeValue) =
+private fun component(index: Int, receiver: String, returns: String, typeParameters: List<String>, part: (Any?) -> Any?) =
     CustomFunctionDefinition(
         receiverType = receiver,
         functionName = "component${index + 1}",
@@ -13,14 +13,14 @@ private fun component(index: Int, receiver: String, returns: String, typeParamet
         parameterTypes = emptyList(),
         typeParameters = typeParameters.map { TypeParameter(name = it, typeUpperBound = null) },
         modifiers = setOf(FunctionModifier.operator),
-        executable = { _, subject, _, _ -> part(subject!!) },
+        executable = { _, subject, _, _ -> part(subject) },
         position = BUILTIN,
     )
 
 /** `val (a, b) = pair`. */
 object PairComponents {
     @Suppress("UNCHECKED_CAST")
-    private fun pair(value: RuntimeValue) = (value as DelegatedValue<Pair<RuntimeValue, RuntimeValue>>).value
+    private fun pair(value: Any?) = (value as DelegatedValue<Pair<Any?, Any?>>).value
 
     val functions = listOf(
         component(0, "Pair<A, B>", "A", listOf("A", "B")) { pair(it).first },
@@ -28,7 +28,7 @@ object PairComponents {
     )
 }
 
-fun IndexedValueValue(index: Int, value: RuntimeValue, typeArgument: DataType, symbolTable: SymbolTable) =
+fun IndexedValueValue(index: Int, value: Any?, typeArgument: DataType, symbolTable: SymbolTable) =
     DelegatedValue(index to value, IndexedValueClass.clazz, listOf(typeArgument), symbolTable)
 
 /** `IndexedValue<T>`: an element of a list with its index, as `withIndex()` gives them: `for ((i, x) in xs.withIndex())`. */
@@ -43,11 +43,11 @@ object IndexedValueClass {
     )
 
     @Suppress("UNCHECKED_CAST")
-    private fun indexed(value: RuntimeValue) = (value as DelegatedValue<Pair<Int, RuntimeValue>>).value
+    private fun indexed(value: Any?) = (value as DelegatedValue<Pair<Int, Any?>>).value
 
     val properties = listOf(
-        ExtensionProperty("index", listOf(TypeParameter("T", null)), "IndexedValue<T>", "Int", getter = { interpreter, receiver, _ ->
-            IntValue(indexed(receiver).first, interpreter.symbolTable())
+        ExtensionProperty("index", listOf(TypeParameter("T", null)), "IndexedValue<T>", "Int", getter = { _, receiver, _ ->
+            indexed(receiver).first
         }),
         ExtensionProperty("value", listOf(TypeParameter("T", null)), "IndexedValue<T>", "T", getter = { _, receiver, _ ->
             indexed(receiver).second
@@ -62,7 +62,7 @@ object IndexedValueClass {
             parameterTypes = emptyList(),
             typeParameters = listOf(TypeParameter(name = "T", typeUpperBound = null)),
             modifiers = setOf(FunctionModifier.operator),
-            executable = { interpreter, subject, _, _ -> IntValue(indexed(subject!!).first, interpreter.symbolTable()) },
+            executable = { _, subject, _, _ -> indexed(subject).first },
             position = BUILTIN,
         ),
         component(1, "IndexedValue<T>", "T", listOf("T")) { indexed(it).second },
@@ -74,7 +74,7 @@ object IndexedValueClass {
             typeParameters = listOf(TypeParameter(name = "T", typeUpperBound = null)),
             executable = { interpreter, subject, _, typeArguments ->
                 @Suppress("UNCHECKED_CAST")
-                val list = (subject as DelegatedValue<List<RuntimeValue>>).value
+                val list = (subject as DelegatedValue<List<Any?>>).value
                 val element = typeArguments.getValue("T")
                 val table = interpreter.symbolTable()
                 ListValue(

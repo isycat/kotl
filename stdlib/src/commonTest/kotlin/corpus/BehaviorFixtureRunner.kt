@@ -8,24 +8,15 @@ import com.isycat.kotl.error.ExecutionLimitException
 import com.isycat.kotl.error.ParseException
 import com.isycat.kotl.error.SemanticException
 import com.isycat.kotl.lexer.Lexer
-import com.isycat.kotl.model.BooleanValue
-import com.isycat.kotl.model.ByteValue
-import com.isycat.kotl.model.CharValue
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.LongValue
-import com.isycat.kotl.model.NullValue
-import com.isycat.kotl.model.RuntimeValue
 import com.isycat.kotl.model.ScriptNode
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
-import com.isycat.kotl.model.UnitValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 import kotlin.math.abs
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
@@ -210,7 +201,7 @@ object BehaviorFixtureRunner {
 
     private fun assertSuccess(
         ctx: String,
-        result: RuntimeValue,
+        result: Any?,
         interpreter: Interpreter,
         events: List<String>,
         expected: ExpectedOutcome.Success,
@@ -218,9 +209,16 @@ object BehaviorFixtureRunner {
         expected.scriptResult?.let { assertValue("$ctx.result", it, result) }
         val symbols = interpreter.symbolTable()
         expected.properties.forEach { (name, expectedVal) ->
-            val actual = symbols.findPropertyByDeclaredName(name)
-                ?: fail("$ctx: property `$name` was not declared")
-            assertValue("$ctx.$name", expectedVal, actual)
+            runCatching { symbols.findTransformedNameByDeclaredName(name) }
+                .getOrElse { fail("$ctx: property `$name` was not declared") }
+            val actual = interpreter.property(name)
+            assertValue(
+                "$ctx.$name",
+                expectedVal,
+                actual,
+                literalIndex = interpreter.propertyLiteral(name)?.index,
+                definition = interpreter.propertyDefinition(name),
+            )
         }
         expected.events?.let {
             assertEquals(it, events, "$ctx: observable events mismatch")
@@ -282,56 +280,62 @@ object BehaviorFixtureRunner {
         }
     }
 
-    private fun assertValue(ctx: String, expected: ExpectedValue, actual: RuntimeValue) {
+    private fun assertValue(
+        ctx: String,
+        expected: ExpectedValue,
+        actual: Any?,
+        literalIndex: Int? = null,
+        definition: Any? = null,
+    ) {
         when (expected) {
             is ExpectedValue.ByteVal -> {
-                assertIs<ByteValue>(actual, "$ctx: expected ByteValue, got $actual")
-                assertEquals(expected.value, actual.value, "$ctx: Byte value mismatch")
+                assertIs<Byte>(actual, "$ctx: expected Byte, got $actual")
+                assertEquals(expected.value, actual, "$ctx: Byte value mismatch")
             }
             is ExpectedValue.CharVal -> {
-                assertIs<CharValue>(actual, "$ctx: expected CharValue, got $actual")
-                assertEquals(expected.value, actual.value, "$ctx: Char value mismatch")
+                assertIs<Char>(actual, "$ctx: expected Char, got $actual")
+                assertEquals(expected.value, actual, "$ctx: Char value mismatch")
             }
             is ExpectedValue.IntVal -> {
-                assertIs<IntValue>(actual, "$ctx: expected IntValue, got $actual")
-                assertEquals(expected.value, actual.value, "$ctx: Int value mismatch")
+                assertIs<Int>(actual, "$ctx: expected Int, got $actual")
+                assertEquals(expected.value, actual, "$ctx: Int value mismatch")
                 expected.literalIndex?.let {
-                    assertEquals(it, actual.literal?.index, "$ctx: Int literal index mismatch")
+                    assertEquals(it, literalIndex, "$ctx: Int literal index mismatch")
                 }
             }
             is ExpectedValue.LongVal -> {
-                assertIs<LongValue>(actual, "$ctx: expected LongValue, got $actual")
-                assertEquals(expected.value, actual.value, "$ctx: Long value mismatch")
+                assertIs<Long>(actual, "$ctx: expected Long, got $actual")
+                assertEquals(expected.value, actual, "$ctx: Long value mismatch")
                 expected.literalIndex?.let {
-                    assertEquals(it, actual.literal?.index, "$ctx: Long literal index mismatch")
+                    assertEquals(it, literalIndex, "$ctx: Long literal index mismatch")
                 }
             }
             is ExpectedValue.DoubleVal -> {
-                assertIs<DoubleValue>(actual, "$ctx: expected DoubleValue, got $actual")
+                assertIs<Double>(actual, "$ctx: expected Double, got $actual")
                 val matches = when {
-                    expected.value.isNaN() -> actual.value.isNaN()
-                    expected.value.isInfinite() -> actual.value == expected.value
-                    expected.exactNegativeZero -> expected.value.toBits() == actual.value.toBits()
-                    else -> abs(expected.value - actual.value) <= expected.tolerance
+                    expected.value.isNaN() -> actual.isNaN()
+                    expected.value.isInfinite() -> actual == expected.value
+                    expected.exactNegativeZero -> expected.value.toBits() == actual.toBits()
+                    else -> abs(expected.value - actual) <= expected.tolerance
                 }
-                assertTrue(matches, "$ctx: expected Double ${expected.value} ± ${expected.tolerance}, got ${actual.value}")
+                assertTrue(matches, "$ctx: expected Double ${expected.value} ± ${expected.tolerance}, got $actual")
                 expected.literalIndex?.let {
-                    assertEquals(it, actual.literal?.index, "$ctx: Double literal index mismatch")
+                    assertEquals(it, literalIndex, "$ctx: Double literal index mismatch")
                 }
                 if (expected.definition !== ExpectedValue.UncheckedDefinition) {
-                    assertEquals(expected.definition, actual.definition, "$ctx: DoubleValue.definition mismatch")
+                    assertEquals(expected.definition, definition, "$ctx: Double definition mismatch")
                 }
             }
             is ExpectedValue.BoolVal -> {
-                assertIs<BooleanValue>(actual, "$ctx: expected BooleanValue, got $actual")
-                assertEquals(expected.value, actual.value, "$ctx: Boolean value mismatch")
+                assertIs<Boolean>(actual, "$ctx: expected Boolean, got $actual")
+                assertEquals(expected.value, actual, "$ctx: Boolean value mismatch")
             }
             is ExpectedValue.StringVal -> {
-                assertIs<StringValue>(actual, "$ctx: expected StringValue, got $actual")
-                assertEquals(expected.value, actual.value, "$ctx: String value mismatch")
+                assertIs<String>(actual, "$ctx: expected String, got $actual")
+                assertEquals(expected.value, actual, "$ctx: String value mismatch")
             }
-            ExpectedValue.UnitVal -> assertIs<UnitValue>(actual, "$ctx: expected UnitValue, got $actual")
-            ExpectedValue.NullVal -> assertIs<NullValue>(actual, "$ctx: expected NullValue, got $actual")
+            ExpectedValue.UnitVal -> assertIs<Unit>(actual, "$ctx: expected Unit, got $actual")
+            ExpectedValue.NullVal -> assertNull(actual, "$ctx: expected null, got $actual")
             is ExpectedValue.Custom -> expected.check(actual)
         }
     }

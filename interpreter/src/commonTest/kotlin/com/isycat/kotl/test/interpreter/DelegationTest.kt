@@ -1,8 +1,6 @@
 package com.isycat.kotl.test.interpreter
 
 import com.isycat.kotl.error.SemanticException
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.StringValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -13,7 +11,7 @@ class DelegationTest {
 
     private fun run(code: String) = interpreter(code, isDebug = false).also { it.eval() }.symbolTable()
 
-    private fun int(code: String, name: String) = (run(code).findPropertyByDeclaredName(name) as IntValue).value
+    private fun int(code: String, name: String) = (run(code).findPropertyByDeclaredName(name) as Int)
 
     @Test
     fun readingADelegatedPropertyCallsGetValue() {
@@ -41,7 +39,7 @@ class DelegationTest {
             val alice by Namer()
             val said = alice
         """.trimIndent()
-        assertEquals("I am alice", (run(code).findPropertyByDeclaredName("said") as StringValue).value)
+        assertEquals("I am alice", (run(code).findPropertyByDeclaredName("said") as String))
     }
 
     @Test

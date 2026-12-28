@@ -4,7 +4,6 @@ import com.isycat.kotl.error.ParseException
 import com.isycat.kotl.error.SemanticException
 import com.isycat.kotl.error.TypeMismatchException
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -114,6 +113,6 @@ class ErrorMessagesTest {
             code = "val r = try { 1 / 0 } catch (e: Throwable) { -1 }",
             executionEnvironment = environment(),
         ).also { it.eval() }
-        assertEquals(-1, (caught.symbolTable().findPropertyByDeclaredName("r") as IntValue).value, "the script catches it")
+        assertEquals(-1, (caught.symbolTable().findPropertyByDeclaredName("r") as Int), "the script catches it")
     }
 }

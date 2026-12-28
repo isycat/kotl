@@ -2,9 +2,6 @@ package com.isycat.kotl.test.interpreter
 
 import com.isycat.kotl.model.ExecutionEnvironment
 import com.isycat.kotl.model.ExtensionProperty
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.NullValue
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.model.TypeParameter
 import com.isycat.kotl.test.semanticanalysis.assertSemanticFail
 import kotlin.test.Test
@@ -19,7 +16,7 @@ class CustomBuiltinExtensionPropertyTest {
                 receiver = "String",
                 type = "Int",
                 getter = { interpreter, subject, typeArgs ->
-                    IntValue((subject as StringValue).value.length * 10, interpreter.symbolTable())
+                    (subject as String).length * 10
                 }
             ))
         }
@@ -32,8 +29,8 @@ class CustomBuiltinExtensionPropertyTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals(30, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(50, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(30, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(50, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -45,7 +42,7 @@ class CustomBuiltinExtensionPropertyTest {
                 receiver = "String",
                 type = "Int",
                 setter = { interpreter, subject, value, typeArgs ->
-                    hostScopeVariable += (value as IntValue).value
+                    hostScopeVariable += (value as Int)
                 }
             ))
         }
@@ -70,10 +67,10 @@ class CustomBuiltinExtensionPropertyTest {
                 receiver = "String",
                 type = "Int",
                 getter = { interpreter, subject, typeArgs ->
-                    IntValue(hostScopeVariable, interpreter.symbolTable())
+                    hostScopeVariable
                 },
                 setter = { interpreter, subject, value, typeArgs ->
-                    hostScopeVariable += (value as IntValue).value
+                    hostScopeVariable += (value as Int)
                 }
             ))
         }
@@ -89,8 +86,8 @@ class CustomBuiltinExtensionPropertyTest {
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
         assertEquals(25, hostScopeVariable)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(25, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(25, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -101,7 +98,7 @@ class CustomBuiltinExtensionPropertyTest {
                 receiver = "String",
                 type = "Int",
                 getter = { interpreter, subject, typeArgs ->
-                    IntValue((subject as StringValue).value.length * 10, interpreter.symbolTable())
+                    (subject as String).length * 10
                 }
             ))
         }
@@ -136,13 +133,13 @@ class CustomBuiltinExtensionPropertyTest {
                 declaredName = "prop",
                 receiver = "String",
                 type = "Int",
-                getter = { interpreter, subject, typeArgs -> IntValue(1, interpreter.symbolTable()) }
+                getter = { interpreter, subject, typeArgs -> 1 }
             ))
             registerExtensionProperty(ExtensionProperty(
                 declaredName = "prop",
                 receiver = "String",
                 type = "Int",
-                getter = { interpreter, subject, typeArgs -> IntValue(1, interpreter.symbolTable()) }
+                getter = { interpreter, subject, typeArgs -> 1 }
             ))
         }
         assertSemanticFail(code = "", environment = env)
@@ -155,13 +152,13 @@ class CustomBuiltinExtensionPropertyTest {
                 declaredName = "prop",
                 receiver = "List<Any>",
                 type = "Int",
-                getter = { interpreter, subject, typeArgs -> IntValue(1, interpreter.symbolTable()) }
+                getter = { interpreter, subject, typeArgs -> 1 }
             ))
             registerExtensionProperty(ExtensionProperty(
                 declaredName = "prop",
                 receiver = "List<Any>",
                 type = "Int",
-                getter = { interpreter, subject, typeArgs -> IntValue(1, interpreter.symbolTable()) }
+                getter = { interpreter, subject, typeArgs -> 1 }
             ))
         }
         assertSemanticFail(code = "", environment = env)
@@ -175,14 +172,14 @@ class CustomBuiltinExtensionPropertyTest {
                 typeParameters = listOf(TypeParameter("T", "Any")),
                 receiver = "List<T>",
                 type = "Int",
-                getter = { interpreter, subject, typeArgs -> IntValue(1, interpreter.symbolTable()) }
+                getter = { interpreter, subject, typeArgs -> 1 }
             ))
             registerExtensionProperty(ExtensionProperty(
                 declaredName = "prop",
                 typeParameters = listOf(TypeParameter("T", "Any")),
                 receiver = "List<T>",
                 type = "Int",
-                getter = { interpreter, subject, typeArgs -> IntValue(1, interpreter.symbolTable()) }
+                getter = { interpreter, subject, typeArgs -> 1 }
             ))
         }
         assertSemanticFail(code = "", environment = env)
@@ -195,14 +192,14 @@ class CustomBuiltinExtensionPropertyTest {
                 declaredName = "prop",
                 receiver = "List<Any?>",
                 type = "Int",
-                getter = { interpreter, subject, typeArgs -> IntValue(1, interpreter.symbolTable()) }
+                getter = { interpreter, subject, typeArgs -> 1 }
             ))
             registerExtensionProperty(ExtensionProperty(
                 declaredName = "prop",
                 typeParameters = listOf(TypeParameter("T", "Any?")),
                 receiver = "List<T>",
                 type = "Int",
-                getter = { interpreter, subject, typeArgs -> IntValue(1, interpreter.symbolTable()) }
+                getter = { interpreter, subject, typeArgs -> 1 }
             ))
         }
         assertSemanticFail(code = "", environment = env)
@@ -216,13 +213,13 @@ class CustomBuiltinExtensionPropertyTest {
                 typeParameters = listOf(TypeParameter("T", "Any?")),
                 receiver = "List<T>",
                 type = "Int",
-                getter = { interpreter, subject, typeArgs -> IntValue(1, interpreter.symbolTable()) }
+                getter = { interpreter, subject, typeArgs -> 1 }
             ))
             registerExtensionProperty(ExtensionProperty(
                 declaredName = "prop",
                 receiver = "List<Int>",
                 type = "Int",
-                getter = { interpreter, subject, typeArgs -> IntValue(2, interpreter.symbolTable()) }
+                getter = { interpreter, subject, typeArgs -> 2 }
             ))
         }
         val interpreter = interpreter("""
@@ -234,8 +231,8 @@ class CustomBuiltinExtensionPropertyTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(1, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(1, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -246,7 +243,7 @@ class CustomBuiltinExtensionPropertyTest {
                 typeParameters = listOf(TypeParameter("K", "Any?"), TypeParameter("V", "Any?")),
                 receiver = "Pair<K, V>",
                 type = "Int",
-                getter = { interpreter, subject, typeArgs -> IntValue(10, interpreter.symbolTable()) }
+                getter = { interpreter, subject, typeArgs -> 10 }
             ))
         }
         val interpreter = interpreter("""
@@ -258,8 +255,8 @@ class CustomBuiltinExtensionPropertyTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(-5, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(-5, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -269,7 +266,7 @@ class CustomBuiltinExtensionPropertyTest {
                 declaredName = "prop",
                 receiver = "Int",
                 type = "Pair<Int, Double>?",
-                getter = { interpreter, subject, typeArgs -> NullValue }
+                getter = { interpreter, subject, typeArgs -> null }
             ))
         }
         assertSemanticFail("""

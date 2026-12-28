@@ -1,8 +1,5 @@
 package com.isycat.kotl.test.interpreter
 
-import com.isycat.kotl.model.DoubleValue
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.LongValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -19,9 +16,9 @@ class NumericTypeTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals(0, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(15, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(-12, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
+        assertEquals(0, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(15, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(-12, (symbolTable.findPropertyByDeclaredName("c") as Int))
     }
 
     @Test
@@ -36,9 +33,9 @@ class NumericTypeTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals(0, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(15, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(-12, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
+        assertEquals(0, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(15, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(-12, (symbolTable.findPropertyByDeclaredName("c") as Int))
     }
 }
 
@@ -53,7 +50,7 @@ class NumberLiteralFormTest {
         """.trimIndent(), isDebug = false)
         interpreter.eval()
         val symbolTable = interpreter.callStack.currentSymbolTable()
-        assertEquals(listOf(4L, -7L, -3L), listOf("a", "b", "c").map { (symbolTable.findPropertyByDeclaredName(it) as LongValue).value })
+        assertEquals(listOf(4L, -7L, -3L), listOf("a", "b", "c").map { (symbolTable.findPropertyByDeclaredName(it) as Long) })
     }
 
     @Test
@@ -66,9 +63,9 @@ class NumberLiteralFormTest {
         """.trimIndent(), isDebug = false)
         interpreter.eval()
         val symbolTable = interpreter.callStack.currentSymbolTable()
-        assertEquals(1002, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(1500.25, (symbolTable.findPropertyByDeclaredName("b") as DoubleValue).value)
-        assertEquals(3000000000L, (symbolTable.findPropertyByDeclaredName("c") as LongValue).value)
-        assertEquals(1000.0, (symbolTable.findPropertyByDeclaredName("d") as DoubleValue).value)
+        assertEquals(1002, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(1500.25, (symbolTable.findPropertyByDeclaredName("b") as Double))
+        assertEquals(3000000000L, (symbolTable.findPropertyByDeclaredName("c") as Long))
+        assertEquals(1000.0, (symbolTable.findPropertyByDeclaredName("d") as Double))
     }
 }

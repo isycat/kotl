@@ -8,16 +8,7 @@ import com.isycat.kotl.error.EvaluateRuntimeException
 import com.isycat.kotl.error.ParseException
 import com.isycat.kotl.error.SemanticException
 import com.isycat.kotl.lexer.Lexer
-import com.isycat.kotl.model.BooleanValue
-import com.isycat.kotl.model.CharValue
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.FloatValue
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.LongValue
-import com.isycat.kotl.model.StringValue
-import com.isycat.kotl.model.UIntValue
-import com.isycat.kotl.model.ULongValue
 import com.isycat.kotl.tooling.v1.DeclarationKind
 import com.isycat.kotl.tooling.v1.KotlFrontendV1
 import com.isycat.kotl.tooling.v1.LiteralDependencyKind
@@ -140,18 +131,18 @@ class Phase3CDeclarationsTest {
 
         val interp = Interpreter(ast, env).also { it.eval() }
         val st = interp.callStack.currentSymbolTable()
-        assertEquals(-45, (st.findPropertyByDeclaredName("outNeg") as IntValue).value)
-        assertEquals(299L, (st.findPropertyByDeclaredName("outLong") as LongValue).value)
-        assertEquals(3.75, (st.findPropertyByDeclaredName("outDbl") as DoubleValue).value)
-        assertEquals(7.0f, (st.findPropertyByDeclaredName("outFlt") as FloatValue).value)
-        assertEquals(15u, (st.findPropertyByDeclaredName("outUInt") as UIntValue).value)
-        assertEquals(123uL, (st.findPropertyByDeclaredName("outULong") as ULongValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("outBool") as BooleanValue).value)
-        assertEquals('Z', (st.findPropertyByDeclaredName("outChar") as CharValue).value)
-        assertEquals("base=10,shifted=45,sum=11", (st.findPropertyByDeclaredName("outStr") as StringValue).value)
-        assertEquals("v3:p:8080:45", (st.findPropertyByDeclaredName("outInfo") as StringValue).value)
-        assertEquals(8080, (st.findPropertyByDeclaredName("outPort") as IntValue).value)
-        assertEquals(3, (st.findPropertyByDeclaredName("outVer") as IntValue).value)
+        assertEquals(-45, (st.findPropertyByDeclaredName("outNeg") as Int))
+        assertEquals(299L, (st.findPropertyByDeclaredName("outLong") as Long))
+        assertEquals(3.75, (st.findPropertyByDeclaredName("outDbl") as Double))
+        assertEquals(7.0f, (st.findPropertyByDeclaredName("outFlt") as Float))
+        assertEquals(15u, (st.findPropertyByDeclaredName("outUInt") as UInt))
+        assertEquals(123uL, (st.findPropertyByDeclaredName("outULong") as ULong))
+        assertEquals(true, (st.findPropertyByDeclaredName("outBool") as Boolean))
+        assertEquals('Z', (st.findPropertyByDeclaredName("outChar") as Char))
+        assertEquals("base=10,shifted=45,sum=11", (st.findPropertyByDeclaredName("outStr") as String))
+        assertEquals("v3:p:8080:45", (st.findPropertyByDeclaredName("outInfo") as String))
+        assertEquals(8080, (st.findPropertyByDeclaredName("outPort") as Int))
+        assertEquals(3, (st.findPropertyByDeclaredName("outVer") as Int))
     }
 
     @Test
@@ -187,8 +178,8 @@ class Phase3CDeclarationsTest {
         val view = KotlFrontendV1.checkModules(modules, env, entryExpression = "app.answer()")
         assertTrue("syntax.const-val" in view.requirements.features)
         assertTrue(KotlFrontendV1.exportModuleGraph(modules, env, entryExpression = "app.answer()").programView.declarations.isNotEmpty())
-        val res = KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "app.answer()").eval() as IntValue
-        assertEquals(62, res.value)
+        val res = KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "app.answer()").eval() as Int
+        assertEquals(62, res)
     }
 
     @Test
@@ -258,10 +249,10 @@ class Phase3CDeclarationsTest {
 
         val interp = evalScript(code, env)
         val st = interp.callStack.currentSymbolTable()
-        assertEquals(true, (st.findPropertyByDeclaredName("isPt") as BooleanValue).value)
+        assertEquals(true, (st.findPropertyByDeclaredName("isPt") as Boolean))
         // 42 + 0 + 7 + 3 + 4 + 11 + 22 + 5 + 99 = 193
-        assertEquals(193, (st.findPropertyByDeclaredName("total") as IntValue).value)
-        assertEquals("ok", (st.findPropertyByDeclaredName("tag") as StringValue).value)
+        assertEquals(193, (st.findPropertyByDeclaredName("total") as Int))
+        assertEquals("ok", (st.findPropertyByDeclaredName("tag") as String))
     }
 
     @Test
@@ -303,8 +294,8 @@ class Phase3CDeclarationsTest {
                 ),
             ),
         )
-        val res = KotlFrontendV1.createModuleInterpreter(okModules, env, entryExpression = "app.run()").eval() as IntValue
-        assertEquals(42, res.value)
+        val res = KotlFrontendV1.createModuleInterpreter(okModules, env, entryExpression = "app.run()").eval() as Int
+        assertEquals(42, res)
 
         // Private typealias denied across files
         val privateViolation = listOf(
@@ -406,11 +397,11 @@ class Phase3CDeclarationsTest {
         assertTrue(KotlFrontendV1.exportScriptGraph(SourceUnit("iface.kt", code), env).programView.declarations.isNotEmpty())
 
         val st = evalScript(code, env).callStack.currentSymbolTable()
-        assertEquals("Named(ada#42)", (st.findPropertyByDeclaredName("desc1") as StringValue).value)
-        assertEquals("[42]:grace#42", (st.findPropertyByDeclaredName("desc2") as StringValue).value)
-        assertEquals("L+R", (st.findPropertyByDeclaredName("cTag") as StringValue).value)
-        assertEquals("hello-L/hello-R", (st.findPropertyByDeclaredName("cGreet") as StringValue).value)
-        assertEquals(107, (st.findPropertyByDeclaredName("dSum") as IntValue).value)
+        assertEquals("Named(ada#42)", (st.findPropertyByDeclaredName("desc1") as String))
+        assertEquals("[42]:grace#42", (st.findPropertyByDeclaredName("desc2") as String))
+        assertEquals("L+R", (st.findPropertyByDeclaredName("cTag") as String))
+        assertEquals("hello-L/hello-R", (st.findPropertyByDeclaredName("cGreet") as String))
+        assertEquals(107, (st.findPropertyByDeclaredName("dSum") as Int))
     }
 
     @Test
@@ -528,14 +519,14 @@ class Phase3CDeclarationsTest {
         interp.eval()
         run {
             val st = interp.callStack.currentSymbolTable()
-            assertEquals(2, (st.findPropertyByDeclaredName("countAfter2") as IntValue).value)
-            assertEquals(2, (st.findPropertyByDeclaredName("countViaFactory") as IntValue).value)
-            assertEquals(112, (st.findPropertyByDeclaredName("instRead") as IntValue).value)
-            assertEquals(1, (st.findPropertyByDeclaredName("c1") as IntValue).value)
-            assertEquals(2, (st.findPropertyByDeclaredName("c2") as IntValue).value)
-            assertEquals(3, (st.findPropertyByDeclaredName("c3") as IntValue).value)
-            assertEquals(3, (st.findPropertyByDeclaredName("finalCounter") as IntValue).value)
-            assertEquals(202, (st.findPropertyByDeclaredName("initVal") as IntValue).value)
+            assertEquals(2, (st.findPropertyByDeclaredName("countAfter2") as Int))
+            assertEquals(2, (st.findPropertyByDeclaredName("countViaFactory") as Int))
+            assertEquals(112, (st.findPropertyByDeclaredName("instRead") as Int))
+            assertEquals(1, (st.findPropertyByDeclaredName("c1") as Int))
+            assertEquals(2, (st.findPropertyByDeclaredName("c2") as Int))
+            assertEquals(3, (st.findPropertyByDeclaredName("c3") as Int))
+            assertEquals(3, (st.findPropertyByDeclaredName("finalCounter") as Int))
+            assertEquals(202, (st.findPropertyByDeclaredName("initVal") as Int))
         }
 
         // Run #2 after Interpreter.reset(): companion mutable state MUST NOT leak across runs!
@@ -543,8 +534,8 @@ class Phase3CDeclarationsTest {
         interp.eval()
         run {
             val st = interp.callStack.currentSymbolTable()
-            assertEquals(2, (st.findPropertyByDeclaredName("countAfter2") as IntValue).value)
-            assertEquals(3, (st.findPropertyByDeclaredName("finalCounter") as IntValue).value)
+            assertEquals(2, (st.findPropertyByDeclaredName("countAfter2") as Int))
+            assertEquals(3, (st.findPropertyByDeclaredName("finalCounter") as Int))
         }
     }
 
@@ -587,8 +578,8 @@ class Phase3CDeclarationsTest {
             ),
         )
         // t1.n = 17, t2.n = 27, issued = 2 -> 46
-        val res = KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "q.run()").eval() as IntValue
-        assertEquals(46, res.value)
+        val res = KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "q.run()").eval() as Int
+        assertEquals(46, res)
 
         // Private companion member denied across files
         val privateErr = listOf(
@@ -704,18 +695,18 @@ class Phase3CDeclarationsTest {
         assertTrue(KotlFrontendV1.exportScriptGraph(SourceUnit("field.kt", code), env).programView.declarations.isNotEmpty())
 
         val st = evalScript(code, env).callStack.currentSymbolTable()
-        assertEquals(0, (st.findPropertyByDeclaredName("initSetterCalls") as IntValue).value)
-        assertEquals(-5, (st.findPropertyByDeclaredName("initClamped") as IntValue).value)
-        assertEquals(-5, (st.findPropertyByDeclaredName("afterNeg") as IntValue).value)
-        assertEquals(30, (st.findPropertyByDeclaredName("afterPos") as IntValue).value)
-        assertEquals(2, (st.findPropertyByDeclaredName("afterSetterCalls") as IntValue).value)
-        assertEquals(42, (st.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(41, (st.findPropertyByDeclaredName("inf") as IntValue).value)
-        assertEquals(0, (st.findPropertyByDeclaredName("topInitCalls") as IntValue).value)
-        assertEquals(101, (st.findPropertyByDeclaredName("topBefore") as IntValue).value)
-        assertEquals(51, (st.findPropertyByDeclaredName("topAfter") as IntValue).value)
-        assertEquals(1, (st.findPropertyByDeclaredName("topCallsAfter") as IntValue).value)
-        assertEquals(777, (st.findPropertyByDeclaredName("nextCall") as IntValue).value)
+        assertEquals(0, (st.findPropertyByDeclaredName("initSetterCalls") as Int))
+        assertEquals(-5, (st.findPropertyByDeclaredName("initClamped") as Int))
+        assertEquals(-5, (st.findPropertyByDeclaredName("afterNeg") as Int))
+        assertEquals(30, (st.findPropertyByDeclaredName("afterPos") as Int))
+        assertEquals(2, (st.findPropertyByDeclaredName("afterSetterCalls") as Int))
+        assertEquals(42, (st.findPropertyByDeclaredName("d") as Int))
+        assertEquals(41, (st.findPropertyByDeclaredName("inf") as Int))
+        assertEquals(0, (st.findPropertyByDeclaredName("topInitCalls") as Int))
+        assertEquals(101, (st.findPropertyByDeclaredName("topBefore") as Int))
+        assertEquals(51, (st.findPropertyByDeclaredName("topAfter") as Int))
+        assertEquals(1, (st.findPropertyByDeclaredName("topCallsAfter") as Int))
+        assertEquals(777, (st.findPropertyByDeclaredName("nextCall") as Int))
     }
 
     @Test
@@ -801,7 +792,7 @@ class Phase3CDeclarationsTest {
         """.trimIndent()
 
         val st = evalScript(okCode).callStack.currentSymbolTable()
-        assertEquals("kotl:7:obj-ok:top-ok:local-ok", (st.findPropertyByDeclaredName("result") as StringValue).value)
+        assertEquals("kotl:7:obj-ok:top-ok:local-ok", (st.findPropertyByDeclaredName("result") as String))
 
         // Reading uninitialized lateinit member throws EvaluateRuntimeException with clear message
         val errMember = assertFailsWith<EvaluateRuntimeException> {
@@ -936,12 +927,12 @@ class Phase3CDeclarationsTest {
         assertTrue(KotlFrontendV1.exportScriptGraph(SourceUnit("when_exh.kt", code), env).programView.declarations.isNotEmpty())
 
         val st = evalScript(code, env).callStack.currentSymbolTable()
-        assertEquals(1, (st.findPropertyByDeclaredName("r1") as IntValue).value)
-        assertEquals(5, (st.findPropertyByDeclaredName("r2") as IntValue).value)
-        assertEquals(3, (st.findPropertyByDeclaredName("r3") as IntValue).value)
-        assertEquals(30, (st.findPropertyByDeclaredName("r4") as IntValue).value)
-        assertEquals(99, (st.findPropertyByDeclaredName("r5") as IntValue).value)
-        assertEquals(-23, (st.findPropertyByDeclaredName("r6") as IntValue).value)
+        assertEquals(1, (st.findPropertyByDeclaredName("r1") as Int))
+        assertEquals(5, (st.findPropertyByDeclaredName("r2") as Int))
+        assertEquals(3, (st.findPropertyByDeclaredName("r3") as Int))
+        assertEquals(30, (st.findPropertyByDeclaredName("r4") as Int))
+        assertEquals(99, (st.findPropertyByDeclaredName("r5") as Int))
+        assertEquals(-23, (st.findPropertyByDeclaredName("r6") as Int))
     }
 
     @Test
@@ -973,8 +964,8 @@ class Phase3CDeclarationsTest {
                 ),
             ),
         )
-        val res = KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "shapes.score(shapes.Circle(5)) + shapes.score(shapes.Square(3))").eval() as IntValue
-        assertEquals(22, res.value)
+        val res = KotlFrontendV1.createModuleInterpreter(modules, env, entryExpression = "shapes.score(shapes.Circle(5)) + shapes.score(shapes.Square(3))").eval() as Int
+        assertEquals(22, res)
 
         // Missing subclass from another same-package file MUST be caught!
         val missingCaseModules = listOf(

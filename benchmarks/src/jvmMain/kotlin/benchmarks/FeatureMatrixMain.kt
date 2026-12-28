@@ -13,7 +13,6 @@ import com.isycat.kotl.compiler.storage.StorageAnalyzer
 import com.isycat.kotl.compiler.storage.StorageBudgetConfig
 import com.isycat.kotl.compiler.storage.StoragePlanValidator
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 import com.isycat.kotl.tooling.v1.CORE_REGISTRY_ID
 import com.isycat.kotl.tooling.v1.FeatureRegistry
@@ -537,7 +536,7 @@ object FeatureMatrixGenerator {
             }
             val view = KotlFrontendV1.checkModules(fix.modules, env, entryExpression = fix.entryExpression)
             val interp = KotlFrontendV1.createModuleInterpreter(fix.modules, env, entryExpression = fix.entryExpression)
-            val actual = (interp.eval() as IntValue).value
+            val actual = interp.eval() as Int
             check(actual == fix.expectedInt) {
                 "Interpreter conformance fixture '${fix.fixtureId}' returned $actual, expected ${fix.expectedInt}"
             }

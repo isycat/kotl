@@ -1,6 +1,5 @@
 package com.isycat.kotl.test.interpreter
 
-import com.isycat.kotl.model.IntValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -24,6 +23,6 @@ class ScriptExtensionPropertyTest {
             val d = Holder(7).held
         """.trimIndent()
         val table = interpreter(code, isDebug = false).also { it.eval() }.symbolTable()
-        assertEquals(listOf(8, 8, 5, 7), listOf("a", "b", "c", "d").map { (table.findPropertyByDeclaredName(it) as IntValue).value })
+        assertEquals(listOf(8, 8, 5, 7), listOf("a", "b", "c", "d").map { (table.findPropertyByDeclaredName(it) as Int) })
     }
 }

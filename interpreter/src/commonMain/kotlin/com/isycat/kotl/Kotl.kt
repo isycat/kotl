@@ -3,13 +3,12 @@ package com.isycat.kotl
 import com.isycat.kotl.frontend.FrontendCompiler
 import com.isycat.kotl.lexer.Lexer
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.RuntimeValue
 
 fun KotlInterpreter(filename: String, code: String, executionEnvironment: ExecutionEnvironment): Interpreter {
     return FrontendCompiler.checkScript(filename, code, executionEnvironment).createInterpreter()
 }
 
-fun evalKotlExpression(filename: String, code: String, executionEnvironment: ExecutionEnvironment): RuntimeValue {
+fun evalKotlExpression(filename: String, code: String, executionEnvironment: ExecutionEnvironment): Any? {
     return FrontendCompiler.checkExpression(filename, code, executionEnvironment).createInterpreter().eval()
 }
 

@@ -13,13 +13,8 @@ class ComparableInterface {
                 // Otherwise, it won't pass LoopTest.
                 modifiers = setOf(/*FunctionModifier.operator,*/ FunctionModifier.open),
                 parameterTypes = listOf(CustomFunctionParameter(name = "other", type = "T")),
-                executable = exe@ { interpreter, receiver, args, typeArgs ->
-                    if (receiver is ComparableRuntimeValue<*, *> && args[0] is ComparableRuntimeValue<*, *>) {
-                        return@exe interpreter.symbolTable().intValue(
-                            (receiver as ComparableRuntimeValue<Comparable<Any>, Any>).compareTo(args[0] as ComparableRuntimeValue<Comparable<Any>, Any>),
-                        )
-                    }
-                    throw RuntimeException("${receiver?.type()?.descriptiveName} is not comparable with ${args[0].type().descriptiveName}")
+                executable = exe@ { _, receiver, args, _ ->
+                    compareKotlValues(receiver, args[0])
                 }
             )
         )

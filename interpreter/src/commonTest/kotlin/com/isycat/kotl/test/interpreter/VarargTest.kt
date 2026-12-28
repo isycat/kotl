@@ -4,10 +4,8 @@ import com.isycat.kotl.error.SemanticException
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.KotlinValueHolder
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -17,7 +15,7 @@ class VarargTest {
     private fun ints(code: String, vararg names: String, env: ExecutionEnvironment = ExecutionEnvironment()): List<Int> {
         val interpreter = interpreter(code, isDebug = false, executionEnvironment = env)
         interpreter.eval()
-        return names.map { (interpreter.symbolTable().findPropertyByDeclaredName(it) as IntValue).value }
+        return names.map { (interpreter.symbolTable().findPropertyByDeclaredName(it) as Int) }
     }
 
     @Test
@@ -84,15 +82,15 @@ class VarargTest {
                     ),
                     executable = { interpreter, _, args, _ ->
                         val parts = (args[1] as KotlinValueHolder<*>).value as List<*>
-                        StringValue((args[0] as StringValue).value + ":" + parts.joinToString(",") { (it as IntValue).value.toString() }, interpreter.symbolTable())
+                        (args[0] as String) + ":" + parts.joinToString(",") { (it as Int).toString() }
                     },
                 ),
             )
         }
         val interpreter = interpreter("val s = joined(\"n\", 1, 2, 3)\nval t = joined(\"none\")", isDebug = false, executionEnvironment = env)
         interpreter.eval()
-        assertEquals("n:1,2,3", (interpreter.symbolTable().findPropertyByDeclaredName("s") as StringValue).value)
-        assertEquals("none:", (interpreter.symbolTable().findPropertyByDeclaredName("t") as StringValue).value)
+        assertEquals("n:1,2,3", (interpreter.symbolTable().findPropertyByDeclaredName("s") as String))
+        assertEquals("none:", (interpreter.symbolTable().findPropertyByDeclaredName("t") as String))
     }
 
     @Test

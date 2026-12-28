@@ -1,7 +1,5 @@
 import com.isycat.kotl.KotlInterpreter
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -31,12 +29,12 @@ class DestructuringStdLibTest {
             val pairs = listOf(1 to "one", 2 to "two").map { (n, word) -> word + n }.joinToString(",")
             """.trimIndent(),
         )
-        fun int(name: String) = (table.findPropertyByDeclaredName(name) as IntValue).value
+        fun int(name: String) = (table.findPropertyByDeclaredName(name) as Int)
         assertEquals(listOf(1, 2, 4), listOf(int("a"), int("b"), int("d")))
-        assertEquals("xy", (table.findPropertyByDeclaredName("keys") as StringValue).value)
+        assertEquals("xy", (table.findPropertyByDeclaredName("keys") as String))
         assertEquals(3, int("sum"))
         assertEquals(20 + 60, int("weighted"))
         assertEquals(2, int("lastIndex"))
-        assertEquals("one1,two2", (table.findPropertyByDeclaredName("pairs") as StringValue).value)
+        assertEquals("one1,two2", (table.findPropertyByDeclaredName("pairs") as String))
     }
 }

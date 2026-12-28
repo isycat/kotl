@@ -1,7 +1,6 @@
 package com.isycat.kotl.test.interpreter
 
 import com.isycat.kotl.model.ClassInstance
-import com.isycat.kotl.model.IntValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
@@ -23,8 +22,8 @@ class ClassInitializerTest {
         assertEquals(2, o.getAllMemberProperties().size)
         assertFails { o.findPropertyByDeclaredName("a") }
         assertFails { o.findPropertyByDeclaredName("b") }
-        assertEquals(2, (o.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(25, (o.findPropertyByDeclaredName("d") as IntValue).value)
+        assertEquals(2, (o.findPropertyByDeclaredName("c") as Int))
+        assertEquals(25, (o.findPropertyByDeclaredName("d") as Int))
     }
 
     @Test
@@ -43,11 +42,11 @@ class ClassInitializerTest {
         assertTrue(symbolTable.findPropertyByDeclaredName("o") is ClassInstance)
         val o = symbolTable.findPropertyByDeclaredName("o") as ClassInstance
         assertEquals(4, o.getAllMemberProperties().size)
-        assertEquals(23, (o.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(23, (o.findPropertyByDeclaredName("a") as Int))
         assertFails { o.findPropertyByDeclaredName("b") }
-        assertEquals(2, (o.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(25, (o.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(5, (o.findPropertyByDeclaredName("e") as IntValue).value)
+        assertEquals(2, (o.findPropertyByDeclaredName("c") as Int))
+        assertEquals(25, (o.findPropertyByDeclaredName("d") as Int))
+        assertEquals(5, (o.findPropertyByDeclaredName("e") as Int))
     }
 
     @Test
@@ -68,7 +67,7 @@ class ClassInitializerTest {
         assertTrue(symbolTable.findPropertyByDeclaredName("o") is ClassInstance)
         val o = symbolTable.findPropertyByDeclaredName("o") as ClassInstance
         assertEquals(1, o.getAllMemberProperties().size)
-        assertEquals(25, (o.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(25, (o.findPropertyByDeclaredName("a") as Int))
     }
 
     @Test
@@ -89,7 +88,7 @@ class ClassInitializerTest {
         assertTrue(symbolTable.findPropertyByDeclaredName("o") is ClassInstance)
         val o = symbolTable.findPropertyByDeclaredName("o") as ClassInstance
         assertEquals(1, o.getAllMemberProperties().size)
-        assertEquals(25, (o.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(25, (o.findPropertyByDeclaredName("a") as Int))
     }
 
     @Test
@@ -110,7 +109,7 @@ class ClassInitializerTest {
         assertTrue(symbolTable.findPropertyByDeclaredName("o") is ClassInstance)
         val o = symbolTable.findPropertyByDeclaredName("o") as ClassInstance
         assertEquals(1, o.getAllMemberProperties().size)
-        assertEquals(25, (o.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(25, (o.findPropertyByDeclaredName("a") as Int))
     }
 
     @Test
@@ -134,7 +133,7 @@ class ClassInitializerTest {
         assertTrue(symbolTable.findPropertyByDeclaredName("o") is ClassInstance)
         val o = symbolTable.findPropertyByDeclaredName("o") as ClassInstance
         assertEquals(1, o.getAllMemberProperties().size)
-        assertEquals(29, (o.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(29, (o.findPropertyByDeclaredName("a") as Int))
     }
 
     @Test
@@ -163,12 +162,12 @@ class ClassInitializerTest {
         assertTrue(symbolTable.findPropertyByDeclaredName("o") is ClassInstance)
         val o = symbolTable.findPropertyByDeclaredName("o") as ClassInstance
         assertEquals(6, o.getAllMemberProperties().size)
-        assertEquals(1, (o.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(4, (o.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(3, (o.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(5, (o.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(7, (o.findPropertyByDeclaredName("e") as IntValue).value)
-        assertEquals(8, (o.findPropertyByDeclaredName("f") as IntValue).value)
+        assertEquals(1, (o.findPropertyByDeclaredName("a") as Int))
+        assertEquals(4, (o.findPropertyByDeclaredName("b") as Int))
+        assertEquals(3, (o.findPropertyByDeclaredName("c") as Int))
+        assertEquals(5, (o.findPropertyByDeclaredName("d") as Int))
+        assertEquals(7, (o.findPropertyByDeclaredName("e") as Int))
+        assertEquals(8, (o.findPropertyByDeclaredName("f") as Int))
     }
 
     @Test
@@ -204,17 +203,17 @@ class ClassInitializerTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a") as Int))
         assertTrue(symbolTable.findPropertyByDeclaredName("o") is ClassInstance)
         val o = symbolTable.findPropertyByDeclaredName("o") as ClassInstance
         assertEquals(7, o.getAllMemberProperties().size)
-        assertEquals(30, (o.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(20, (o.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(40, (o.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(20, (o.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(50, (o.findPropertyByDeclaredName("e") as IntValue).value)
-        assertEquals(20, (o.findPropertyByDeclaredName("f") as IntValue).value)
-        assertEquals(60, (o.findPropertyByDeclaredName("g") as IntValue).value)
+        assertEquals(30, (o.findPropertyByDeclaredName("a") as Int))
+        assertEquals(20, (o.findPropertyByDeclaredName("b") as Int))
+        assertEquals(40, (o.findPropertyByDeclaredName("c") as Int))
+        assertEquals(20, (o.findPropertyByDeclaredName("d") as Int))
+        assertEquals(50, (o.findPropertyByDeclaredName("e") as Int))
+        assertEquals(20, (o.findPropertyByDeclaredName("f") as Int))
+        assertEquals(60, (o.findPropertyByDeclaredName("g") as Int))
     }
 
     @Test
@@ -236,11 +235,11 @@ class ClassInitializerTest {
         assertTrue(symbolTable.findPropertyByDeclaredName("o") is ClassInstance)
         val o = symbolTable.findPropertyByDeclaredName("o") as ClassInstance
         assertEquals(6, o.getAllMemberProperties().size)
-        assertEquals(12, (o.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(13, (o.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(24, (o.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(12, (o.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(13, (o.findPropertyByDeclaredName("e") as IntValue).value)
-        assertEquals(12, (o.findPropertyByDeclaredName("f") as IntValue).value)
+        assertEquals(12, (o.findPropertyByDeclaredName("a") as Int))
+        assertEquals(13, (o.findPropertyByDeclaredName("b") as Int))
+        assertEquals(24, (o.findPropertyByDeclaredName("c") as Int))
+        assertEquals(12, (o.findPropertyByDeclaredName("d") as Int))
+        assertEquals(13, (o.findPropertyByDeclaredName("e") as Int))
+        assertEquals(12, (o.findPropertyByDeclaredName("f") as Int))
     }
 }

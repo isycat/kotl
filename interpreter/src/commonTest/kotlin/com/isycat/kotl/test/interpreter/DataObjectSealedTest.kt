@@ -1,8 +1,6 @@
 package com.isycat.kotl.test.interpreter
 
 import com.isycat.kotl.error.SemanticException
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.StringValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -11,7 +9,7 @@ import kotlin.test.assertFailsWith
 class DataObjectSealedTest {
     private fun run(code: String) = interpreter(code.trimIndent(), isDebug = false).also { it.eval() }.symbolTable()
 
-    private fun ints(code: String, vararg names: String) = run(code).let { table -> names.map { (table.findPropertyByDeclaredName(it) as IntValue).value } }
+    private fun ints(code: String, vararg names: String) = run(code).let { table -> names.map { (table.findPropertyByDeclaredName(it) as Int) } }
 
     @Test
     fun aDataClassComparesCopiesDestructuresAndWritesItself() {
@@ -27,8 +25,8 @@ class DataObjectSealedTest {
             val written = h.toString() + " " + Pair2(1, 2).toString()
         """
         val table = run(code)
-        assertEquals(listOf(1, 15, 1, 5), listOf("a", "b", "c", "d").map { (table.findPropertyByDeclaredName(it) as IntValue).value })
-        assertEquals("Hole(x=3, depth=10) Pair2(first=1, second=2)", (table.findPropertyByDeclaredName("written") as StringValue).value)
+        assertEquals(listOf(1, 15, 1, 5), listOf("a", "b", "c", "d").map { (table.findPropertyByDeclaredName(it) as Int) })
+        assertEquals("Hole(x=3, depth=10) Pair2(first=1, second=2)", (table.findPropertyByDeclaredName("written") as String))
     }
 
     @Test

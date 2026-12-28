@@ -1,6 +1,5 @@
 import com.isycat.kotl.KotlInterpreter
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -20,7 +19,7 @@ class CallableReferenceStdLibTest {
             """.trimIndent(),
             executionEnvironment = ExecutionEnvironment().apply { install(AllStdLibModules(outputToConsoleFunction = {})) },
         ).also { it.eval() }.symbolTable()
-        fun text(name: String) = (table.findPropertyByDeclaredName(name) as StringValue).value
+        fun text(name: String) = (table.findPropertyByDeclaredName(name) as String)
         assertEquals("2,4,6", text("doubled"))
         assertEquals("2,4,6", text("evens"))
         assertEquals("1,3,2", text("lengths"))

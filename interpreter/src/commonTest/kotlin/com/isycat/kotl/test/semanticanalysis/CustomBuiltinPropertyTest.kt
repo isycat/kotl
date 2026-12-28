@@ -1,6 +1,5 @@
 package com.isycat.kotl.test.semanticanalysis
 
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.ExecutionEnvironment
 import com.isycat.kotl.model.GlobalProperty
 import com.isycat.kotl.model.SourcePosition
@@ -17,7 +16,7 @@ class CustomBuiltinPropertyTest {
                     declaredName = "myPi",
                     type = "Double",
                     isMutable = false,
-                    getter = { interpreter -> DoubleValue(3.14, interpreter.symbolTable()) },
+                    getter = { interpreter -> 3.14 },
                 )
             )
         }
@@ -35,7 +34,7 @@ class CustomBuiltinPropertyTest {
                     declaredName = "x",
                     type = "Pair<Int, Int>?",
                     isMutable = false,
-                    getter = { interpreter -> DoubleValue(3.14, interpreter.symbolTable()) },
+                    getter = { interpreter -> 3.14 },
                 )
             )
         }
@@ -53,7 +52,7 @@ class CustomBuiltinPropertyTest {
                     declaredName = "myPi",
                     type = "Double",
                     isMutable = false,
-                    getter = { interpreter -> DoubleValue(3.14, interpreter.symbolTable()) },
+                    getter = { interpreter -> 3.14 },
                 )
             )
         }

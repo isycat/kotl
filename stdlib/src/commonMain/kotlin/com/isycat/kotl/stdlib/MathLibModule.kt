@@ -1,6 +1,5 @@
 package com.isycat.kotl.stdlib
 
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.GlobalProperty
 import com.isycat.kotl.model.SourcePosition
 import kotlin.math.E
@@ -14,7 +13,7 @@ class MathLibModule : AbstractMathLibModule() {
                 declaredName = "E",
                 type = "Double",
                 isMutable = false,
-                getter = { interpreter -> DoubleValue(E, interpreter.symbolTable()) },
+                getter = { E },
             ),
 
             GlobalProperty(
@@ -22,7 +21,7 @@ class MathLibModule : AbstractMathLibModule() {
                 declaredName = "PI",
                 type = "Double",
                 isMutable = false,
-                getter = { interpreter -> DoubleValue(PI, interpreter.symbolTable()) },
+                getter = { PI },
             ),
         )
 }

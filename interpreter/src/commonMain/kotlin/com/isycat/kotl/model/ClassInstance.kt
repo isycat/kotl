@@ -17,7 +17,7 @@ open class ClassInstance(
      * It can be flattened in the future.
      */
     val parentInstance: ClassInstance? = null,
-) : RuntimeValue, ComparableRuntimeValue<Comparable<Any>, Any> {
+) : RuntimeValue, Comparable<Any> {
     internal var clazz: ClassDefinition? = null
     internal var hasInitialized: Boolean = false
     internal var typeArgumentByName: Map<String, DataType> = emptyMap()
@@ -55,7 +55,7 @@ open class ClassInstance(
                 memberPropertyValues[it.key] = RuntimeValueHolder(
                     type = if (hasTypeParams) it.value.type.resolveTypeParameter() else it.value.type,
                     isMutable = it.value.isMutable,
-                    value = null,
+                    value = UninitializedValue,
                     isLateinit = clazz.isLateinitProperty(it.key),
                     propertyName = it.key,
                 )
@@ -71,7 +71,7 @@ open class ClassInstance(
                 RuntimeValueHolder(
                     type = resolvedPropType,
                     isMutable = true,
-                    value = null,
+                    value = UninitializedValue,
                     propertyName = propName,
                 ).also { h ->
                     val map = backingFieldValues ?: mutableMapOf<String, RuntimeValueHolder>().also { backingFieldValues = it }
@@ -187,7 +187,7 @@ open class ClassInstance(
         hasInitialized = true
     }
 
-    internal fun initBackingField(declaredName: String, value: RuntimeValue) {
+    internal fun initBackingField(declaredName: String, value: Any?) {
         val holder = backingFieldValues?.get(declaredName)
             ?: throw RuntimeException("Backing field for property `$declaredName` not found in class ${clazz!!.fullQualifiedName}")
         holder.assign(value = value)
@@ -201,7 +201,7 @@ open class ClassInstance(
         }
     }
 
-    internal fun readByDeclaredName(interpreter: Interpreter? = null, declaredName: String): RuntimeValue {
+    internal fun readByDeclaredName(interpreter: Interpreter? = null, declaredName: String): Any? {
         var cur: ClassInstance? = this
         while (cur != null) {
             val accessor = cur.memberPropertyValues[declaredName]
@@ -213,7 +213,7 @@ open class ClassInstance(
         throw RuntimeException("Property $declaredName is not defined in class ${clazz!!.fullQualifiedName}")
     }
 
-    internal fun assignByDeclaredName(interpreter: Interpreter? = null, declaredName: String, value: RuntimeValue) {
+    internal fun assignByDeclaredName(interpreter: Interpreter? = null, declaredName: String, value: Any?) {
         var cur: ClassInstance? = this
         while (cur != null) {
             val accessor = cur.memberPropertyValues[declaredName]
@@ -222,12 +222,11 @@ open class ClassInstance(
                     accessor.assign(interpreter, value)
                     return
                 }
-                val valueType = value.type()
-                if (accessor.type !== valueType && !accessor.type.isAssignableFrom(valueType)) {
-                    throw RuntimeException("Type ${valueType.name} cannot be casted to ${accessor.type.descriptiveName}")
+                if (!isValueCompatibleWithType(value, accessor.type)) {
+                    throw RuntimeException("Type ${describeValueType(value)} cannot be casted to ${accessor.type.descriptiveName}")
                 }
                 if (accessor is RuntimeValueHolder) {
-                    if (!accessor.isMutable && accessor.value != null) {
+                    if (!accessor.isMutable && accessor.value !== UninitializedValue) {
                         throw RuntimeException("val cannot be reassigned")
                     }
                     accessor.value = value
@@ -241,7 +240,7 @@ open class ClassInstance(
         throw RuntimeException("Property $declaredName is not defined in class ${clazz!!.fullQualifiedName}")
     }
 
-    fun assign(interpreter: Interpreter? = null, name: String, value: RuntimeValue): Pair<Boolean, FunctionDeclarationNode?> {
+    fun assign(interpreter: Interpreter? = null, name: String, value: Any?): Pair<Boolean, FunctionDeclarationNode?> {
         val declaredName = clazz!!.findMemberPropertyDeclaredName(name, inThisClassOnly = true)
             ?: (if (clazz!!.superInterfaces.isNotEmpty()) clazz!!.findInterfaceMemberPropertyDeclaredName(name)?.takeIf { memberPropertyValues.containsKey(it) } else null)
             ?: return parentInstance?.assign(interpreter = interpreter, name = name, value = value)
@@ -256,8 +255,8 @@ open class ClassInstance(
 
         val propertyDefinition = clazz!!.findMemberPropertyWithoutAccessor(declaredName, inThisClassOnly = true)
             ?: throw RuntimeException("Property $declaredName is not defined in class ${clazz!!.fullQualifiedName}")
-        if (!propertyDefinition.type.resolveTypeParameter().isAssignableFrom(value.type())) {
-            throw RuntimeException("Type ${value.type().name} cannot be casted to ${propertyDefinition.type.descriptiveName}")
+        if (!isValueCompatibleWithType(value, propertyDefinition.type.resolveTypeParameter())) {
+            throw RuntimeException("Type ${describeValueType(value)} cannot be casted to ${propertyDefinition.type.descriptiveName}")
         }
 
         accessor.assign(interpreter, value)
@@ -265,17 +264,20 @@ open class ClassInstance(
     }
 
     /**
-     * Return value must be either FunctionDeclarationNode (if custom getter is defined) or RuntimeValue
+     * Return value must be either FunctionDeclarationNode (if custom getter is defined) or property value (`Any?`)
      */
-    fun read(interpreter: Interpreter? = null, name: String): Any {
+    fun read(interpreter: Interpreter? = null, name: String): Any? {
         val declaredName = clazz!!.findMemberPropertyDeclaredName(name, inThisClassOnly = true)
             ?: (if (clazz!!.superInterfaces.isNotEmpty()) clazz!!.findInterfaceMemberPropertyDeclaredName(name)?.takeIf { memberPropertyValues.containsKey(it) } else null)
-            ?: return parentInstance?.read(interpreter = interpreter, name = name)
-            ?: throw RuntimeException("Property $name is not defined in class ${clazz!!.fullQualifiedName}")
+            ?: return if (parentInstance != null) {
+                parentInstance.read(interpreter = interpreter, name = name)
+            } else {
+                throw RuntimeException("Property $name is not defined in class ${clazz!!.fullQualifiedName}")
+            }
 
         val accessor = memberPropertyValues[declaredName]
             ?: throw RuntimeException("Property $declaredName is not defined in class ${clazz!!.fullQualifiedName}")
-        return accessor.read(interpreter)
+        return unwrapAnnotated(accessor.read(interpreter))
     }
 
     fun getPropertyHolder(name: String): RuntimeValueAccessor? {
@@ -287,10 +289,20 @@ open class ClassInstance(
         return memberPropertyValues[declaredName]
     }
 
-    fun findPropertyByDeclaredName(declaredName: String, interpreter: Interpreter? = null): RuntimeValue {
-        return memberPropertyValues[declaredName]?.read(interpreter)
-            ?: parentInstance?.findPropertyByDeclaredName(declaredName, interpreter)
-            ?: throw RuntimeException("Property $declaredName is not declared in class ${clazz!!.fullQualifiedName}")
+    fun findPropertyByDeclaredName(declaredName: String, interpreter: Interpreter? = null): Any? {
+        return unwrapAnnotated(findRawPropertyByDeclaredName(declaredName, interpreter))
+    }
+
+    internal fun findRawPropertyByDeclaredName(declaredName: String, interpreter: Interpreter? = null): Any? {
+        var cur: ClassInstance? = this
+        while (cur != null) {
+            val holder = cur.memberPropertyValues[declaredName]
+            if (holder != null) {
+                return holder.read(interpreter)
+            }
+            cur = cur.parentInstance
+        }
+        throw RuntimeException("Property $declaredName is not declared in class ${clazz!!.fullQualifiedName}")
     }
 
     internal fun getAllMemberProperties(): Map<String, RuntimeValueAccessor> {
@@ -322,7 +334,7 @@ open class ClassInstance(
         return interp.runReentry(handle, interp.providedCallPosition) { block(interp) }
     }
 
-    override fun compareTo(other: ComparableRuntimeValue<Comparable<Any>, Any>): Int {
+    override fun compareTo(other: Any): Int {
         clazz?.compareToExec?.let { executable ->
             val interp = runHandle?.interpreter ?: clazz?.interpreter
             return if (interp != null) {
@@ -335,10 +347,9 @@ open class ClassInstance(
     }
 
     override fun equals(other: Any?): Boolean {
-        if (other !is RuntimeValue) return false
         clazz?.getSpecialFunction(SpecialFunction.Name.Equals)
             ?.let { fn ->
-                return withActiveReentry { interp -> (fn.call(interp, this, listOf(other)) as BooleanValue).value }
+                return withActiveReentry { interp -> unwrapAnnotated(fn.call(interp, this, listOf(other))) as Boolean }
             }
         return super.equals(other)
     }
@@ -346,7 +357,7 @@ open class ClassInstance(
     override fun hashCode(): Int {
         clazz?.getSpecialFunction(SpecialFunction.Name.HashCode)
             ?.let { fn ->
-                return withActiveReentry { interp -> (fn.call(interp, this, emptyList()) as IntValue).value }
+                return withActiveReentry { interp -> unwrapAnnotated(fn.call(interp, this, emptyList())) as Int }
             }
         return super.hashCode()
     }
@@ -357,7 +368,7 @@ open class ClassInstance(
         if (isCallCustomFunction) {
             clazz?.getSpecialFunction(SpecialFunction.Name.ToString)
                 ?.let { fn ->
-                    return withActiveReentry { interp -> (fn.call(interp, this, emptyList()) as StringValue).value }
+                    return withActiveReentry { interp -> unwrapAnnotated(fn.call(interp, this, emptyList())) as String }
                 }
         }
         return "${clazz!!.fullQualifiedName}()"

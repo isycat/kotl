@@ -1,8 +1,4 @@
-import com.isycat.kotl.model.BooleanValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.NullValue
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.stdlib.CollectionsLibModule
 import com.isycat.kotl.stdlib.CoreLibModule
 import com.isycat.kotl.stdlib.IOLibModule
@@ -65,7 +61,7 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(3, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(3, (symbolTable.findPropertyByDeclaredName("a") as Int))
     }
 
     @Test
@@ -81,7 +77,7 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(">(2: 6)\n>(3: 8)\n>(4: 10)", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
+        assertEquals(">(2: 6)\n>(3: 8)\n>(4: 10)", (symbolTable.findPropertyByDeclaredName("a") as String))
     }
 
     @Test
@@ -100,7 +96,7 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals("1 -> 10; 2 -> 5; 3 -> 1", (symbolTable.findPropertyByDeclaredName("s") as StringValue).value)
+        assertEquals("1 -> 10; 2 -> 5; 3 -> 1", (symbolTable.findPropertyByDeclaredName("s") as String))
     }
 
     @Test
@@ -115,7 +111,7 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals("1 -> 10; 2 -> 5; 3 -> 1", (symbolTable.findPropertyByDeclaredName("s") as StringValue).value)
+        assertEquals("1 -> 10; 2 -> 5; 3 -> 1", (symbolTable.findPropertyByDeclaredName("s") as String))
     }
 
     @Test
@@ -134,11 +130,11 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a0") as IntValue).value)
-        assertEquals(4, (symbolTable.findPropertyByDeclaredName("a1") as IntValue).value)
-        assertEquals(6, (symbolTable.findPropertyByDeclaredName("a2") as IntValue).value)
-        assertEquals(8, (symbolTable.findPropertyByDeclaredName("a3") as IntValue).value)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a4") as IntValue).value)
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a0") as Int))
+        assertEquals(4, (symbolTable.findPropertyByDeclaredName("a1") as Int))
+        assertEquals(6, (symbolTable.findPropertyByDeclaredName("a2") as Int))
+        assertEquals(8, (symbolTable.findPropertyByDeclaredName("a3") as Int))
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("a4") as Int))
     }
 
     @Test
@@ -174,11 +170,11 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a0") as IntValue).value)
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("a1") as IntValue).value)
-        assertEquals(16, (symbolTable.findPropertyByDeclaredName("a2") as IntValue).value)
-        assertEquals(8, (symbolTable.findPropertyByDeclaredName("a3") as IntValue).value)
-        assertEquals(30, (symbolTable.findPropertyByDeclaredName("a4") as IntValue).value)
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a0") as Int))
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("a1") as Int))
+        assertEquals(16, (symbolTable.findPropertyByDeclaredName("a2") as Int))
+        assertEquals(8, (symbolTable.findPropertyByDeclaredName("a3") as Int))
+        assertEquals(30, (symbolTable.findPropertyByDeclaredName("a4") as Int))
     }
 
     @Test
@@ -200,10 +196,10 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(8, (symbolTable.findPropertyByDeclaredName("size") as IntValue).value)
-        assertEquals(4, (symbolTable.findPropertyByDeclaredName("a3") as IntValue).value)
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a5") as IntValue).value)
-        assertEquals(9, (symbolTable.findPropertyByDeclaredName("a7") as IntValue).value)
+        assertEquals(8, (symbolTable.findPropertyByDeclaredName("size") as Int))
+        assertEquals(4, (symbolTable.findPropertyByDeclaredName("a3") as Int))
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("a5") as Int))
+        assertEquals(9, (symbolTable.findPropertyByDeclaredName("a7") as Int))
     }
 
     @Test
@@ -223,9 +219,9 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(15, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(4, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(4, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
+        assertEquals(15, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(4, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(4, (symbolTable.findPropertyByDeclaredName("c") as Int))
     }
 
     @Test
@@ -249,7 +245,7 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(15, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(15, (symbolTable.findPropertyByDeclaredName("a") as Int))
         assertEquals("1\n2\n3\n4\n5\n", console.toString())
     }
 
@@ -277,7 +273,7 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(6, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(6, (symbolTable.findPropertyByDeclaredName("a") as Int))
         assertEquals("1\n7\n9\n2\n1\n5\n", console.toString())
     }
 
@@ -310,7 +306,7 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("a") as Int))
         assertEquals("7\n9\n2\n1\n5\n", console.toString())
     }
 
@@ -331,12 +327,12 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(0, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(1, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals(2, (symbolTable.findPropertyByDeclaredName("c") as IntValue).value)
-        assertEquals(3, (symbolTable.findPropertyByDeclaredName("d") as IntValue).value)
-        assertEquals(4, (symbolTable.findPropertyByDeclaredName("e") as IntValue).value)
-        assertEquals(5, (symbolTable.findPropertyByDeclaredName("f") as IntValue).value)
+        assertEquals(0, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(1, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals(2, (symbolTable.findPropertyByDeclaredName("c") as Int))
+        assertEquals(3, (symbolTable.findPropertyByDeclaredName("d") as Int))
+        assertEquals(4, (symbolTable.findPropertyByDeclaredName("e") as Int))
+        assertEquals(5, (symbolTable.findPropertyByDeclaredName("f") as Int))
     }
 
     @Test
@@ -355,10 +351,10 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(29, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(6, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
-        assertEquals("B", (symbolTable.findPropertyByDeclaredName("c") as StringValue).value)
-        assertEquals("C", (symbolTable.findPropertyByDeclaredName("d") as StringValue).value)
+        assertEquals(29, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(6, (symbolTable.findPropertyByDeclaredName("b") as Int))
+        assertEquals("B", (symbolTable.findPropertyByDeclaredName("c") as String))
+        assertEquals("C", (symbolTable.findPropertyByDeclaredName("d") as String))
     }
 
     @Test
@@ -471,10 +467,10 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("a") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("b") as BooleanValue).value)
-        assertEquals(true, (symbolTable.findPropertyByDeclaredName("c") as BooleanValue).value)
-        assertEquals(false, (symbolTable.findPropertyByDeclaredName("d") as BooleanValue).value)
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("a") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("b") as Boolean))
+        assertEquals(true, (symbolTable.findPropertyByDeclaredName("c") as Boolean))
+        assertEquals(false, (symbolTable.findPropertyByDeclaredName("d") as Boolean))
     }
 
     @Test
@@ -512,7 +508,7 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals(6, (symbolTable.findPropertyByDeclaredName("size") as IntValue).value)
+        assertEquals(6, (symbolTable.findPropertyByDeclaredName("size") as Int))
     }
 
     @Test
@@ -560,9 +556,9 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals("B", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals("B", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
-        assertEquals(NullValue, symbolTable.findPropertyByDeclaredName("c"))
+        assertEquals("B", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals("B", (symbolTable.findPropertyByDeclaredName("b") as String))
+        assertEquals(null, symbolTable.findPropertyByDeclaredName("c"))
     }
 
     @Test
@@ -580,7 +576,22 @@ class ListTest {
         """.trimIndent(), executionEnvironment = env, isDebug = true)
         interpreter.eval()
         val symbolTable = interpreter.symbolTable()
-        assertEquals("B", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals("A", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
+        assertEquals("B", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals("A", (symbolTable.findPropertyByDeclaredName("b") as String))
+    }
+
+    @Test
+    fun joinToStringFormatsUnitConsistently() {
+        val unmetered = ExecutionEnvironment().apply {
+            install(CollectionsLibModule())
+        }
+        val metered = ExecutionEnvironment.sandboxed {
+            install(CollectionsLibModule())
+        }
+        for (env in listOf(unmetered, metered)) {
+            val interp = interpreter("fun u() {}\nval s = listOf(u()).joinToString()", executionEnvironment = env)
+            interp.eval()
+            assertEquals("Unit", interp.property("s"))
+        }
     }
 }

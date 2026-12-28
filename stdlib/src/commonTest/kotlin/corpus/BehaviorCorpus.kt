@@ -2,15 +2,11 @@ package corpus
 
 import com.isycat.kotl.model.CustomFunctionDefinition
 import com.isycat.kotl.model.CustomFunctionParameter
-import com.isycat.kotl.model.DoubleValue
 import com.isycat.kotl.model.ExecutionEnvironment
 import com.isycat.kotl.model.ExecutionLimits
 import com.isycat.kotl.model.ExtensionProperty
 import com.isycat.kotl.model.GlobalProperty
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
-import com.isycat.kotl.model.UnitValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -31,13 +27,8 @@ object BehaviorCorpus {
                         declaredName = "written",
                         receiver = type,
                         type = "String",
-                        getter = { interpreter, subject, _ ->
-                            val literal = when (subject) {
-                                is IntValue -> subject.literal
-                                is DoubleValue -> subject.literal
-                                else -> null
-                            }
-                            StringValue(literal?.let { "at ${it.index}" } ?: "computed", interpreter.symbolTable())
+                        getter = { interpreter, _, _ ->
+                            interpreter.receiverLiteral?.let { "at ${it.index}" } ?: "computed"
                         },
                     ),
                 )
@@ -50,7 +41,7 @@ object BehaviorCorpus {
                     returnType = "Int",
                     parameterTypes = emptyList(),
                     executable = { interpreter, _, _, _ ->
-                        IntValue(interpreter.providedCallPosition.index, interpreter.symbolTable())
+                        interpreter.providedCallPosition.index
                     },
                 ),
             )
@@ -68,8 +59,8 @@ object BehaviorCorpus {
                     returnType = "Double",
                     parameterTypes = listOf(CustomFunctionParameter("x", "Double")),
                     executable = { interpreter, _, args, _ ->
-                        val v = (args[0] as DoubleValue).value
-                        DoubleValue(sqrt(v), interpreter.symbolTable(), definition = "sqrt($v)")
+                        val v = args[0] as Double
+                        interpreter.withDefinition(sqrt(v), "sqrt($v)")
                     },
                 ),
             )
@@ -86,9 +77,9 @@ object BehaviorCorpus {
                         CustomFunctionParameter("y2", "Double"),
                     ),
                     executable = { _, _, args, _ ->
-                        val coords = args.map { (((it as DoubleValue).value) * 100.0).roundToInt() }
+                        val coords = args.map { (((it as Double)) * 100.0).roundToInt() }
                         events += "seg(${coords[0]},${coords[1]}->${coords[2]},${coords[3]})"
-                        UnitValue
+                        Unit
                     },
                 ),
             )
@@ -104,12 +95,12 @@ object BehaviorCorpus {
                         CustomFunctionParameter("diameter", "Double"),
                     ),
                     executable = { interpreter, _, args, _ ->
-                        val cx = ((args[0] as DoubleValue).value * 100.0).roundToInt()
-                        val cy = ((args[1] as DoubleValue).value * 100.0).roundToInt()
-                        val d = ((args[2] as DoubleValue).value * 100.0).roundToInt()
-                        val tag = (args[2] as DoubleValue).definition ?: (args[2] as DoubleValue).literal?.let { "lit@${it.index}" } ?: "calc"
+                        val cx = ((args[0] as Double) * 100.0).roundToInt()
+                        val cy = ((args[1] as Double) * 100.0).roundToInt()
+                        val d = ((args[2] as Double) * 100.0).roundToInt()
+                        val tag = interpreter.argumentDefinition(2) ?: interpreter.argumentLiteral(2)?.let { "lit@${it.index}" } ?: "calc"
                         events += "hole($cx,$cy,d=$d,$tag,call@${interpreter.providedCallPosition.lineNum})"
-                        UnitValue
+                        Unit
                     },
                 ),
             )
@@ -121,9 +112,9 @@ object BehaviorCorpus {
                     returnType = "Unit",
                     parameterTypes = listOf(CustomFunctionParameter("depth", "Double")),
                     executable = { _, _, args, _ ->
-                        val d = ((args[0] as DoubleValue).value * 100.0).roundToInt()
+                        val d = ((args[0] as Double) * 100.0).roundToInt()
                         events += "extrude($d)"
-                        UnitValue
+                        Unit
                     },
                 ),
             )
@@ -257,7 +248,7 @@ object BehaviorCorpus {
             FixtureRun(
                 label = "program-a",
                 programGlobals = listOf(
-                    GlobalProperty(SourcePosition.NONE, "size", "Int", isMutable = false, getter = { IntValue(1, it.symbolTable()) }),
+                    GlobalProperty(SourcePosition.NONE, "size", "Int", isMutable = false, getter = { 1 }),
                 ),
                 expected = ExpectedOutcome.Success(
                     scriptResult = ExpectedValue.IntVal(101),
@@ -274,7 +265,7 @@ object BehaviorCorpus {
                 """.trimIndent(),
                 useReset = true,
                 programGlobals = listOf(
-                    GlobalProperty(SourcePosition.NONE, "size", "Int", isMutable = false, getter = { IntValue(2, it.symbolTable()) }),
+                    GlobalProperty(SourcePosition.NONE, "size", "Int", isMutable = false, getter = { 2 }),
                 ),
                 expected = ExpectedOutcome.Success(
                     scriptResult = ExpectedValue.IntVal(1002),
@@ -285,7 +276,7 @@ object BehaviorCorpus {
                 label = "program-c-missing-foreign-global-rejected",
                 switchSource = "val y = size",
                 programGlobals = listOf(
-                    GlobalProperty(SourcePosition.NONE, "depth", "Int", isMutable = false, getter = { IntValue(5, it.symbolTable()) }),
+                    GlobalProperty(SourcePosition.NONE, "depth", "Int", isMutable = false, getter = { 5 }),
                 ),
                 expected = ExpectedOutcome.Failure(kind = FailureKind.Semantic),
             ),

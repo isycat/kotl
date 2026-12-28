@@ -55,8 +55,8 @@ class CustomFunctionDeclarationNode(
     internal val definition: CustomFunctionDefinition get() = def
     internal val hasDefaultParameters: Boolean = this.valueParameters.any { it.defaultValue != null }
 
-    override fun execute(interpreter: Interpreter, receiver: RuntimeValue?, arguments: List<RuntimeValue>, typeArguments: Map<String, DataType>): RuntimeValue {
-        return def.executable(interpreter, receiver, arguments, typeArguments)
+    override fun execute(interpreter: Interpreter, receiver: Any?, arguments: List<Any?>, typeArguments: Map<String, DataType>): Any? {
+        return interpreter.invokeHostFunction(def, receiver, arguments, typeArguments)
     }
 
     override fun copy(

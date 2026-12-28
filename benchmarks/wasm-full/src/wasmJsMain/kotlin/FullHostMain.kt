@@ -1,7 +1,6 @@
 import com.isycat.kotl.KotlInterpreter
 import com.isycat.kotl.model.ExecutionEnvironment
 import com.isycat.kotl.model.ExecutionLimits
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 
 fun main() {
@@ -15,7 +14,7 @@ fun main() {
         code = "fun area(width: Int, height: Int) = width * height\narea(6, 7)",
         executionEnvironment = env,
     )
-    val result = (program.eval() as IntValue).value
+    val result = program.eval() as Int
     check(result == 42) { "expected 42, got $result" }
     println("full-host-ok=$result")
 }

@@ -13,12 +13,12 @@ class AnyClass {
                 // Otherwise, it won't pass LoopTest.
                 modifiers = setOf(/*FunctionModifier.operator,*/ FunctionModifier.open),
                 parameterTypes = listOf(CustomFunctionParameter(name = "other", type = "Any?")),
-                executable = exe@ { interpreter, receiver, args, typeArgs ->
+                executable = exe@ { _, receiver, args, _ ->
                     val other = args[0]
                     if (receiver is ClassInstance) { // prevent infinite loop of `equals()` calls
-                        interpreter.symbolTable().booleanValue(receiver === other)
+                        receiver === other
                     } else {
-                        interpreter.symbolTable().booleanValue(receiver == other)
+                        receiver == other
                     }
                 }
             ),
@@ -29,11 +29,11 @@ class AnyClass {
                 returnType = "Int",
                 modifiers = setOf(FunctionModifier.open),
                 parameterTypes = emptyList(),
-                executable = exe@ { interpreter, receiver, args, typeArgs ->
+                executable = exe@ { _, receiver, _, _ ->
                     if (receiver is ClassInstance) { // prevent infinite loop
-                        interpreter.symbolTable().intValue(receiver.originalHashCode())
+                        receiver.originalHashCode()
                     } else {
-                        interpreter.symbolTable().intValue(receiver.hashCode())
+                        receiver.hashCode()
                     }
                 }
             ),
@@ -44,11 +44,8 @@ class AnyClass {
                 returnType = "String",
                 modifiers = setOf(FunctionModifier.open),
                 parameterTypes = emptyList(),
-                executable = exe@ { interpreter, receiver, args, typeArgs ->
-                    StringValue(
-                        value = receiver?.convertToString(isCallCustomFunction = false) ?: "null",
-                        symbolTable = interpreter.symbolTable(),
-                    )
+                executable = exe@ { _, receiver, _, _ ->
+                    kotlToString(receiver, isCallCustomFunction = false)
                 }
             ),
         )

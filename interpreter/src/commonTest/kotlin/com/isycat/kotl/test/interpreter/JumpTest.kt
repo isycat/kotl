@@ -1,6 +1,5 @@
 package com.isycat.kotl.test.interpreter
 
-import com.isycat.kotl.model.IntValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -22,8 +21,8 @@ class JumpTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals(1, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(1, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -42,8 +41,8 @@ class JumpTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(2, symbolTable.propertyValues.size)
-        assertEquals(1, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(10, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(1, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(10, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -65,8 +64,8 @@ class JumpTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(4, symbolTable.propertyValues.size)
-        assertEquals(0, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(1, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(0, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(1, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 
     @Test
@@ -88,7 +87,7 @@ class JumpTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals(0, (symbolTable.findPropertyByDeclaredName("a") as IntValue).value)
-        assertEquals(1, (symbolTable.findPropertyByDeclaredName("b") as IntValue).value)
+        assertEquals(0, (symbolTable.findPropertyByDeclaredName("a") as Int))
+        assertEquals(1, (symbolTable.findPropertyByDeclaredName("b") as Int))
     }
 }

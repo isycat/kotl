@@ -3,7 +3,6 @@ package com.isycat.kotl.test
 import com.isycat.kotl.KotlInterpreter
 import com.isycat.kotl.error.SemanticException
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.model.MemoryExplicitnessPolicy
 import com.isycat.kotl.model.SandboxPolicy
 import com.isycat.kotl.tooling.v1.KotlFrontendV1
@@ -22,7 +21,7 @@ class XmmSemanticsTest {
     private fun evalInt(code: String, env: ExecutionEnvironment = ExecutionEnvironment.sandboxed()): Int {
         val interp = KotlInterpreter("xmm.kt", code, env)
         interp.eval()
-        return (interp.symbolTable().findPropertyByDeclaredName("result") as IntValue).value
+        return (interp.symbolTable().findPropertyByDeclaredName("result") as Int)
     }
 
     @Test

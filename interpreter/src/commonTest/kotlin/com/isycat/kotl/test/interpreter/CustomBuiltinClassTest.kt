@@ -7,7 +7,6 @@ import com.isycat.kotl.model.ExecutionEnvironment
 import com.isycat.kotl.model.ExtensionProperty
 import com.isycat.kotl.model.ProvidedClassDefinition
 import com.isycat.kotl.model.SourcePosition
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.model.SymbolTable
 import com.isycat.kotl.test.semanticanalysis.assertSemanticFail
 import kotlin.test.Ignore
@@ -31,7 +30,7 @@ class CustomBuiltinClassTest {
                 primaryConstructorParameters = listOf(CustomFunctionParameter("field", "String")),
                 constructInstance = { interpreter, callArguments, callPosition ->
                     return@ProvidedClassDefinition ConstructableClassValue(
-                        value = (callArguments[0] as StringValue).value,
+                        value = (callArguments[0] as String),
                         symbolTable = interpreter.symbolTable()
                     )
                 },
@@ -73,13 +72,10 @@ class CustomBuiltinClassTest {
                     declaredName = "a",
                     type = "String",
                     getter = { interpreter, receiver, typeArgs ->
-                        StringValue(
-                            (receiver as ConstructableClassValue).value,
-                            interpreter.symbolTable(),
-                        )
+                        (receiver as ConstructableClassValue).value
                     },
                     setter = { interpreter, receiver, value, typeArgs ->
-                        (receiver as ConstructableClassValue).value = (value as StringValue).value
+                        (receiver as ConstructableClassValue).value = (value as String)
                     }
                 )
             )
@@ -94,8 +90,8 @@ class CustomBuiltinClassTest {
         val symbolTable = interpreter.callStack.currentSymbolTable()
         println(symbolTable.propertyValues)
         assertEquals(3, symbolTable.propertyValues.size)
-        assertEquals("aaaa", (symbolTable.findPropertyByDeclaredName("a") as StringValue).value)
-        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b") as StringValue).value)
+        assertEquals("aaaa", (symbolTable.findPropertyByDeclaredName("a") as String))
+        assertEquals("abc", (symbolTable.findPropertyByDeclaredName("b") as String))
     }
 
     @Test

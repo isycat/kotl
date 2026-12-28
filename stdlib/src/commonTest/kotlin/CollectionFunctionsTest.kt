@@ -1,7 +1,6 @@
 import com.isycat.kotl.KotlInterpreter
 import com.isycat.kotl.error.SemanticException
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.stdlib.AllStdLibModules
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -15,7 +14,7 @@ class CollectionFunctionsTest {
             code = code.trimIndent(),
             executionEnvironment = ExecutionEnvironment().apply { install(AllStdLibModules(outputToConsoleFunction = {})) },
         ).also { it.eval() }.symbolTable()
-        return names.map { (table.findPropertyByDeclaredName(it) as StringValue).value }
+        return names.map { (table.findPropertyByDeclaredName(it) as String) }
     }
 
     @Test

@@ -1,8 +1,5 @@
 package com.isycat.kotl.test.semanticanalysis
 
-import com.isycat.kotl.model.DoubleValue
-import com.isycat.kotl.model.NullValue
-import com.isycat.kotl.model.UnitValue
 import com.isycat.kotl.test.interpreter.compareNumber
 import com.isycat.kotl.test.interpreter.interpreter
 import kotlin.test.Test
@@ -65,7 +62,7 @@ class PropertyTypeTest {
         interpreter.eval()
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(1, symbolTable.propertyValues.size)
-        assertTrue(symbolTable.findPropertyByDeclaredName("a") is NullValue)
+        assertTrue(symbolTable.findPropertyByDeclaredName("a") == null)
     }
 
     @Test
@@ -116,7 +113,7 @@ class PropertyTypeTest {
         interpreter.eval()
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(1, symbolTable.propertyValues.size)
-        assertTrue(symbolTable.findPropertyByDeclaredName("a") is NullValue)
+        assertTrue(symbolTable.findPropertyByDeclaredName("a") == null)
     }
 
     @Test
@@ -210,7 +207,7 @@ class PropertyTypeTest {
         interpreter.eval()
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(1, symbolTable.propertyValues.size)
-        compareNumber(20.0, symbolTable.findPropertyByDeclaredName("result") as DoubleValue)
+        compareNumber(20.0, symbolTable.findPropertyByDeclaredName("result") as Double)
     }
 
     @Test
@@ -224,7 +221,7 @@ class PropertyTypeTest {
         interpreter.eval()
         val symbolTable = interpreter.callStack.currentSymbolTable()
         assertEquals(1, symbolTable.propertyValues.size)
-        assertTrue(symbolTable.findPropertyByDeclaredName("result") is UnitValue)
+        assertTrue(symbolTable.findPropertyByDeclaredName("result") is Unit)
     }
 
     @Test

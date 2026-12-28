@@ -1,6 +1,5 @@
 import com.isycat.kotl.KotlInterpreter
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
 import com.isycat.kotl.stdlib.CollectionsLibModule
 import com.isycat.kotl.stdlib.TextLibModule
 import com.isycat.kotl.stdlib.RangeLibModule
@@ -27,7 +26,7 @@ class MultipleUsageTest {
             )
             interpreter.eval()
             val symbolTable = interpreter.symbolTable()
-            assertEquals(55, (symbolTable.findPropertyByDeclaredName("sum") as IntValue).value)
+            assertEquals(55, (symbolTable.findPropertyByDeclaredName("sum") as Int))
         }
 
         // continue to eval with a different env
@@ -49,7 +48,7 @@ class MultipleUsageTest {
             )
             interpreter.eval()
             val symbolTable = interpreter.symbolTable()
-            assertEquals(55, (symbolTable.findPropertyByDeclaredName("sum") as IntValue).value)
+            assertEquals(55, (symbolTable.findPropertyByDeclaredName("sum") as Int))
         }
 
         // continue to eval with a different env
@@ -70,7 +69,7 @@ class MultipleUsageTest {
             )
             interpreter.eval()
             val symbolTable = interpreter.symbolTable()
-            assertEquals(55, (symbolTable.findPropertyByDeclaredName("sum") as IntValue).value)
+            assertEquals(55, (symbolTable.findPropertyByDeclaredName("sum") as Int))
         }
     }
 }

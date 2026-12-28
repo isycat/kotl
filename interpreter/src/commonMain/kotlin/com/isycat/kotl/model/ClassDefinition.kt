@@ -143,7 +143,7 @@ open class ClassDefinition(
 
     // only used if the class extends `Comparable<*>`
     var compareToFunctionNode: FunctionDeclarationNode? = null
-    var compareToExec: ((subject: RuntimeValue, other: RuntimeValue) -> Int)? = null
+    var compareToExec: ((subject: Any?, other: Any?) -> Int)? = null
 
     fun getSpecialFunction(name: SpecialFunction.Name): SpecialFunction? {
         return specialFunctions[name]
@@ -470,7 +470,7 @@ open class ClassDefinition(
 
         compareToExec = { subject, other ->
             with(interpreter) {
-                val function = compareToFunctionNode ?: throw RuntimeException("`compareTo` function not found for type ${subject.type().descriptiveName}")
+                val function = compareToFunctionNode ?: throw RuntimeException("`compareTo` function not found for type ${describeValueType(subject)}")
                 FunctionCallNode(
                     function = function,
                     arguments = listOf(
@@ -483,7 +483,7 @@ open class ClassDefinition(
                     declaredTypeArguments = emptyList(),
                     position = SourcePosition("", 1, 1)
                 ).evalClassMemberAnyFunctionCall(subject, function)
-                    .let { (it as IntValue).value }
+                    .let { unwrapAnnotated(it) as Int }
             }
         }
 
@@ -856,7 +856,7 @@ open class ClassDefinition(
             superInterfaces.flatMap { it.findDeclarations(filter) }
     }
 
-    open fun construct(interpreter: Interpreter, callArguments: Array<RuntimeValue>, typeArguments: Array<DataType>, callPosition: SourcePosition): ClassInstance {
+    open fun construct(interpreter: Interpreter, callArguments: Array<Any?>, typeArguments: Array<DataType>, callPosition: SourcePosition): ClassInstance {
         return interpreter.constructClassInstance(callArguments, callPosition, typeArguments, this@ClassDefinition)
     }
 

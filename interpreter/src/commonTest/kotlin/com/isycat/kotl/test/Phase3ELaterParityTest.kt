@@ -8,12 +8,8 @@ import com.isycat.kotl.error.LimitKind
 import com.isycat.kotl.error.ParseException
 import com.isycat.kotl.error.SemanticException
 import com.isycat.kotl.lexer.Lexer
-import com.isycat.kotl.model.BooleanValue
 import com.isycat.kotl.model.ExecutionEnvironment
-import com.isycat.kotl.model.IntValue
-import com.isycat.kotl.model.LongValue
 import com.isycat.kotl.model.SandboxPolicy
-import com.isycat.kotl.model.StringValue
 import com.isycat.kotl.tooling.v1.KotlFrontendV1
 import com.isycat.kotl.tooling.v1.ModuleUnit
 import com.isycat.kotl.tooling.v1.SourceUnit
@@ -92,15 +88,15 @@ class Phase3ELaterParityTest {
         """.trimIndent()
 
         val interp = evalScript(code)
-        assertEquals(true, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("eqSame") as BooleanValue).value)
-        assertEquals(false, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("eqDiff") as BooleanValue).value)
-        assertEquals(true, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("neqDiff") as BooleanValue).value)
-        assertEquals(true, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("hashSame") as BooleanValue).value)
-        assertEquals("UserId(raw=7)", (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("strA") as StringValue).value)
-        assertEquals(14, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("dbl") as IntValue).value)
-        assertEquals("id:7", (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("rendered") as StringValue).value)
-        assertEquals(true, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("lblEq") as BooleanValue).value)
-        assertEquals(0, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("lblHash") as IntValue).value)
+        assertEquals(true, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("eqSame") as Boolean))
+        assertEquals(false, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("eqDiff") as Boolean))
+        assertEquals(true, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("neqDiff") as Boolean))
+        assertEquals(true, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("hashSame") as Boolean))
+        assertEquals("UserId(raw=7)", (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("strA") as String))
+        assertEquals(14, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("dbl") as Int))
+        assertEquals("id:7", (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("rendered") as String))
+        assertEquals(true, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("lblEq") as Boolean))
+        assertEquals(0, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("lblHash") as Int))
 
         val view = KotlFrontendV1.checkScript(SourceUnit("vc.kt", code), ExecutionEnvironment.sandboxed())
         assertTrue("syntax.value-class" in view.requirements.features, "Expected syntax.value-class in ${view.requirements.features}")
@@ -206,10 +202,10 @@ class Phase3ELaterParityTest {
             timeoutMillis = 60_000L
         }
         val interp = evalScript(code, ExecutionEnvironment.trusted(policy))
-        assertEquals(50005000L, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("deep") as LongValue).value)
-        assertEquals(21, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("g") as IntValue).value)
-        assertEquals(5050, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("ext") as IntValue).value)
-        assertEquals(20100, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("listSum") as IntValue).value)
+        assertEquals(50005000L, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("deep") as Long))
+        assertEquals(21, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("g") as Int))
+        assertEquals(5050, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("ext") as Int))
+        assertEquals(20100, (interp.callStack.currentSymbolTable().findPropertyByDeclaredName("listSum") as Int))
 
         val view = KotlFrontendV1.checkScript(SourceUnit("tr.kt", code), ExecutionEnvironment.sandboxed())
         assertTrue("calls.tailrec" in view.requirements.features)
@@ -355,20 +351,20 @@ class Phase3ELaterParityTest {
 
         val interp = evalScript(code)
         val st = interp.callStack.currentSymbolTable()
-        assertEquals(42, (st.findPropertyByDeclaredName("found") as IntValue).value)
-        assertEquals(1, (st.findPropertyByDeclaredName("finallyRan") as IntValue).value)
-        assertEquals(77, (st.findPropertyByDeclaredName("savedRes") as IntValue).value)
-        assertEquals(15, (st.findPropertyByDeclaredName("crossRes") as IntValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("isDog") as BooleanValue).value)
-        assertEquals(false, (st.findPropertyByDeclaredName("isCat") as BooleanValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("notCat") as BooleanValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("isStr") as BooleanValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("isNullStr") as BooleanValue).value)
-        assertEquals(false, (st.findPropertyByDeclaredName("isNonNullStr") as BooleanValue).value)
-        assertEquals("Rex", (st.findPropertyByDeclaredName("asDog") as StringValue).value)
-        assertEquals("none", (st.findPropertyByDeclaredName("asCat") as StringValue).value)
-        assertEquals("matched", (st.findPropertyByDeclaredName("whenDog") as StringValue).value)
-        assertEquals("other", (st.findPropertyByDeclaredName("whenCat") as StringValue).value)
+        assertEquals(42, (st.findPropertyByDeclaredName("found") as Int))
+        assertEquals(1, (st.findPropertyByDeclaredName("finallyRan") as Int))
+        assertEquals(77, (st.findPropertyByDeclaredName("savedRes") as Int))
+        assertEquals(15, (st.findPropertyByDeclaredName("crossRes") as Int))
+        assertEquals(true, (st.findPropertyByDeclaredName("isDog") as Boolean))
+        assertEquals(false, (st.findPropertyByDeclaredName("isCat") as Boolean))
+        assertEquals(true, (st.findPropertyByDeclaredName("notCat") as Boolean))
+        assertEquals(true, (st.findPropertyByDeclaredName("isStr") as Boolean))
+        assertEquals(true, (st.findPropertyByDeclaredName("isNullStr") as Boolean))
+        assertEquals(false, (st.findPropertyByDeclaredName("isNonNullStr") as Boolean))
+        assertEquals("Rex", (st.findPropertyByDeclaredName("asDog") as String))
+        assertEquals("none", (st.findPropertyByDeclaredName("asCat") as String))
+        assertEquals("matched", (st.findPropertyByDeclaredName("whenDog") as String))
+        assertEquals("other", (st.findPropertyByDeclaredName("whenCat") as String))
 
         val view = KotlFrontendV1.checkScript(SourceUnit("inl.kt", code), ExecutionEnvironment.sandboxed())
         assertTrue("calls.inline" in view.requirements.features)
@@ -505,10 +501,10 @@ class Phase3ELaterParityTest {
 
         val interp = evalScript(code)
         val st = interp.callStack.currentSymbolTable()
-        assertEquals("dog", (st.findPropertyByDeclaredName("prodKind") as StringValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("consRan") as BooleanValue).value)
-        assertEquals("dog", (st.findPropertyByDeclaredName("copiedKind") as StringValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("inReadNotNull") as BooleanValue).value)
+        assertEquals("dog", (st.findPropertyByDeclaredName("prodKind") as String))
+        assertEquals(true, (st.findPropertyByDeclaredName("consRan") as Boolean))
+        assertEquals("dog", (st.findPropertyByDeclaredName("copiedKind") as String))
+        assertEquals(true, (st.findPropertyByDeclaredName("inReadNotNull") as Boolean))
     }
 
     @Test
@@ -619,12 +615,12 @@ class Phase3ELaterParityTest {
 
         val interp = evalScript(code)
         val st = interp.callStack.currentSymbolTable()
-        assertEquals(true, (st.findPropertyByDeclaredName("p1") as BooleanValue).value)
-        assertEquals(false, (st.findPropertyByDeclaredName("p2") as BooleanValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("p3") as BooleanValue).value)
-        assertEquals(false, (st.findPropertyByDeclaredName("p4") as BooleanValue).value)
-        assertEquals(true, (st.findPropertyByDeclaredName("viaAlias") as BooleanValue).value)
-        assertEquals("n=9", (st.findPropertyByDeclaredName("mapped") as StringValue).value)
+        assertEquals(true, (st.findPropertyByDeclaredName("p1") as Boolean))
+        assertEquals(false, (st.findPropertyByDeclaredName("p2") as Boolean))
+        assertEquals(true, (st.findPropertyByDeclaredName("p3") as Boolean))
+        assertEquals(false, (st.findPropertyByDeclaredName("p4") as Boolean))
+        assertEquals(true, (st.findPropertyByDeclaredName("viaAlias") as Boolean))
+        assertEquals("n=9", (st.findPropertyByDeclaredName("mapped") as String))
 
         val view = KotlFrontendV1.checkScript(SourceUnit("sam.kt", code), ExecutionEnvironment.sandboxed())
         assertTrue("syntax.fun-interface" in view.requirements.features)
@@ -644,8 +640,8 @@ class Phase3ELaterParityTest {
             environment = ExecutionEnvironment.sandboxed(),
             entryExpression = "demo.out",
         )
-        val modVal = modInterp.eval() as IntValue
-        assertEquals(42, modVal.value)
+        val modVal = modInterp.eval() as Int
+        assertEquals(42, modVal)
     }
 
     @Test
@@ -756,9 +752,9 @@ class Phase3ELaterParityTest {
 
         val interp = evalScript(code)
         val st = interp.callStack.currentSymbolTable()
-        assertEquals("BaseInit:anon;PersonInit:anon:18;Sec1;Sec0;", (st.findPropertyByDeclaredName("t1") as StringValue).value)
-        assertEquals("BaseInit:hello;SubInit;SubSec:99;", (st.findPropertyByDeclaredName("t2") as StringValue).value)
-        assertEquals(84, (st.findPropertyByDeclaredName("hSum") as IntValue).value)
+        assertEquals("BaseInit:anon;PersonInit:anon:18;Sec1;Sec0;", (st.findPropertyByDeclaredName("t1") as String))
+        assertEquals("BaseInit:hello;SubInit;SubSec:99;", (st.findPropertyByDeclaredName("t2") as String))
+        assertEquals(84, (st.findPropertyByDeclaredName("hSum") as Int))
 
         val view = KotlFrontendV1.checkScript(SourceUnit("sc.kt", code), ExecutionEnvironment.sandboxed())
         assertTrue("syntax.secondary-constructor" in view.requirements.features)
