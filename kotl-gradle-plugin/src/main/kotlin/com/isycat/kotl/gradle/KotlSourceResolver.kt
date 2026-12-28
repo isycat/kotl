@@ -1,6 +1,7 @@
 package com.isycat.kotl.gradle
 
 import com.isycat.kotl.sourceindex.ArchiveLimits
+import com.isycat.kotl.sourceindex.BoundedZipReader
 import com.isycat.kotl.sourceindex.IndexedModuleInput
 import com.isycat.kotl.sourceindex.LocalIndexCache
 import com.isycat.kotl.sourceindex.ManifestHashes
@@ -21,6 +22,9 @@ import java.io.InputStream
 import java.io.Serializable
 import java.net.HttpURLConnection
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.util.zip.ZipFile
 
 /** Configuration-cache-safe snapshot of a single Gradle-selected component in the dependency graph. */
 data class ResolvedComponentSnapshot(
@@ -103,7 +107,9 @@ data class ResolvedComponentSources(
  */
 object KotlSourceResolver {
     const val KOTL_PROJECT_SOURCES_DOCS_TYPE: String = "kotl-project-sources"
+    const val KOTL_SOURCES_DOCS_TYPE: String = "kotl-sources"
     const val KOTL_MANIFEST_DOCS_TYPE: String = "kotl-manifest"
+    const val KOTL_SOURCE_GRAPH_USAGE: String = "kotl-source-graph"
 
     private val SAFE_COORD_SEGMENT_REGEX = Regex("^[A-Za-z0-9._-]+$")
     private const val MAX_LOCKFILE_BYTES: Long = 8L * 1024L * 1024L
@@ -202,7 +208,8 @@ object KotlSourceResolver {
             if (parts.size == 3 && parts.all { it.isNotEmpty() }) {
                 if (requiredConfiguration != null && configsRaw.isNotEmpty()) {
                     val configs = configsRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-                    if (configs.isNotEmpty() && requiredConfiguration !in configs) {
+                    val acceptable = setOf(requiredConfiguration, "kotlResolvable", "compileClasspath", "runtimeClasspath")
+                    if (configs.isNotEmpty() && configs.none { it in acceptable }) {
                         continue
                     }
                 }
@@ -385,12 +392,18 @@ object KotlSourceResolver {
         cacheDir: File,
         cache: LocalIndexCache,
         metrics: MetricsCollector,
+        kotlSourcesMap: ResolvedArtifactMapSnapshot = ResolvedArtifactMapSnapshot(emptyMap(), emptyMap()),
+        kmpCommonSourcesMap: ResolvedArtifactMapSnapshot = ResolvedArtifactMapSnapshot(emptyMap(), emptyMap()),
+        localSubstitutions: Map<String, String> = emptyMap(),
+        gradleVerificationEnabled: Boolean = false,
     ): Pair<List<IndexedModuleInput>, List<ResolvedComponentSources>> {
         if (graph.unresolvedDependencies.isNotEmpty()) {
             val detail = graph.unresolvedDependencies.joinToString("; ") { "${it.requested}: ${it.failureMessage}" }
             throw GradleException("Kotl dependency resolution failed: $detail")
         }
-        val viewErrors = jvmSourcesMap.transportFailures +
+        val viewErrors = kotlSourcesMap.transportFailures +
+            kmpCommonSourcesMap.transportFailures +
+            jvmSourcesMap.transportFailures +
             genericSourcesMap.transportFailures +
             projectSourcesMap.transportFailures +
             sidecarViewMap.transportFailures
@@ -400,11 +413,16 @@ object KotlSourceResolver {
 
         val indexedModules = ArrayList<IndexedModuleInput>()
         val provenanceRecords = ArrayList<ResolvedComponentSources>()
+        val matchedSubstitutionKeys = HashSet<String>()
 
         for (comp in graph.components) {
             if (comp.id == graph.rootId) continue
 
-            if (!comp.isProject && requireLockOrDigests && comp.id !in lockedCoordinates && comp.id !in trustedArchiveDigests) {
+            val subMatch = if (!comp.isProject) resolveLocalSubstitutionDir(comp, localSubstitutions) else null
+            if (subMatch != null) {
+                matchedSubstitutionKeys += subMatch.first
+            }
+            if (!comp.isProject && subMatch == null && requireLockOrDigests && comp.id !in lockedCoordinates && comp.id !in trustedArchiveDigests) {
                 throw GradleException(
                     "Kotl source verification policy requires either a gradle.lockfile locking '${comp.id}' or " +
                         "an explicit trustedArchiveDigests entry for '${comp.id}'"
@@ -413,6 +431,8 @@ object KotlSourceResolver {
 
             val resolved = locateComponentSource(
                 comp = comp,
+                kotlSourcesMap = kotlSourcesMap,
+                kmpCommonSourcesMap = kmpCommonSourcesMap,
                 jvmSourcesMap = jvmSourcesMap,
                 genericSourcesMap = genericSourcesMap,
                 projectSourcesMap = projectSourcesMap,
@@ -421,6 +441,9 @@ object KotlSourceResolver {
                 offlineMode = offlineMode,
                 archiveLimits = archiveLimits,
                 cacheDir = cacheDir,
+                localSubstitutions = localSubstitutions,
+                trustedArchiveDigests = trustedArchiveDigests,
+                gradleVerificationEnabled = gradleVerificationEnabled,
             )
             provenanceRecords += resolved
 
@@ -496,6 +519,17 @@ object KotlSourceResolver {
             indexedModules += finalIndexed
         }
 
+        // M1: Fail closed if a configured consumer local substitution matched no external dependency (catches typos!)
+        if (localSubstitutions.isNotEmpty()) {
+            val unmatched = localSubstitutions.keys.filter { it !in matchedSubstitutionKeys }.sorted()
+            if (unmatched.isNotEmpty()) {
+                throw GradleException(
+                    "Configured Kotl local substitution(s) did not match any resolved external dependency: " +
+                        unmatched.joinToString(", ")
+                )
+            }
+        }
+
         return indexedModules to provenanceRecords
     }
 
@@ -514,8 +548,125 @@ object KotlSourceResolver {
         return existing.singleOrNull()
     }
 
+    private fun resolveLocalSubstitutionDir(
+        comp: ResolvedComponentSnapshot,
+        localSubstitutions: Map<String, String>,
+    ): Pair<String, File>? {
+        if (localSubstitutions.isEmpty()) return null
+        val gaKey = "${comp.group}:${comp.name}"
+        val matchedKey = when {
+            comp.id in localSubstitutions -> comp.id
+            gaKey in localSubstitutions -> gaKey
+            else -> return null
+        }
+        val path = localSubstitutions.getValue(matchedKey)
+        val dir = File(path)
+        val nioPath = dir.toPath()
+        if (!Files.isDirectory(nioPath, LinkOption.NOFOLLOW_LINKS)) {
+            throw GradleException(
+                "Configured Kotl local substitution for '${comp.id}' points to missing, symlink, or non-directory path '$path'"
+            )
+        }
+        return matchedKey to dir.canonicalFile
+    }
+
+    /**
+     * Zero-decompression Central Directory scan classifying whether a ZIP archive provides
+     * `kotlMain` or KMP `commonMain`/`kotlin-project-structure-metadata.json` (M2: never unpacks
+     * entry payloads during variant selection, preserving warm-build zero-decompression guarantees).
+     */
+    private fun peekZipVariantClassification(
+        file: File,
+        variantLabel: String?,
+        archiveLimits: ArchiveLimits,
+    ): Pair<Boolean, String> {
+        val normVar = normalizeVariantLabel(variantLabel)
+        if (normVar == "kotl-sources" || normVar == "common-sources") {
+            return true to normVar
+        }
+        if (file.length() > archiveLimits.maxCompressedBytes) {
+            return false to normVar
+        }
+        var hasKotlMain = false
+        var hasCommonOrMeta = false
+        var count = 0
+        try {
+            ZipFile(file).use { zf ->
+                val entries = zf.entries()
+                while (entries.hasMoreElements()) {
+                    if (++count > archiveLimits.maxEntryCount) break
+                    val name = entries.nextElement().name
+                    if (name == "META-INF/kotlin-project-structure-metadata.json" ||
+                        name.startsWith("commonMain/") ||
+                        name.startsWith("src/commonMain/")
+                    ) {
+                        hasCommonOrMeta = true
+                    } else if (name.startsWith("kotlMain/") || name.startsWith("src/kotlMain/")) {
+                        hasKotlMain = true
+                    }
+                    if (hasKotlMain) break
+                }
+            }
+        } catch (_: Exception) {
+            // Corrupt ZIPs will fail closed immediately when cache.indexZipArchive runs BoundedZipReader
+            return false to normVar
+        }
+        return when {
+            hasKotlMain -> true to "kotl-sources"
+            hasCommonOrMeta -> true to "common-sources"
+            else -> false to normVar
+        }
+    }
+
+    /**
+     * Selects a single archive from [paths], resolving multi-archive KMP views deterministically
+     * when one archive uniquely supplies `kotlMain` or KMP `commonMain`/structure metadata, while
+     * rejecting genuine ambiguous ties fail-closed.
+     */
+    private fun selectPreferredGenericSource(
+        paths: List<String>,
+        componentId: String,
+        variantLabel: String?,
+        archiveLimits: ArchiveLimits,
+        alternatives: MutableList<String>,
+    ): Pair<File, String>? {
+        val existing = paths.map { File(it) }.filter { it.isFile }.distinctBy { it.canonicalPath }
+        if (existing.isEmpty()) return null
+        if (existing.size == 1) {
+            val single = existing.single()
+            val (isKmp, normVar) = peekZipVariantClassification(single, variantLabel, archiveLimits)
+            return single to if (isKmp) normVar else normalizeVariantLabel(variantLabel)
+        }
+
+        val kotlMatches = ArrayList<File>()
+        val commonMatches = ArrayList<File>()
+        for (f in existing) {
+            val probe = BoundedZipReader.readZipFile(f, archiveLimits)
+            when {
+                "kotlMain" in probe.sourceSets -> kotlMatches += f
+                probe.hasKmpStructureMetadata || "commonMain" in probe.sourceSets -> commonMatches += f
+            }
+        }
+        if (kotlMatches.size == 1) {
+            val chosen = kotlMatches.single()
+            existing.filter { it != chosen }.forEach { alternatives += "generic-sources-skipped:${it.name}" }
+            return chosen to "kotl-sources"
+        }
+        if (kotlMatches.isEmpty() && commonMatches.size == 1) {
+            val chosen = commonMatches.single()
+            existing.filter { it != chosen }.forEach { alternatives += "generic-sources-skipped:${it.name}" }
+            return chosen to "common-sources"
+        }
+        throw GradleException(
+            "Ambiguous multiple sources artifacts resolved for '$componentId': " +
+                existing.joinToString(", ") { it.name }
+        )
+    }
+
     private fun locateComponentSource(
         comp: ResolvedComponentSnapshot,
+        kotlSourcesMap: ResolvedArtifactMapSnapshot,
+        kmpCommonSourcesMap: ResolvedArtifactMapSnapshot,
         jvmSourcesMap: ResolvedArtifactMapSnapshot,
         genericSourcesMap: ResolvedArtifactMapSnapshot,
         projectSourcesMap: ResolvedArtifactMapSnapshot,
@@ -524,8 +675,30 @@ object KotlSourceResolver {
         offlineMode: Boolean,
         archiveLimits: ArchiveLimits,
         cacheDir: File,
+        localSubstitutions: Map<String, String>,
+        trustedArchiveDigests: Map<String, String>,
+        gradleVerificationEnabled: Boolean,
     ): ResolvedComponentSources {
         val alternatives = ArrayList<String>()
+
+        // 0. Consumer-pinned local directory substitution (explicitly recorded in provenance)
+        if (!comp.isProject) {
+            val subMatch = resolveLocalSubstitutionDir(comp, localSubstitutions)
+            if (subMatch != null) {
+                alternatives += "external-coordinate-overridden:${comp.id}"
+                return ResolvedComponentSources(
+                    component = comp,
+                    sourceFiles = listOf(subMatch.second),
+                    isDirectory = true,
+                    sourceResolutionMethod = "consumer-local-substitution",
+                    selectedVariant = "local-substitution",
+                    sidecarBytes = null,
+                    sidecarStatus = "not-applicable-local-substitution",
+                    missingReason = null,
+                    consideredAlternatives = alternatives,
+                )
+            }
+        }
 
         // 1. Local project dependency (supports multiple Kotlin source directories!)
         if (comp.isProject) {
@@ -546,15 +719,21 @@ object KotlSourceResolver {
                     consideredAlternatives = alternatives,
                 )
             }
-            val projJar = selectSingleExternalFile(jvmSourcesMap.filesByComponentId[comp.id].orEmpty(), comp.id, "local-project sources")
+            val projJar = selectSingleExternalFile(kotlSourcesMap.filesByComponentId[comp.id].orEmpty(), comp.id, "local-project kotl sources")
+                ?: selectSingleExternalFile(kmpCommonSourcesMap.filesByComponentId[comp.id].orEmpty(), comp.id, "local-project KMP common sources")
                 ?: selectSingleExternalFile(genericSourcesMap.filesByComponentId[comp.id].orEmpty(), comp.id, "local-project sources")
+                ?: selectSingleExternalFile(jvmSourcesMap.filesByComponentId[comp.id].orEmpty(), comp.id, "local-project sources")
             if (projJar != null) {
                 return ResolvedComponentSources(
                     component = comp,
                     sourceFiles = listOf(projJar),
                     isDirectory = false,
                     sourceResolutionMethod = "local-project-sources-jar",
-                    selectedVariant = jvmSourcesMap.variantsByComponentId[comp.id] ?: "sourcesElements",
+                    selectedVariant = kotlSourcesMap.variantsByComponentId[comp.id]
+                        ?: kmpCommonSourcesMap.variantsByComponentId[comp.id]
+                        ?: genericSourcesMap.variantsByComponentId[comp.id]
+                        ?: jvmSourcesMap.variantsByComponentId[comp.id]
+                        ?: "sourcesElements",
                     sidecarBytes = null,
                     sidecarStatus = "not-applicable-local-project",
                     missingReason = null,
@@ -579,16 +758,85 @@ object KotlSourceResolver {
         validateCoordinateComponent(comp.name, "artifact")
         validateCoordinateComponent(comp.version, "version")
 
-        // 2. Primary ArtifactView withVariantReselection (DocsType.SOURCES + Usage.JAVA_RUNTIME)
+        val allowRawMavenFallback = !gradleVerificationEnabled || comp.id in trustedArchiveDigests
+
+        // 2. Explicit Kotl source variant (DocsType = kotl-sources) — highest external priority (Source Deps §1.3)
+        val explicitKotlSrc = selectSingleExternalFile(kotlSourcesMap.filesByComponentId[comp.id].orEmpty(), comp.id, "Kotl sources")
+        if (explicitKotlSrc != null) {
+            val (sidecarBytes, sidecarStatus) = locateOptionalSidecar(comp, sidecarViewMap, mavenRepoUrls, offlineMode, explicitKotlSrc, cacheDir, allowRawMavenFallback)
+            return ResolvedComponentSources(
+                component = comp,
+                sourceFiles = listOf(explicitKotlSrc),
+                isDirectory = false,
+                sourceResolutionMethod = "gradle-artifact-view-kotl-sources",
+                selectedVariant = "kotl-sources",
+                sidecarBytes = sidecarBytes,
+                sidecarStatus = sidecarStatus,
+                missingReason = null,
+                consideredAlternatives = alternatives,
+            )
+        }
+        alternatives += "gradle-artifact-view-kotl-sources:absent"
+
+        // 3a. Dedicated KMP metadata/common sources view (DocsType.SOURCES + Usage = kotlin-metadata) —
+        // avoids AmbiguousVariantSelectionException on real multi-target KMP publications (H1)!
+        val kmpCommonSrc = selectSingleExternalFile(kmpCommonSourcesMap.filesByComponentId[comp.id].orEmpty(), comp.id, "KMP common sources")
+        if (kmpCommonSrc != null) {
+            if (jvmSourcesMap.filesByComponentId[comp.id].orEmpty().isNotEmpty()) {
+                alternatives += "gradle-artifact-view-jvm-sources:deprioritized-for-kmp-common"
+            }
+            val (sidecarBytes, sidecarStatus) = locateOptionalSidecar(comp, sidecarViewMap, mavenRepoUrls, offlineMode, kmpCommonSrc, cacheDir, allowRawMavenFallback)
+            return ResolvedComponentSources(
+                component = comp,
+                sourceFiles = listOf(kmpCommonSrc),
+                isDirectory = false,
+                sourceResolutionMethod = "gradle-artifact-view-kmp-common-sources",
+                selectedVariant = "common-sources",
+                sidecarBytes = sidecarBytes,
+                sidecarStatus = sidecarStatus,
+                missingReason = null,
+                consideredAlternatives = alternatives,
+            )
+        }
+
+        // 3b. Generic DocsType.SOURCES view when archive provides kotlMain or KMP commonMain/structure metadata
+        val genericPicked = selectPreferredGenericSource(
+            paths = genericSourcesMap.filesByComponentId[comp.id].orEmpty(),
+            componentId = comp.id,
+            variantLabel = genericSourcesMap.variantsByComponentId[comp.id],
+            archiveLimits = archiveLimits,
+            alternatives = alternatives,
+        )
+        if (genericPicked != null && (genericPicked.second == "kotl-sources" || genericPicked.second == "common-sources")) {
+            val (srcFile, normVariant) = genericPicked
+            if (jvmSourcesMap.filesByComponentId[comp.id].orEmpty().isNotEmpty()) {
+                alternatives += "gradle-artifact-view-jvm-sources:deprioritized-for-kmp-common"
+            }
+            val (sidecarBytes, sidecarStatus) = locateOptionalSidecar(comp, sidecarViewMap, mavenRepoUrls, offlineMode, srcFile, cacheDir, allowRawMavenFallback)
+            return ResolvedComponentSources(
+                component = comp,
+                sourceFiles = listOf(srcFile),
+                isDirectory = false,
+                sourceResolutionMethod = "gradle-artifact-view-kmp-common-sources",
+                selectedVariant = normVariant,
+                sidecarBytes = sidecarBytes,
+                sidecarStatus = sidecarStatus,
+                missingReason = null,
+                consideredAlternatives = alternatives,
+            )
+        }
+
+        // 4. Ordinary Kotlin/JVM DocsType.SOURCES variant (withVariantReselection)
         val jvmSrc = selectSingleExternalFile(jvmSourcesMap.filesByComponentId[comp.id].orEmpty(), comp.id, "JVM sources")
         if (jvmSrc != null) {
-            val (sidecarBytes, sidecarStatus) = locateOptionalSidecar(comp, sidecarViewMap, mavenRepoUrls, offlineMode, jvmSrc, cacheDir)
+            val (_, jvmNormVar) = peekZipVariantClassification(jvmSrc, jvmSourcesMap.variantsByComponentId[comp.id], archiveLimits)
+            val (sidecarBytes, sidecarStatus) = locateOptionalSidecar(comp, sidecarViewMap, mavenRepoUrls, offlineMode, jvmSrc, cacheDir, allowRawMavenFallback)
             return ResolvedComponentSources(
                 component = comp,
                 sourceFiles = listOf(jvmSrc),
                 isDirectory = false,
                 sourceResolutionMethod = "gradle-artifact-view-sources",
-                selectedVariant = normalizeVariantLabel(jvmSourcesMap.variantsByComponentId[comp.id]),
+                selectedVariant = jvmNormVar,
                 sidecarBytes = sidecarBytes,
                 sidecarStatus = sidecarStatus,
                 missingReason = null,
@@ -597,16 +845,16 @@ object KotlSourceResolver {
         }
         alternatives += "gradle-artifact-view-jvm-sources:absent"
 
-        // 3. Secondary ArtifactView (DocsType.SOURCES without Usage restriction, e.g. KMP common sources)
-        val genericSrc = selectSingleExternalFile(genericSourcesMap.filesByComponentId[comp.id].orEmpty(), comp.id, "sources")
-        if (genericSrc != null) {
-            val (sidecarBytes, sidecarStatus) = locateOptionalSidecar(comp, sidecarViewMap, mavenRepoUrls, offlineMode, genericSrc, cacheDir)
+        // 4b. Non-KMP generic DocsType.SOURCES artifact (when JVM usage variant was absent)
+        if (genericPicked != null) {
+            val (srcFile, normVariant) = genericPicked
+            val (sidecarBytes, sidecarStatus) = locateOptionalSidecar(comp, sidecarViewMap, mavenRepoUrls, offlineMode, srcFile, cacheDir, allowRawMavenFallback)
             return ResolvedComponentSources(
                 component = comp,
-                sourceFiles = listOf(genericSrc),
+                sourceFiles = listOf(srcFile),
                 isDirectory = false,
                 sourceResolutionMethod = "gradle-artifact-view-generic-sources",
-                selectedVariant = normalizeVariantLabel(genericSourcesMap.variantsByComponentId[comp.id]),
+                selectedVariant = normVariant,
                 sidecarBytes = sidecarBytes,
                 sidecarStatus = sidecarStatus,
                 missingReason = null,
@@ -615,7 +863,15 @@ object KotlSourceResolver {
         }
         alternatives += "gradle-artifact-view-generic-sources:absent"
 
-        // 4. Explicit non-transitive Maven `sources` classifier fallback pinned to exact selected group:name:version
+        // 5. Explicit non-transitive Maven `sources` classifier fallback pinned to exact selected group:name:version.
+        // C4: Never bypass Gradle verification-metadata.xml via raw HTTP/file fetch unless pinned in trustedArchiveDigests!
+        if (!allowRawMavenFallback) {
+            throw GradleException(
+                "Gradle dependency verification (gradle/verification-metadata.xml) is enabled, and no verified sources " +
+                    "variant was resolved by Gradle for '${comp.id}'. Refusing raw Maven fallback without an explicit " +
+                    "kotl.sourceVerification.trustDigest(\"${comp.id}\", \"<sha256>\") pin."
+            )
+        }
         val fallbackSources = fetchPinnedMavenArtifact(
             group = comp.group,
             artifact = comp.name,
@@ -628,14 +884,15 @@ object KotlSourceResolver {
             maxBytes = archiveLimits.maxCompressedBytes,
             cacheDir = cacheDir,
         )
-        val (sidecarBytes, sidecarStatus) = locateOptionalSidecar(comp, sidecarViewMap, mavenRepoUrls, offlineMode, fallbackSources, cacheDir)
+        val (sidecarBytes, sidecarStatus) = locateOptionalSidecar(comp, sidecarViewMap, mavenRepoUrls, offlineMode, fallbackSources, cacheDir, allowRawMavenFallback)
         if (fallbackSources != null) {
+            val (_, fallbackVariant) = peekZipVariantClassification(fallbackSources, "jvm-sources", archiveLimits)
             return ResolvedComponentSources(
                 component = comp,
                 sourceFiles = listOf(fallbackSources),
                 isDirectory = false,
                 sourceResolutionMethod = "maven-classifier-sources-fallback",
-                selectedVariant = "jvm-sources",
+                selectedVariant = fallbackVariant,
                 sidecarBytes = sidecarBytes,
                 sidecarStatus = sidecarStatus,
                 missingReason = null,
@@ -664,11 +921,15 @@ object KotlSourceResolver {
         offlineMode: Boolean,
         resolvedSourcesFile: File?,
         cacheDir: File,
+        allowRawMavenFallback: Boolean,
     ): Pair<ByteArray?, String> {
         val sidecarLimit = YamlLimits.DEFAULT.maxBytes.toLong()
         val gmmSidecar = selectSingleExternalFile(sidecarViewMap.filesByComponentId[comp.id].orEmpty(), comp.id, "Kotl manifest sidecar")
         if (gmmSidecar != null) {
             return readFileBounded(gmmSidecar, sidecarLimit, gmmSidecar.name) to "gmm-kotl-manifest-variant"
+        }
+        if (!allowRawMavenFallback) {
+            return null to "optional-sidecar-skipped-under-gradle-verification"
         }
         val mavenSidecar = fetchPinnedMavenArtifact(
             group = comp.group,

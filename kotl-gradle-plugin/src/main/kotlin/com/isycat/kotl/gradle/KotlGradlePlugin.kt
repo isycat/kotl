@@ -1,16 +1,30 @@
 package com.isycat.kotl.gradle
 
+import com.isycat.kotl.board.esp32.Esp32C3BoardProfile
+import com.isycat.kotl.board.esp32.Esp32C6BoardProfile
+import com.isycat.kotl.board.esp32.EspIdfTaskStackBudget
+import com.isycat.kotl.board.mcus.KeyboardMcuProfiles
+import com.isycat.kotl.board.pico.Rp2040BoardProfile
+import com.isycat.kotl.board.pico.Rp2350ArmBoardProfile
+import com.isycat.kotl.board.pico.Rp2350RiscvBoardProfile
 import com.isycat.kotl.compiler.embedded.ToolchainDiscovery
 import com.isycat.kotl.compiler.embedded.Yaml12Writer
 import com.isycat.kotl.compiler.embedded.YamlVal
+import com.isycat.kotl.model.MemoryExplicitnessPolicy
 import com.isycat.kotl.sourceindex.CompatibilityProfiles
+import org.gradle.api.GradleException
+import org.gradle.api.NamedDomainObjectContainer
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.artifacts.Configuration
 import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+import org.gradle.api.attributes.AttributeCompatibilityRule
+import org.gradle.api.attributes.AttributeDisambiguationRule
 import org.gradle.api.attributes.Bundling
 import org.gradle.api.attributes.Category
+import org.gradle.api.attributes.CompatibilityCheckDetails
 import org.gradle.api.attributes.DocsType
+import org.gradle.api.attributes.MultipleCandidatesDetails
 import org.gradle.api.attributes.Usage
 import org.gradle.api.component.AdhocComponentWithVariants
 import org.gradle.api.file.FileCollection
@@ -27,16 +41,96 @@ import org.gradle.api.tasks.bundling.Zip
 import org.gradle.language.base.plugins.LifecycleBasePlugin
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.inject.Inject
+
+/**
+ * Attribute compatibility rule scoped strictly to Kotl's private [KotlSourceResolver.KOTL_SOURCE_GRAPH_USAGE]
+ * consumer attribute so Kotl can resolve explicit `kotl-sources`, pure KMP `kotlin-metadata`,
+ * `kotlin-api`, and ordinary JVM `java-runtime`/`java-api` libraries without touching unrelated
+ * Java or Kotlin compilations.
+ */
+open class KotlUsageCompatibilityRule @Inject constructor() : AttributeCompatibilityRule<Usage> {
+    override fun execute(details: CompatibilityCheckDetails<Usage>) {
+        if (details.consumerValue?.name != KotlSourceResolver.KOTL_SOURCE_GRAPH_USAGE) return
+        val producer = details.producerValue?.name ?: return
+        if (producer in COMPATIBLE_PRODUCER_USAGES) {
+            details.compatible()
+        }
+    }
+
+    companion object {
+        private val COMPATIBLE_PRODUCER_USAGES: Set<String> = setOf(
+            KotlSourceResolver.KOTL_SOURCES_DOCS_TYPE,
+            KotlSourceResolver.KOTL_SOURCE_GRAPH_USAGE,
+            "kotlin-metadata",
+            Usage.JAVA_RUNTIME,
+            "kotlin-api",
+            Usage.JAVA_API,
+        )
+    }
+}
+
+/**
+ * Attribute disambiguation rule scoped strictly to [KotlSourceResolver.KOTL_SOURCE_GRAPH_USAGE],
+ * preferring explicit Kotl sources -> Kotl project library -> KMP metadata (`commonMain`) -> JVM runtime.
+ */
+open class KotlUsageDisambiguationRule @Inject constructor() : AttributeDisambiguationRule<Usage> {
+    override fun execute(details: MultipleCandidatesDetails<Usage>) {
+        if (details.consumerValue?.name != KotlSourceResolver.KOTL_SOURCE_GRAPH_USAGE) return
+        val best = details.candidateValues
+            .minByOrNull { rank(it.name) }
+            ?: return
+        if (rank(best.name) < Int.MAX_VALUE) {
+            details.closestMatch(best)
+        }
+    }
+
+    private fun rank(name: String): Int = when (name) {
+        KotlSourceResolver.KOTL_SOURCES_DOCS_TYPE -> 0
+        KotlSourceResolver.KOTL_SOURCE_GRAPH_USAGE -> 1
+        "kotlin-metadata" -> 2
+        Usage.JAVA_RUNTIME -> 3
+        "kotlin-api" -> 4
+        Usage.JAVA_API -> 5
+        else -> Int.MAX_VALUE
+    }
+}
+
+/**
+ * Dedicated Kotl-only application plugin (`com.isycat.kotl.application`) matching Design §6:
+ * applies [KotlGradlePlugin] and exposes standard `api` and `implementation` declarable buckets
+ * directly connected to Kotl's dependency graphs.
+ */
+class KotlApplicationGradlePlugin : Plugin<Project> {
+    override fun apply(project: Project) {
+        project.pluginManager.apply(KotlGradlePlugin::class.java)
+        val kotlApi = project.configurations.getByName("kotlApi")
+        val kotlImplementation = project.configurations.getByName("kotlImplementation")
+
+        val apiCfg = project.configurations.findByName("api") ?: project.configurations.create("api") { cfg ->
+            cfg.description = "Transitive Kotl application API source dependencies."
+            cfg.isCanBeResolved = false
+            cfg.isCanBeConsumed = false
+        }
+        val implCfg = project.configurations.findByName("implementation") ?: project.configurations.create("implementation") { cfg ->
+            cfg.description = "Kotl application source dependencies."
+            cfg.isCanBeResolved = false
+            cfg.isCanBeConsumed = false
+            cfg.extendsFrom(apiCfg)
+        }
+        kotlApi.extendsFrom(apiCfg)
+        kotlImplementation.extendsFrom(implCfg)
+    }
+}
 
 /**
  * Gradle plugin (`com.isycat.kotl`) providing automatic Kotlin source dependency indexing,
- * demand-driven compatibility verification, pre-publication promise verification, and
- * reproducible Kotl YAML manifest publication.
- *
- * Configuration-cache safe: no `Project` capture inside task actions or serialized providers,
- * lazy `FileCollection` wiring preserving `builtBy` task dependencies for generated sources,
- * all task outputs under `project.layout.buildDirectory`, and zero repository resolution during
- * project configuration.
+ * per-target resolvable dependency graphs (common / interpreted / embedded / per-board),
+ * full `core-1` language feature & limit policy narrowing, build-time zero-YAML Kotlin bundle
+ * codegen, pre-publication promise verification, reproducible Kotl YAML manifest publication,
+ * and verified embedded firmware builds across all 10 board targets (RP2040, RP2350, ESP32-C3,
+ * ESP32-C6, and all 6 Drop CTRL / dittoKEYS `:board-mcus` targets).
  */
 class KotlGradlePlugin : Plugin<Project> {
 
@@ -46,24 +140,92 @@ class KotlGradlePlugin : Plugin<Project> {
         val objects = project.objects
         val extension = project.extensions.create("kotl", KotlExtension::class.java)
 
+        project.dependencies.attributesSchema.attribute(Usage.USAGE_ATTRIBUTE) { strategy ->
+            strategy.compatibilityRules.add(KotlUsageCompatibilityRule::class.java)
+            strategy.disambiguationRules.add(KotlUsageDisambiguationRule::class.java)
+        }
+
         val defaultSrcDirs = listOf("src/main/kotlin", "src/commonMain/kotlin")
             .map { project.layout.projectDirectory.dir(it).asFile }
 
-        // Declarable dependency buckets for Kotl dependencies (never mutates unrelated JVM/KMP configs)
-        val kotlApi = project.configurations.create("kotlApi") { cfg ->
-            cfg.description = "Transitive Kotl API source dependencies exposed to downstream consumers."
-            cfg.isCanBeResolved = false
-            cfg.isCanBeConsumed = false
-        }
-        val kotlImplementation = project.configurations.create("kotlImplementation") { cfg ->
-            cfg.description = "Kotl source dependencies verified against Kotl compatibility profiles."
-            cfg.isCanBeResolved = false
-            cfg.isCanBeConsumed = false
-            cfg.extendsFrom(kotlApi)
+        // Declarable dependency buckets for Kotl dependencies (shared / common / interpreted / embedded)
+        val kotlCommonApi = createDeclarableConfiguration(
+            project,
+            "kotlCommonApi",
+            "Transitive portable common Kotl API source dependencies.",
+        )
+        val kotlCommonImplementation = createDeclarableConfiguration(
+            project,
+            "kotlCommonImplementation",
+            "Portable common Kotl source dependencies shared across interpreted and embedded targets.",
+            kotlCommonApi,
+        )
+        val kotlApi = createDeclarableConfiguration(
+            project,
+            "kotlApi",
+            "Transitive Kotl API source dependencies exposed to downstream consumers.",
+            kotlCommonApi,
+        )
+        val kotlImplementation = createDeclarableConfiguration(
+            project,
+            "kotlImplementation",
+            "Kotl source dependencies verified against Kotl compatibility profiles and embedded targets.",
+            kotlApi,
+            kotlCommonImplementation,
+        )
+        val kotlInterpretedImplementation = createDeclarableConfiguration(
+            project,
+            "kotlInterpretedImplementation",
+            "Kotl source dependencies scoped to interpreted profiles (JVM/Wasm/Native).",
+            kotlImplementation,
+        )
+        val kotlEmbeddedImplementation = createDeclarableConfiguration(
+            project,
+            "kotlEmbeddedImplementation",
+            "Kotl source dependencies scoped to embedded firmware targets.",
+            kotlImplementation,
+        )
+
+        fun registerBoardViews(boardCamel: String, description: String): ArtifactViewsBundle {
+            val decl = createDeclarableConfiguration(
+                project,
+                "kotl${boardCamel}Implementation",
+                "Kotl source dependencies scoped to $description.",
+                kotlEmbeddedImplementation,
+            )
+            val resolvable = createResolvableConfiguration(project, "kotl${boardCamel}Resolvable", decl)
+            return createArtifactViews(project, resolvable)
         }
 
-        // Resolvable Kotl dependency graph (separate from JVM compile/runtime classpaths)
+        val rp2040Views = registerBoardViews("Rp2040", "RP2040 (Raspberry Pi Pico)")
+        val rp2350Views = registerBoardViews("Rp2350", "RP2350 (Raspberry Pi Pico 2)")
+        val esp32c3Views = registerBoardViews("Esp32c3", "ESP32-C3 (ESP-IDF)")
+        val esp32c6Views = registerBoardViews("Esp32c6", "ESP32-C6 (ESP-IDF)")
+        val dropCtrlV1Views = registerBoardViews("DropCtrlV1", "Drop CTRL v1 (ATSAMD51J18A)")
+        val dropCtrlV2Views = registerBoardViews("DropCtrlV2", "Drop CTRL v2 (STM32F303)")
+        val gmmkProRev1Views = registerBoardViews("GmmkProRev1", "GMMK Pro Rev1 (STM32F303xC)")
+        val gmmkProRev2Views = registerBoardViews("GmmkProRev2", "GMMK Pro Rev2 (WB32F3G71)")
+        val ak820ProViews = registerBoardViews("Ak820Pro", "AK820 Pro main (SN32F290)")
+        val ak820ProRadioViews = registerBoardViews("Ak820ProRadio", "AK820 Pro radio (CH582F)")
+
+        // Base resolvable Kotl dependency graph (used by indexKotlSources & verifyKotlCompatibility)
         val kotlResolvable = createResolvableConfiguration(project, "kotlResolvable", kotlImplementation)
+
+        // Consumable-only library variant so pure Kotl sibling projects (`project(":lib")`) resolve cleanly.
+        // H2: Disabled in afterEvaluate when a mixed JVM/KMP sibling already exposes runtimeElements and has no kotl deps.
+        val kotlSourceLibraryElements = project.configurations.create("kotlSourceLibraryElements") { cfg ->
+            cfg.description = "Consumable-only Kotl source library dependency graph for sibling projects."
+            cfg.isCanBeResolved = false
+            cfg.isCanBeConsumed = true
+            cfg.extendsFrom(kotlImplementation)
+            cfg.attributes { attrs ->
+                attrs.attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category::class.java, Category.LIBRARY))
+                attrs.attribute(
+                    Usage.USAGE_ATTRIBUTE,
+                    objects.named(Usage::class.java, KotlSourceResolver.KOTL_SOURCE_GRAPH_USAGE),
+                )
+            }
+        }
 
         // Consumable-only local project sources variant so project(":lib") resolves without JAR execution
         val kotlProjectSourcesElements = project.configurations.create("kotlProjectSourcesElements") { cfg ->
@@ -91,6 +253,21 @@ class KotlGradlePlugin : Plugin<Project> {
             zip.destinationDirectory.set(project.layout.buildDirectory.dir("kotl/sources"))
         }
 
+        // Explicit consumable-only Kotl sources variant (DocsType = kotl-sources); artifact wired in afterEvaluate (M4)
+        val kotlSourcesElements = project.configurations.create("kotlSourcesElements") { cfg ->
+            cfg.description = "Consumable-only explicit Kotl source archive variant (kotl-sources)."
+            cfg.isCanBeResolved = false
+            cfg.isCanBeConsumed = true
+            cfg.attributes { attrs ->
+                attrs.attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category::class.java, Category.DOCUMENTATION))
+                attrs.attribute(
+                    DocsType.DOCS_TYPE_ATTRIBUTE,
+                    objects.named(DocsType::class.java, KotlSourceResolver.KOTL_SOURCES_DOCS_TYPE),
+                )
+                attrs.attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling::class.java, Bundling.EXTERNAL))
+            }
+        }
+
         // Ensure standard sources archive tasks (if present) are also deterministic/reproducible
         val standardSourceArchiveNames = setOf("jvmSourcesJar", "kotlinSourcesJar", "sourcesJar")
         project.tasks.withType(AbstractArchiveTask::class.java)
@@ -101,24 +278,30 @@ class KotlGradlePlugin : Plugin<Project> {
             }
 
         val cacheDirProvider = project.layout.buildDirectory.dir("kotl/cache")
-        val views = createArtifactViews(project, kotlResolvable)
+        val baseViews = createArtifactViews(project, kotlResolvable)
+        val substitutedCoordKeysProvider = extension.substitutions.localDirectories.map { it.keys }
 
         val indexKotlSources = project.tasks.register("indexKotlSources", IndexKotlSourcesTask::class.java) { task ->
             task.group = KOTL_TASK_GROUP
             task.description = "Indexes local and resolved Kotlin source dependencies into the content-addressed local cache."
             task.variantName.set(extension.variantName)
-            task.graphSnapshot.set(views.graphProvider)
-            task.jvmSourcesMap.set(views.jvmSourcesMapProvider)
-            task.genericSourcesMap.set(views.genericSourcesMapProvider)
-            task.projectSourcesMap.set(views.projectSourcesMapProvider)
-            task.sidecarViewMap.set(views.sidecarMapProvider)
+            task.graphSnapshot.set(baseViews.graphProvider)
+            task.kotlSourcesMap.set(baseViews.kotlSourcesMapProvider)
+            task.kmpCommonSourcesMap.set(baseViews.kmpCommonSourcesMapProvider)
+            task.jvmSourcesMap.set(baseViews.jvmSourcesMapProvider)
+            task.genericSourcesMap.set(baseViews.genericSourcesMapProvider)
+            task.projectSourcesMap.set(baseViews.projectSourcesMapProvider)
+            task.sidecarViewMap.set(baseViews.sidecarMapProvider)
+            task.localSubstitutions.set(extension.substitutions.localDirectories)
+            task.substitutedCoordinates.set(substitutedCoordKeysProvider)
+            task.resolvableConfigurationName.set(baseViews.configurationName)
             task.trustedArchiveDigests.set(extension.sourceVerification.trustedArchiveDigests)
             task.requireLockOrDigests.set(extension.sourceVerification.requireLockOrDigests)
             task.maxCompressedBytes.set(extension.sourceVerification.maxCompressedBytes)
             task.maxExpandedBytes.set(extension.sourceVerification.maxExpandedBytes)
             task.maxExpansionRatio.set(extension.sourceVerification.maxExpansionRatio)
             task.maxEntryCount.set(extension.sourceVerification.maxEntryCount)
-            task.resolvedSourceFiles.from(views.allArtifactFiles)
+            task.resolvedSourceFiles.from(baseViews.allArtifactFiles)
             task.cacheDir.set(cacheDirProvider)
             task.summaryFile.set(project.layout.buildDirectory.file("kotl/index/index-summary.yaml"))
             task.metricsFile.set(project.layout.buildDirectory.file("kotl/index/metrics.yaml"))
@@ -130,11 +313,16 @@ class KotlGradlePlugin : Plugin<Project> {
             task.dependsOn(indexKotlSources)
             task.variantName.set(extension.variantName)
             task.promises.set(extension.compatibility.promises)
-            task.graphSnapshot.set(views.graphProvider)
-            task.jvmSourcesMap.set(views.jvmSourcesMapProvider)
-            task.genericSourcesMap.set(views.genericSourcesMapProvider)
-            task.projectSourcesMap.set(views.projectSourcesMapProvider)
-            task.sidecarViewMap.set(views.sidecarMapProvider)
+            task.graphSnapshot.set(baseViews.graphProvider)
+            task.kotlSourcesMap.set(baseViews.kotlSourcesMapProvider)
+            task.kmpCommonSourcesMap.set(baseViews.kmpCommonSourcesMapProvider)
+            task.jvmSourcesMap.set(baseViews.jvmSourcesMapProvider)
+            task.genericSourcesMap.set(baseViews.genericSourcesMapProvider)
+            task.projectSourcesMap.set(baseViews.projectSourcesMapProvider)
+            task.sidecarViewMap.set(baseViews.sidecarMapProvider)
+            task.localSubstitutions.set(extension.substitutions.localDirectories)
+            task.substitutedCoordinates.set(substitutedCoordKeysProvider)
+            task.resolvableConfigurationName.set(baseViews.configurationName)
             task.trustedArchiveDigests.set(extension.sourceVerification.trustedArchiveDigests)
             task.requireLockOrDigests.set(extension.sourceVerification.requireLockOrDigests)
             task.verifyManifestHints.set(extension.sourceVerification.verifyManifestHints)
@@ -143,7 +331,7 @@ class KotlGradlePlugin : Plugin<Project> {
             task.maxExpandedBytes.set(extension.sourceVerification.maxExpandedBytes)
             task.maxExpansionRatio.set(extension.sourceVerification.maxExpansionRatio)
             task.maxEntryCount.set(extension.sourceVerification.maxEntryCount)
-            task.resolvedSourceFiles.from(views.allArtifactFiles)
+            task.resolvedSourceFiles.from(baseViews.allArtifactFiles)
             task.cacheDir.set(cacheDirProvider)
             task.verifiedManifestFile.set(
                 project.layout.buildDirectory.file("kotl/publication-verification/verified-manifest.yaml")
@@ -160,21 +348,24 @@ class KotlGradlePlugin : Plugin<Project> {
             task.verifiedManifestFile.set(verifyKotlCompatibility.flatMap { it.verifiedManifestFile })
         }
 
-        // Toolchain fingerprint via CC-safe ValueSource so Clang/ld.lld upgrades invalidate cached firmware tasks without CC errors!
         val toolchainFingerprintProvider = project.providers.of(KotlToolchainFingerprintValueSource::class.java) {}
 
-        // Opt-in RP2040 embedded firmware build & verification task (not attached to default JVM check)
         val buildKotlRp2040 = project.tasks.register("buildKotlRp2040", BuildKotlRp2040Task::class.java) { task ->
             task.group = KOTL_TASK_GROUP
             task.description = "Builds and verifies RP2040 (Raspberry Pi Pico) firmware, storage plan, and Tier 1 post-link evidence."
             task.targetProfileKind.set("rp2040")
             task.toolchainFingerprint.set(toolchainFingerprintProvider)
             task.variantName.set(extension.variantName)
-            task.graphSnapshot.set(views.graphProvider)
-            task.jvmSourcesMap.set(views.jvmSourcesMapProvider)
-            task.genericSourcesMap.set(views.genericSourcesMapProvider)
-            task.projectSourcesMap.set(views.projectSourcesMapProvider)
-            task.sidecarViewMap.set(views.sidecarMapProvider)
+            task.graphSnapshot.set(rp2040Views.graphProvider)
+            task.kotlSourcesMap.set(rp2040Views.kotlSourcesMapProvider)
+            task.kmpCommonSourcesMap.set(rp2040Views.kmpCommonSourcesMapProvider)
+            task.jvmSourcesMap.set(rp2040Views.jvmSourcesMapProvider)
+            task.genericSourcesMap.set(rp2040Views.genericSourcesMapProvider)
+            task.projectSourcesMap.set(rp2040Views.projectSourcesMapProvider)
+            task.sidecarViewMap.set(rp2040Views.sidecarMapProvider)
+            task.localSubstitutions.set(extension.substitutions.localDirectories)
+            task.substitutedCoordinates.set(substitutedCoordKeysProvider)
+            task.resolvableConfigurationName.set(rp2040Views.configurationName)
             task.trustedArchiveDigests.set(extension.sourceVerification.trustedArchiveDigests)
             task.requireLockOrDigests.set(extension.sourceVerification.requireLockOrDigests)
             task.verifyManifestHints.set(extension.sourceVerification.verifyManifestHints)
@@ -183,34 +374,16 @@ class KotlGradlePlugin : Plugin<Project> {
             task.maxExpandedBytes.set(extension.sourceVerification.maxExpandedBytes)
             task.maxExpansionRatio.set(extension.sourceVerification.maxExpansionRatio)
             task.maxEntryCount.set(extension.sourceVerification.maxEntryCount)
-            task.resolvedSourceFiles.from(views.allArtifactFiles)
+            task.resolvedSourceFiles.from(rp2040Views.allArtifactFiles)
             task.cacheDir.set(cacheDirProvider)
             task.entryFunction.set(extension.embedded.rp2040.entryFunction)
             task.evidenceScope.set(extension.embedded.rp2040.evidenceScope)
             task.excludedExternalComponents.set(extension.embedded.rp2040.excludedExternalComponents)
             task.excludedExternalSymbolPrefixes.set(extension.embedded.rp2040.excludedExternalSymbolPrefixes)
             task.requireTier1PostLink.set(extension.embedded.rp2040.requireTier1PostLink)
-            task.stackBytesLimit.set(extension.embedded.rp2040.limits.stackBytes)
-            task.applicationRamBytesLimit.set(extension.embedded.rp2040.limits.applicationRamBytes)
-            task.allowRecursion.set(extension.embedded.rp2040.features.recursion)
-            task.allowExceptions.set(extension.embedded.rp2040.features.exceptions)
-            task.allowFloatingPoint.set(extension.embedded.rp2040.features.floatingPoint)
-            task.requireExplicitReclaim.set(
-                extension.embedded.rp2040.memory.requireExplicitReclaim.zip(extension.embedded.memory.requireExplicitReclaim) { a, b -> a || b }
-            )
-            task.requireExplicitBorrow.set(
-                extension.embedded.rp2040.memory.requireExplicitBorrow.zip(extension.embedded.memory.requireExplicitBorrow) { a, b -> a || b }
-            )
-            task.requireExplicitSurrender.set(
-                extension.embedded.rp2040.memory.requireExplicitSurrender.zip(extension.embedded.memory.requireExplicitSurrender) { a, b -> a || b }
-            )
-            task.applyMemoryPolicyToDependencies.set(
-                extension.embedded.rp2040.memory.applyToDependencies.zip(extension.embedded.memory.applyToDependencies) { a, b -> a || b }
-            )
             task.outputDir.set(project.layout.buildDirectory.dir("kotl/rp2040"))
         }
 
-        // Opt-in RP2350 (Pico 2 Arm Cortex-M33 or RISC-V Hazard3) embedded firmware build task
         val buildKotlRp2350 = project.tasks.register("buildKotlRp2350", BuildKotlRp2040Task::class.java) { task ->
             task.group = KOTL_TASK_GROUP
             task.description = "Builds and verifies RP2350 (Pico 2 Arm Cortex-M33 or RISC-V Hazard3) firmware and post-link evidence."
@@ -224,11 +397,16 @@ class KotlGradlePlugin : Plugin<Project> {
             )
             task.toolchainFingerprint.set(toolchainFingerprintProvider)
             task.variantName.set(extension.variantName)
-            task.graphSnapshot.set(views.graphProvider)
-            task.jvmSourcesMap.set(views.jvmSourcesMapProvider)
-            task.genericSourcesMap.set(views.genericSourcesMapProvider)
-            task.projectSourcesMap.set(views.projectSourcesMapProvider)
-            task.sidecarViewMap.set(views.sidecarMapProvider)
+            task.graphSnapshot.set(rp2350Views.graphProvider)
+            task.kotlSourcesMap.set(rp2350Views.kotlSourcesMapProvider)
+            task.kmpCommonSourcesMap.set(rp2350Views.kmpCommonSourcesMapProvider)
+            task.jvmSourcesMap.set(rp2350Views.jvmSourcesMapProvider)
+            task.genericSourcesMap.set(rp2350Views.genericSourcesMapProvider)
+            task.projectSourcesMap.set(rp2350Views.projectSourcesMapProvider)
+            task.sidecarViewMap.set(rp2350Views.sidecarMapProvider)
+            task.localSubstitutions.set(extension.substitutions.localDirectories)
+            task.substitutedCoordinates.set(substitutedCoordKeysProvider)
+            task.resolvableConfigurationName.set(rp2350Views.configurationName)
             task.trustedArchiveDigests.set(extension.sourceVerification.trustedArchiveDigests)
             task.requireLockOrDigests.set(extension.sourceVerification.requireLockOrDigests)
             task.verifyManifestHints.set(extension.sourceVerification.verifyManifestHints)
@@ -237,35 +415,22 @@ class KotlGradlePlugin : Plugin<Project> {
             task.maxExpandedBytes.set(extension.sourceVerification.maxExpandedBytes)
             task.maxExpansionRatio.set(extension.sourceVerification.maxExpansionRatio)
             task.maxEntryCount.set(extension.sourceVerification.maxEntryCount)
-            task.resolvedSourceFiles.from(views.allArtifactFiles)
+            task.resolvedSourceFiles.from(rp2350Views.allArtifactFiles)
             task.cacheDir.set(cacheDirProvider)
             task.entryFunction.set(extension.embedded.rp2350.entryFunction)
             task.evidenceScope.set(extension.embedded.rp2350.evidenceScope)
             task.excludedExternalComponents.set(extension.embedded.rp2350.excludedExternalComponents)
             task.excludedExternalSymbolPrefixes.set(extension.embedded.rp2350.excludedExternalSymbolPrefixes)
             task.requireTier1PostLink.set(extension.embedded.rp2350.requireTier1PostLink)
-            task.stackBytesLimit.set(extension.embedded.rp2350.limits.stackBytes)
-            task.applicationRamBytesLimit.set(extension.embedded.rp2350.limits.applicationRamBytes)
-            task.allowRecursion.set(extension.embedded.rp2350.features.recursion)
-            task.allowExceptions.set(extension.embedded.rp2350.features.exceptions)
-            task.allowFloatingPoint.set(extension.embedded.rp2350.features.floatingPoint)
-            task.requireExplicitReclaim.set(
-                extension.embedded.rp2350.memory.requireExplicitReclaim.zip(extension.embedded.memory.requireExplicitReclaim) { a, b -> a || b }
-            )
-            task.requireExplicitBorrow.set(
-                extension.embedded.rp2350.memory.requireExplicitBorrow.zip(extension.embedded.memory.requireExplicitBorrow) { a, b -> a || b }
-            )
-            task.requireExplicitSurrender.set(
-                extension.embedded.rp2350.memory.requireExplicitSurrender.zip(extension.embedded.memory.requireExplicitSurrender) { a, b -> a || b }
-            )
-            task.applyMemoryPolicyToDependencies.set(
-                extension.embedded.rp2350.memory.applyToDependencies.zip(extension.embedded.memory.applyToDependencies) { a, b -> a || b }
-            )
             task.outputDir.set(project.layout.buildDirectory.dir("kotl/rp2350"))
         }
 
-        // Opt-in ESP32-C3 & ESP32-C6 (ESP-IDF v5.3.2, strictly application-only) embedded build tasks
-        fun registerEsp32BuildTask(taskName: String, chipKind: String, spec: KotlEsp32Spec): TaskProvider<BuildKotlEsp32Task> =
+        fun registerEsp32BuildTask(
+            taskName: String,
+            chipKind: String,
+            spec: KotlEsp32Spec,
+            views: ArtifactViewsBundle,
+        ): TaskProvider<BuildKotlEsp32Task> =
             project.tasks.register(taskName, BuildKotlEsp32Task::class.java) { task ->
                 task.group = KOTL_TASK_GROUP
                 task.description = "Builds and verifies $chipKind (ESP-IDF v5.3.2) application-only component and RISC-V post-link evidence."
@@ -273,10 +438,15 @@ class KotlGradlePlugin : Plugin<Project> {
                 task.toolchainFingerprint.set(toolchainFingerprintProvider)
                 task.variantName.set(extension.variantName)
                 task.graphSnapshot.set(views.graphProvider)
+                task.kotlSourcesMap.set(views.kotlSourcesMapProvider)
+                task.kmpCommonSourcesMap.set(views.kmpCommonSourcesMapProvider)
                 task.jvmSourcesMap.set(views.jvmSourcesMapProvider)
                 task.genericSourcesMap.set(views.genericSourcesMapProvider)
                 task.projectSourcesMap.set(views.projectSourcesMapProvider)
                 task.sidecarViewMap.set(views.sidecarMapProvider)
+                task.localSubstitutions.set(extension.substitutions.localDirectories)
+                task.substitutedCoordinates.set(substitutedCoordKeysProvider)
+                task.resolvableConfigurationName.set(views.configurationName)
                 task.trustedArchiveDigests.set(extension.sourceVerification.trustedArchiveDigests)
                 task.requireLockOrDigests.set(extension.sourceVerification.requireLockOrDigests)
                 task.verifyManifestHints.set(extension.sourceVerification.verifyManifestHints)
@@ -292,34 +462,81 @@ class KotlGradlePlugin : Plugin<Project> {
                 task.taskPriority.set(spec.taskPriority)
                 task.requireTier1PostLink.set(spec.requireTier1PostLink)
                 task.emitStandaloneIdfProject.set(spec.emitStandaloneIdfProject)
-                task.stackBytesLimit.set(spec.limits.stackBytes)
-                task.applicationRamBytesLimit.set(spec.limits.applicationRamBytes)
-                task.requireExplicitReclaim.set(
-                    spec.memory.requireExplicitReclaim.zip(extension.embedded.memory.requireExplicitReclaim) { a, b -> a || b }
-                )
-                task.requireExplicitBorrow.set(
-                    spec.memory.requireExplicitBorrow.zip(extension.embedded.memory.requireExplicitBorrow) { a, b -> a || b }
-                )
-                task.requireExplicitSurrender.set(
-                    spec.memory.requireExplicitSurrender.zip(extension.embedded.memory.requireExplicitSurrender) { a, b -> a || b }
-                )
-                task.applyMemoryPolicyToDependencies.set(
-                    spec.memory.applyToDependencies.zip(extension.embedded.memory.applyToDependencies) { a, b -> a || b }
-                )
                 task.outputDir.set(project.layout.buildDirectory.dir("kotl/$chipKind"))
             }
 
-        val buildKotlEsp32C3 = registerEsp32BuildTask("buildKotlEsp32C3", "esp32c3", extension.embedded.esp32c3)
-        val buildKotlEsp32C6 = registerEsp32BuildTask("buildKotlEsp32C6", "esp32c6", extension.embedded.esp32c6)
+        val buildKotlEsp32C3 = registerEsp32BuildTask("buildKotlEsp32C3", "esp32c3", extension.embedded.esp32c3, esp32c3Views)
+        val buildKotlEsp32C6 = registerEsp32BuildTask("buildKotlEsp32C6", "esp32c6", extension.embedded.esp32c6, esp32c6Views)
+
+        data class KeyboardMcuRegistration(
+            val dslKey: String,
+            val taskName: String,
+            val outDirName: String,
+            val label: String,
+            val spec: KotlKeyboardMcuSpec,
+            val views: ArtifactViewsBundle,
+            val task: TaskProvider<BuildKotlKeyboardMcuTask>,
+        )
+
+        fun registerKeyboardMcuTask(
+            dslKey: String,
+            taskName: String,
+            outDirName: String,
+            label: String,
+            spec: KotlKeyboardMcuSpec,
+            views: ArtifactViewsBundle,
+        ): KeyboardMcuRegistration {
+            val taskProvider = project.tasks.register(taskName, BuildKotlKeyboardMcuTask::class.java) { task ->
+                task.group = KOTL_TASK_GROUP
+                task.description = "Builds and verifies $label bare-metal firmware, storage plan, post-link evidence, and bootloader image."
+                task.targetKey.set(dslKey)
+                task.toolchainFingerprint.set(toolchainFingerprintProvider)
+                task.variantName.set(extension.variantName)
+                task.graphSnapshot.set(views.graphProvider)
+                task.kotlSourcesMap.set(views.kotlSourcesMapProvider)
+                task.kmpCommonSourcesMap.set(views.kmpCommonSourcesMapProvider)
+                task.jvmSourcesMap.set(views.jvmSourcesMapProvider)
+                task.genericSourcesMap.set(views.genericSourcesMapProvider)
+                task.projectSourcesMap.set(views.projectSourcesMapProvider)
+                task.sidecarViewMap.set(views.sidecarMapProvider)
+                task.localSubstitutions.set(extension.substitutions.localDirectories)
+                task.substitutedCoordinates.set(substitutedCoordKeysProvider)
+                task.resolvableConfigurationName.set(views.configurationName)
+                task.trustedArchiveDigests.set(extension.sourceVerification.trustedArchiveDigests)
+                task.requireLockOrDigests.set(extension.sourceVerification.requireLockOrDigests)
+                task.verifyManifestHints.set(extension.sourceVerification.verifyManifestHints)
+                task.failOnManifestIntegrityMismatch.set(extension.sourceVerification.failOnManifestIntegrityMismatch)
+                task.maxCompressedBytes.set(extension.sourceVerification.maxCompressedBytes)
+                task.maxExpandedBytes.set(extension.sourceVerification.maxExpandedBytes)
+                task.maxExpansionRatio.set(extension.sourceVerification.maxExpansionRatio)
+                task.maxEntryCount.set(extension.sourceVerification.maxEntryCount)
+                task.resolvedSourceFiles.from(views.allArtifactFiles)
+                task.cacheDir.set(cacheDirProvider)
+                task.entryFunction.set(spec.entryFunction)
+                task.evidenceScope.set(spec.evidenceScope)
+                task.excludedExternalComponents.set(spec.excludedExternalComponents)
+                task.excludedExternalSymbolPrefixes.set(spec.excludedExternalSymbolPrefixes)
+                task.requireTier1PostLink.set(spec.requireTier1PostLink)
+                task.outputDir.set(project.layout.buildDirectory.dir("kotl/$outDirName"))
+            }
+            return KeyboardMcuRegistration(dslKey, taskName, outDirName, label, spec, views, taskProvider)
+        }
+
+        val keyboardMcuRegs = listOf(
+            registerKeyboardMcuTask("dropCtrlV1", "buildKotlDropCtrlV1", "drop-ctrl-v1", "Drop CTRL v1 (ATSAMD51J18A)", extension.embedded.dropCtrlV1, dropCtrlV1Views),
+            registerKeyboardMcuTask("dropCtrlV2", "buildKotlDropCtrlV2", "drop-ctrl-v2", "Drop CTRL v2 (STM32F303 + TinyUF2)", extension.embedded.dropCtrlV2, dropCtrlV2Views),
+            registerKeyboardMcuTask("gmmkProRev1", "buildKotlGmmkProRev1", "gmmk-pro-rev1", "GMMK Pro Rev1 (STM32F303xC)", extension.embedded.gmmkProRev1, gmmkProRev1Views),
+            registerKeyboardMcuTask("gmmkProRev2", "buildKotlGmmkProRev2", "gmmk-pro-rev2", "GMMK Pro Rev2 (WB32F3G71)", extension.embedded.gmmkProRev2, gmmkProRev2Views),
+            registerKeyboardMcuTask("ak820Pro", "buildKotlAk820Pro", "ak820-pro", "AK820 Pro main (SN32F290)", extension.embedded.ak820Pro, ak820ProViews),
+            registerKeyboardMcuTask("ak820ProRadio", "buildKotlAk820ProRadio", "ak820-pro-radio", "AK820 Pro radio (CH582F RV32IMAC)", extension.embedded.ak820ProRadio, ak820ProRadioViews),
+        )
 
         val printKotlPolicy = project.tasks.register("printKotlPolicy", PrintKotlPolicyTask::class.java) { task ->
             task.group = KOTL_TASK_GROUP
-            task.description = "Prints the resolved immutable Kotl policy, XMM explicitness settings, and embedded target budgets."
+            task.description = "Prints the resolved immutable Kotl policy, feature/limit narrowing, XMM settings, origins, and all embedded target budgets."
             task.outputFile.set(project.layout.buildDirectory.file("kotl/resolved-policy.yaml"))
         }
 
-        // Strictly standalone opt-in flashing task: NEVER wired into assemble, build, check, test,
-        // jar, buildKotlRp2040, verifyKotlCompatibility, generateKotlMetadata, or any publish* task.
         project.tasks.register("flashKotlPico", FlashKotlPicoTask::class.java) { task ->
             task.group = KOTL_FLASHING_TASK_GROUP
             task.description = "Opt-in standalone task that validates and flashes a built RP2040 UF2 image to an explicit BOOTSEL volume."
@@ -329,7 +546,6 @@ class KotlGradlePlugin : Plugin<Project> {
             task.receiptFile.set(project.layout.buildDirectory.file("kotl/rp2040-flash/flash-receipt.yaml"))
         }
 
-        // Expose optional consumable-only GMM variant for Kotl metadata sidecars (never affects ordinary JVM consumers)
         val kotlMetadataElements = project.configurations.create("kotlMetadataElements") { cfg ->
             cfg.description = "Consumable-only Kotl compatibility manifest sidecar."
             cfg.isCanBeResolved = false
@@ -349,11 +565,45 @@ class KotlGradlePlugin : Plugin<Project> {
             }
         }
 
-        val checkTaskProviders = LinkedHashMap<String, TaskProvider<CheckKotlTask>>()
+        data class ProfileTaskPair(
+            val spec: KotlProfileSpec,
+            val safeDir: String,
+            val pascal: String,
+            val views: ArtifactViewsBundle,
+            val checkTask: TaskProvider<CheckKotlTask>,
+            val bundleTask: TaskProvider<GenerateKotlBundleTask>,
+        )
+
+        val profileTasks = LinkedHashMap<String, ProfileTaskPair>()
+        val seenProfileSafeDirs = HashSet<String>()
+        val seenProfilePascals = HashSet<String>()
+
         extension.profiles.all { spec ->
-            val taskName = "checkKotl${toPascalCase(spec.name)}"
+            // H4: Reject '.', '..', path separators, and colliding safeDirs / task names immediately!
+            KotlPolicyResolver.validateProfileName(spec.name)
+            val pascal = toPascalCase(spec.name)
             val safeDir = spec.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            val checkTask = project.tasks.register(taskName, CheckKotlTask::class.java) { task ->
+            if (!seenProfileSafeDirs.add(safeDir)) {
+                throw GradleException("Duplicate Kotl profile output directory '$safeDir' for profile '${spec.name}'")
+            }
+            if (!seenProfilePascals.add(pascal)) {
+                throw GradleException("Colliding Kotl profile task suffix '$pascal' for profile '${spec.name}'")
+            }
+
+            val profileDeclName = "kotl${pascal}Implementation"
+            val profileDecl = project.configurations.findByName(profileDeclName)
+                ?: createDeclarableConfiguration(
+                    project,
+                    profileDeclName,
+                    "Kotl source dependencies scoped to interpreted profile '${spec.name}'.",
+                    kotlInterpretedImplementation,
+                )
+            val profileResolvableName = "kotl${pascal}Resolvable"
+            val profileResolvable = project.configurations.findByName(profileResolvableName)
+                ?: createResolvableConfiguration(project, profileResolvableName, profileDecl)
+            val profileViews = createArtifactViews(project, profileResolvable)
+
+            val checkTask = project.tasks.register("checkKotl$pascal", CheckKotlTask::class.java) { task ->
                 task.group = KOTL_TASK_GROUP
                 task.description = "Verifies Kotl source compatibility against profile '${spec.name}'."
                 task.profileName.set(spec.name)
@@ -361,16 +611,17 @@ class KotlGradlePlugin : Plugin<Project> {
                 task.grantedCapabilities.set(spec.grantedCapabilities)
                 task.verificationMode.set(spec.verificationMode)
                 task.entryExpression.set(spec.entryExpression)
-                task.requireExplicitReclaim.set(spec.memory.requireExplicitReclaim)
-                task.requireExplicitBorrow.set(spec.memory.requireExplicitBorrow)
-                task.requireExplicitSurrender.set(spec.memory.requireExplicitSurrender)
-                task.applyMemoryPolicyToDependencies.set(spec.memory.applyToDependencies)
                 task.variantName.set(extension.variantName)
-                task.graphSnapshot.set(views.graphProvider)
-                task.jvmSourcesMap.set(views.jvmSourcesMapProvider)
-                task.genericSourcesMap.set(views.genericSourcesMapProvider)
-                task.projectSourcesMap.set(views.projectSourcesMapProvider)
-                task.sidecarViewMap.set(views.sidecarMapProvider)
+                task.graphSnapshot.set(profileViews.graphProvider)
+                task.kotlSourcesMap.set(profileViews.kotlSourcesMapProvider)
+                task.kmpCommonSourcesMap.set(profileViews.kmpCommonSourcesMapProvider)
+                task.jvmSourcesMap.set(profileViews.jvmSourcesMapProvider)
+                task.genericSourcesMap.set(profileViews.genericSourcesMapProvider)
+                task.projectSourcesMap.set(profileViews.projectSourcesMapProvider)
+                task.sidecarViewMap.set(profileViews.sidecarMapProvider)
+                task.localSubstitutions.set(extension.substitutions.localDirectories)
+                task.substitutedCoordinates.set(substitutedCoordKeysProvider)
+                task.resolvableConfigurationName.set(profileViews.configurationName)
                 task.trustedArchiveDigests.set(extension.sourceVerification.trustedArchiveDigests)
                 task.requireLockOrDigests.set(extension.sourceVerification.requireLockOrDigests)
                 task.verifyManifestHints.set(extension.sourceVerification.verifyManifestHints)
@@ -380,17 +631,27 @@ class KotlGradlePlugin : Plugin<Project> {
                 task.maxExpansionRatio.set(extension.sourceVerification.maxExpansionRatio)
                 task.maxEntryCount.set(extension.sourceVerification.maxEntryCount)
                 task.indexSummaryFile.set(indexKotlSources.flatMap { it.summaryFile })
-                task.resolvedSourceFiles.from(views.allArtifactFiles)
+                task.resolvedSourceFiles.from(profileViews.allArtifactFiles)
                 task.cacheDir.set(cacheDirProvider)
                 task.reportFile.set(project.layout.buildDirectory.file("kotl/checks/$safeDir/report.yaml"))
                 task.bundleFile.set(project.layout.buildDirectory.file("kotl/checks/$safeDir/approved-bundle.yaml"))
                 task.provenanceFile.set(project.layout.buildDirectory.file("kotl/checks/$safeDir/provenance-lock.yaml"))
                 task.metricsFile.set(project.layout.buildDirectory.file("kotl/checks/$safeDir/metrics.yaml"))
             }
-            checkTaskProviders[spec.name] = checkTask
+
+            val bundleTask = project.tasks.register("generateKotlBundle$pascal", GenerateKotlBundleTask::class.java) { task ->
+                task.group = KOTL_TASK_GROUP
+                task.description = "Generates build-time zero-YAML Kotlin module bundle for profile '${spec.name}'."
+                task.bundleFile.set(checkTask.flatMap { it.bundleFile })
+                task.generatedPackage.set(spec.generatedPackage)
+                task.generatedClassName.set(spec.generatedClassName)
+                task.outputDir.set(project.layout.buildDirectory.dir("generated/kotl/bundle/$safeDir"))
+            }
+
+            profileTasks[spec.name] = ProfileTaskPair(spec, safeDir, pascal, profileViews, checkTask, bundleTask)
         }
 
-        // Finalize configuration-time values into plain CC-safe task inputs (zero eager FileCollection resolution!)
+        // Finalize configuration-time values into plain CC-safe task inputs & validate all policies fail-closed!
         project.afterEvaluate {
             val grp = project.group.toString().ifEmpty { "unspecified" }
             val ver = project.version.toString().ifEmpty { "unspecified" }
@@ -401,28 +662,70 @@ class KotlGradlePlugin : Plugin<Project> {
             val isOffline = project.gradle.startParameter.isOffline
             val lockfileRegular = project.layout.projectDirectory.file("gradle.lockfile")
             val lockfilePresent = project.providers.fileContents(lockfileRegular).asBytes.isPresent
+            val gradleVerificationRegular = project.rootProject.layout.projectDirectory.file("gradle/verification-metadata.xml")
+            val gradleVerificationEnabled = project.providers.fileContents(gradleVerificationRegular).asBytes.isPresent
 
-            // Preserve lazy FileCollection & builtBy task dependencies for generated Kotlin source tasks!
             val effectiveSources: FileCollection = if (extension.sourceDirectories.from.isNotEmpty()) {
                 extension.sourceDirectories
             } else {
                 project.files(defaultSrcDirs).filter { it.isDirectory }
             }
 
-            // Lazy FileCollection tracking file:// Maven fallback sources/sidecars for UP-TO-DATE invalidation
-            val fallbackMavenInputs: Provider<List<File>> = views.graphProvider.map { graph ->
-                KotlSourceResolver.computeFileRepoFallbackInputs(graph, mavenRepoUrls)
-            }
+            fun fallbackMavenProvider(views: ArtifactViewsBundle): Provider<List<File>> =
+                views.graphProvider.map { graph ->
+                    KotlSourceResolver.computeFileRepoFallbackInputs(graph, mavenRepoUrls)
+                }
+
+            val subDirs: FileCollection = project.files(
+                extension.substitutions.localDirectories.map { m -> m.values.map { File(it) } }
+            )
 
             if (extension.includeStandardImplementation.get()) {
                 project.configurations.findByName("implementation")?.let { implCfg ->
-                    kotlResolvable.extendsFrom(implCfg)
+                    kotlImplementation.extendsFrom(implCfg)
                 }
+            }
+
+            // H2: In mixed JVM/KMP sibling projects that expose standard runtimeElements/metadataApiElements
+            // and declare no Kotl-specific dependencies, disable kotlSourceLibraryElements consumption so
+            // consumers don't lose the sibling's standard api/implementation transitive dependencies!
+            val hasStandardLibraryVariant = listOf("runtimeElements", "jvmRuntimeElements", "metadataApiElements")
+                .any { cfgName -> project.configurations.findByName(cfgName)?.isCanBeConsumed == true }
+            if (hasStandardLibraryVariant &&
+                kotlImplementation.allDependencies.isEmpty() &&
+                !extension.includeStandardImplementation.get()
+            ) {
+                kotlSourceLibraryElements.isCanBeConsumed = false
             }
 
             val hadExplicitProfiles = extension.profiles.isNotEmpty()
             if (!hadExplicitProfiles) {
-                extension.profiles.create(CompatibilityProfiles.SANDBOX_V1_ID)
+                // C3: Implicit fallback sandbox-v1 profile NEVER auto-wires generated code into Kotlin main/commonMain!
+                extension.profiles.create(CompatibilityProfiles.SANDBOX_V1_ID) { fallback ->
+                    fallback.generateBundle.convention(false)
+                    fallback.autoWireSourceSet.convention(false)
+                }
+            }
+
+            // Validate top-level policies immediately at configuration time (Design §3)
+            val rootFeatures = KotlPolicyResolver.resolveFeatures(listOf("kotl" to extension.features))
+            val rootLimits = KotlPolicyResolver.resolveInterpreterLimits(listOf("kotl" to extension.limits))
+            val rootMemory = KotlPolicyResolver.resolveMemoryPolicy(listOf("kotl" to extension.memory))
+
+            // M5: Validate compatibility promises at configuration time (unknown profileId, duplicate promises)
+            val seenPromises = HashSet<String>()
+            for (promise in extension.compatibility.promises.get()) {
+                try {
+                    CompatibilityProfiles.resolve(promise.profileId)
+                } catch (e: IllegalArgumentException) {
+                    throw GradleException("Invalid kotl.compatibility promise: ${e.message}", e)
+                }
+                val dupKey = "${promise.profileId}|${promise.scope}|${promise.selectedRootIds.sorted().joinToString(",")}"
+                if (!seenPromises.add(dupKey)) {
+                    throw GradleException(
+                        "Duplicate kotl.compatibility promise for profile '${promise.profileId}' (scope='${promise.scope}')"
+                    )
+                }
             }
 
             kotlSourcesJar.configure { zip ->
@@ -438,12 +741,21 @@ class KotlGradlePlugin : Plugin<Project> {
                 kotlSourcesJar.flatMap { it.archiveFile }
             }
 
+            // M4: Bind kotlSourcesElements to the exact same sources archive hashed by verifyKotlCompatibility / generateKotlMetadata!
+            kotlSourcesElements.outgoing.artifact(sourcesArchiveFileProvider) { art ->
+                art.classifier = "sources"
+                art.extension = "jar"
+            }
+
+            val baseFallback = fallbackMavenProvider(baseViews)
             indexKotlSources.configure { task ->
                 task.moduleCoordinates.set(coords)
                 task.mavenRepoUrls.set(mavenRepoUrls)
                 task.offlineMode.set(isOffline)
+                task.gradleVerificationEnabled.set(gradleVerificationEnabled)
                 if (lockfilePresent) task.gradleLockfile.set(lockfileRegular)
-                task.fallbackMavenFiles.from(fallbackMavenInputs)
+                task.fallbackMavenFiles.from(baseFallback)
+                task.substitutionDirectories.from(subDirs)
                 task.projectSourceDirectories.from(effectiveSources)
             }
 
@@ -451,9 +763,17 @@ class KotlGradlePlugin : Plugin<Project> {
                 task.moduleCoordinates.set(coords)
                 task.mavenRepoUrls.set(mavenRepoUrls)
                 task.offlineMode.set(isOffline)
+                task.gradleVerificationEnabled.set(gradleVerificationEnabled)
                 if (lockfilePresent) task.gradleLockfile.set(lockfileRegular)
-                task.fallbackMavenFiles.from(fallbackMavenInputs)
+                task.fallbackMavenFiles.from(baseFallback)
+                task.substitutionDirectories.from(subDirs)
                 task.sourcesArchiveFile.set(sourcesArchiveFileProvider)
+                // H6a: Forward root feature & XMM memory policies to publication verification!
+                task.resolvedFeatures.set(rootFeatures)
+                task.requireExplicitReclaim.set(rootMemory.requireExplicitReclaim)
+                task.requireExplicitBorrow.set(rootMemory.requireExplicitBorrow)
+                task.requireExplicitSurrender.set(rootMemory.requireExplicitSurrender)
+                task.applyMemoryPolicyToDependencies.set(rootMemory.applyToDependencies)
             }
 
             generateKotlMetadata.configure { task ->
@@ -462,120 +782,412 @@ class KotlGradlePlugin : Plugin<Project> {
                 task.metadataFile.set(project.layout.buildDirectory.file("kotl/metadata/${project.name}-$ver-kotl.yaml"))
             }
 
+            // Resolve and validate ALL 10 embedded targets at configuration time (H7b/c)!
+            val rp2040Limits = KotlPolicyResolver.resolveEmbeddedLimits(
+                listOf("kotl.embedded" to extension.embedded.limits, "kotl.embedded.rp2040" to extension.embedded.rp2040.limits)
+            )
+            val rp2040Feats = KotlPolicyResolver.resolveFeatures(
+                listOf("kotl" to extension.features, "kotl.embedded" to extension.embedded.features, "kotl.embedded.rp2040" to extension.embedded.rp2040.features)
+            )
+            val rp2040Mem = KotlPolicyResolver.resolveMemoryPolicy(
+                listOf("kotl" to extension.memory, "kotl.embedded" to extension.embedded.memory, "kotl.embedded.rp2040" to extension.embedded.rp2040.memory)
+            )
+            KotlPolicyResolver.validateEmbeddedTargetConfig(
+                dslOrigin = "kotl.embedded.rp2040",
+                baseDef = Rp2040BoardProfile.DEFINITION,
+                limits = rp2040Limits,
+                features = rp2040Feats,
+                evidenceScope = extension.embedded.rp2040.evidenceScope.get(),
+                excludedExternalComponents = extension.embedded.rp2040.excludedExternalComponents.get(),
+                excludedExternalSymbolPrefixes = extension.embedded.rp2040.excludedExternalSymbolPrefixes.get(),
+            )
             buildKotlRp2040.configure { task ->
                 task.moduleCoordinates.set(coords)
                 task.mavenRepoUrls.set(mavenRepoUrls)
                 task.offlineMode.set(isOffline)
+                task.gradleVerificationEnabled.set(gradleVerificationEnabled)
                 if (lockfilePresent) task.gradleLockfile.set(lockfileRegular)
-                task.fallbackMavenFiles.from(fallbackMavenInputs)
+                task.fallbackMavenFiles.from(fallbackMavenProvider(rp2040Views))
+                task.substitutionDirectories.from(subDirs)
                 task.projectSourceDirectories.from(effectiveSources)
+                rp2040Limits.stackBytes?.let { task.stackBytesLimit.set(it) }
+                rp2040Limits.applicationRamBytes?.let { task.applicationRamBytesLimit.set(it) }
+                task.allowRecursion.set(rp2040Feats.allowRecursion ?: false)
+                task.allowExceptions.set(rp2040Feats.allowExceptions ?: false)
+                task.allowFloatingPoint.set(rp2040Feats.allowFloatingPoint ?: false)
+                task.resolvedFeatures.set(rp2040Feats)
+                task.requireExplicitReclaim.set(rp2040Mem.requireExplicitReclaim)
+                task.requireExplicitBorrow.set(rp2040Mem.requireExplicitBorrow)
+                task.requireExplicitSurrender.set(rp2040Mem.requireExplicitSurrender)
+                task.applyMemoryPolicyToDependencies.set(rp2040Mem.applyToDependencies)
             }
 
+            val rp2350Limits = KotlPolicyResolver.resolveEmbeddedLimits(
+                listOf("kotl.embedded" to extension.embedded.limits, "kotl.embedded.rp2350" to extension.embedded.rp2350.limits)
+            )
+            val rp2350Feats = KotlPolicyResolver.resolveFeatures(
+                listOf("kotl" to extension.features, "kotl.embedded" to extension.embedded.features, "kotl.embedded.rp2350" to extension.embedded.rp2350.features)
+            )
+            val rp2350Mem = KotlPolicyResolver.resolveMemoryPolicy(
+                listOf("kotl" to extension.memory, "kotl.embedded" to extension.embedded.memory, "kotl.embedded.rp2350" to extension.embedded.rp2350.memory)
+            )
+            val rp2350Def = when (extension.embedded.rp2350.core.get().lowercase(Locale.ROOT)) {
+                "riscv", "hazard3", "rp2350-riscv" -> Rp2350RiscvBoardProfile.DEFINITION
+                else -> Rp2350ArmBoardProfile.DEFINITION
+            }
+            KotlPolicyResolver.validateEmbeddedTargetConfig(
+                dslOrigin = "kotl.embedded.rp2350",
+                baseDef = rp2350Def,
+                limits = rp2350Limits,
+                features = rp2350Feats,
+                evidenceScope = extension.embedded.rp2350.evidenceScope.get(),
+                excludedExternalComponents = extension.embedded.rp2350.excludedExternalComponents.get(),
+                excludedExternalSymbolPrefixes = extension.embedded.rp2350.excludedExternalSymbolPrefixes.get(),
+            )
             buildKotlRp2350.configure { task ->
                 task.moduleCoordinates.set(coords)
                 task.mavenRepoUrls.set(mavenRepoUrls)
                 task.offlineMode.set(isOffline)
+                task.gradleVerificationEnabled.set(gradleVerificationEnabled)
                 if (lockfilePresent) task.gradleLockfile.set(lockfileRegular)
-                task.fallbackMavenFiles.from(fallbackMavenInputs)
+                task.fallbackMavenFiles.from(fallbackMavenProvider(rp2350Views))
+                task.substitutionDirectories.from(subDirs)
                 task.projectSourceDirectories.from(effectiveSources)
+                rp2350Limits.stackBytes?.let { task.stackBytesLimit.set(it) }
+                rp2350Limits.applicationRamBytes?.let { task.applicationRamBytesLimit.set(it) }
+                task.allowRecursion.set(rp2350Feats.allowRecursion ?: false)
+                task.allowExceptions.set(rp2350Feats.allowExceptions ?: false)
+                task.allowFloatingPoint.set(rp2350Feats.allowFloatingPoint ?: false)
+                task.resolvedFeatures.set(rp2350Feats)
+                task.requireExplicitReclaim.set(rp2350Mem.requireExplicitReclaim)
+                task.requireExplicitBorrow.set(rp2350Mem.requireExplicitBorrow)
+                task.requireExplicitSurrender.set(rp2350Mem.requireExplicitSurrender)
+                task.applyMemoryPolicyToDependencies.set(rp2350Mem.applyToDependencies)
             }
 
-            listOf(buildKotlEsp32C3, buildKotlEsp32C6).forEach { espTask ->
-                espTask.configure { task ->
+            fun configureEsp32(
+                chipName: String,
+                spec: KotlEsp32Spec,
+                views: ArtifactViewsBundle,
+                taskProvider: TaskProvider<BuildKotlEsp32Task>,
+            ): Triple<ResolvedEmbeddedLimits, ResolvedFeaturePolicy, MemoryExplicitnessPolicy> {
+                val lim = KotlPolicyResolver.resolveEmbeddedLimits(
+                    listOf("kotl.embedded" to extension.embedded.limits, "kotl.embedded.$chipName" to spec.limits)
+                )
+                val feats = KotlPolicyResolver.resolveFeatures(
+                    listOf("kotl" to extension.features, "kotl.embedded" to extension.embedded.features, "kotl.embedded.$chipName" to spec.features)
+                )
+                val mem = KotlPolicyResolver.resolveMemoryPolicy(
+                    listOf("kotl" to extension.memory, "kotl.embedded" to extension.embedded.memory, "kotl.embedded.$chipName" to spec.memory)
+                )
+                val espDef = if (chipName == "esp32c3") Esp32C3BoardProfile.DEFINITION else Esp32C6BoardProfile.DEFINITION
+                KotlPolicyResolver.validateEmbeddedTargetConfig(
+                    dslOrigin = "kotl.embedded.$chipName",
+                    baseDef = espDef,
+                    limits = lim,
+                    features = feats,
+                    minStackBytes = EspIdfTaskStackBudget.MINIMUM_TASK_STACK_BYTES,
+                )
+                taskProvider.configure { task ->
                     task.moduleCoordinates.set(coords)
                     task.mavenRepoUrls.set(mavenRepoUrls)
                     task.offlineMode.set(isOffline)
+                    task.gradleVerificationEnabled.set(gradleVerificationEnabled)
                     if (lockfilePresent) task.gradleLockfile.set(lockfileRegular)
-                    task.fallbackMavenFiles.from(fallbackMavenInputs)
+                    task.fallbackMavenFiles.from(fallbackMavenProvider(views))
+                    task.substitutionDirectories.from(subDirs)
                     task.projectSourceDirectories.from(effectiveSources)
+                    lim.stackBytes?.let { task.stackBytesLimit.set(it) }
+                    lim.applicationRamBytes?.let { task.applicationRamBytesLimit.set(it) }
+                    task.allowRecursion.set(feats.allowRecursion ?: false)
+                    task.allowExceptions.set(feats.allowExceptions ?: false)
+                    task.allowFloatingPoint.set(feats.allowFloatingPoint ?: false)
+                    task.resolvedFeatures.set(feats)
+                    task.requireExplicitReclaim.set(mem.requireExplicitReclaim)
+                    task.requireExplicitBorrow.set(mem.requireExplicitBorrow)
+                    task.requireExplicitSurrender.set(mem.requireExplicitSurrender)
+                    task.applyMemoryPolicyToDependencies.set(mem.applyToDependencies)
+                }
+                return Triple(lim, feats, mem)
+            }
+
+            val (esp32c3Limits, esp32c3Feats, esp32c3Mem) = configureEsp32("esp32c3", extension.embedded.esp32c3, esp32c3Views, buildKotlEsp32C3)
+            val (esp32c6Limits, esp32c6Feats, esp32c6Mem) = configureEsp32("esp32c6", extension.embedded.esp32c6, esp32c6Views, buildKotlEsp32C6)
+
+            val resolvedKeyboardMcus = LinkedHashMap<String, Triple<ResolvedEmbeddedLimits, ResolvedFeaturePolicy, MemoryExplicitnessPolicy>>()
+            for (reg in keyboardMcuRegs) {
+                val lim = KotlPolicyResolver.resolveEmbeddedLimits(
+                    listOf("kotl.embedded" to extension.embedded.limits, "kotl.embedded.${reg.dslKey}" to reg.spec.limits)
+                )
+                val feats = KotlPolicyResolver.resolveFeatures(
+                    listOf("kotl" to extension.features, "kotl.embedded" to extension.embedded.features, "kotl.embedded.${reg.dslKey}" to reg.spec.features)
+                )
+                val mem = KotlPolicyResolver.resolveMemoryPolicy(
+                    listOf("kotl" to extension.memory, "kotl.embedded" to extension.embedded.memory, "kotl.embedded.${reg.dslKey}" to reg.spec.memory)
+                )
+                val baseDef = KeyboardMcuProfiles.resolveByKey(reg.dslKey).definition
+                KotlPolicyResolver.validateEmbeddedTargetConfig(
+                    dslOrigin = "kotl.embedded.${reg.dslKey}",
+                    baseDef = baseDef,
+                    limits = lim,
+                    features = feats,
+                    evidenceScope = reg.spec.evidenceScope.get(),
+                    excludedExternalComponents = reg.spec.excludedExternalComponents.get(),
+                    excludedExternalSymbolPrefixes = reg.spec.excludedExternalSymbolPrefixes.get(),
+                )
+                resolvedKeyboardMcus[reg.dslKey] = Triple(lim, feats, mem)
+                reg.task.configure { task ->
+                    task.moduleCoordinates.set(coords)
+                    task.mavenRepoUrls.set(mavenRepoUrls)
+                    task.offlineMode.set(isOffline)
+                    task.gradleVerificationEnabled.set(gradleVerificationEnabled)
+                    if (lockfilePresent) task.gradleLockfile.set(lockfileRegular)
+                    task.fallbackMavenFiles.from(fallbackMavenProvider(reg.views))
+                    task.substitutionDirectories.from(subDirs)
+                    task.projectSourceDirectories.from(effectiveSources)
+                    lim.stackBytes?.let { task.stackBytesLimit.set(it) }
+                    lim.applicationRamBytes?.let { task.applicationRamBytesLimit.set(it) }
+                    task.allowRecursion.set(feats.allowRecursion ?: false)
+                    task.allowExceptions.set(feats.allowExceptions ?: false)
+                    task.allowFloatingPoint.set(feats.allowFloatingPoint ?: false)
+                    task.resolvedFeatures.set(feats)
+                    task.requireExplicitReclaim.set(mem.requireExplicitReclaim)
+                    task.requireExplicitBorrow.set(mem.requireExplicitBorrow)
+                    task.requireExplicitSurrender.set(mem.requireExplicitSurrender)
+                    task.applyMemoryPolicyToDependencies.set(mem.applyToDependencies)
                 }
             }
 
+            // Configure every interpreted profile task + zero-YAML bundle codegen & auto-wiring!
+            data class ResolvedProfileSummary(
+                val effectiveProfile: com.isycat.kotl.sourceindex.CompatibilityProfile,
+                val features: ResolvedFeaturePolicy,
+                val limits: ResolvedInterpreterLimits,
+                val memory: MemoryExplicitnessPolicy,
+            )
+
+            val resolvedProfiles = LinkedHashMap<String, ResolvedProfileSummary>()
+            val seenGeneratedFqns = HashSet<String>()
+            for ((name, pair) in profileTasks) {
+                val spec = pair.spec
+                val baseProfile = try {
+                    CompatibilityProfiles.resolve(spec.baseProfile.get())
+                } catch (e: IllegalArgumentException) {
+                    throw GradleException("Invalid baseProfile for kotl.profile('$name'): ${e.message}", e)
+                }
+                val pFeats = KotlPolicyResolver.resolveFeatures(
+                    listOf("kotl" to extension.features, "kotl.profile($name)" to spec.features)
+                )
+                val pLimits = KotlPolicyResolver.resolveInterpreterLimits(
+                    listOf("kotl" to extension.limits, "kotl.profile($name)" to spec.limits)
+                )
+                val pMem = KotlPolicyResolver.resolveMemoryPolicy(
+                    listOf("kotl" to extension.memory, "kotl.profile($name)" to spec.memory)
+                )
+                val extraCaps = spec.grantedCapabilities.get()
+                val withCaps = if (extraCaps.isEmpty()) baseProfile else baseProfile.withGrantedCapabilities(baseProfile.allowedCapabilities + extraCaps)
+                val withFeats = if (pFeats.hasRestrictions) {
+                    withCaps.withNarrowedFeatures(pFeats.explicitAllowed, pFeats.denied)
+                } else {
+                    withCaps
+                }
+                val withLimits = if (!pLimits.isEmpty()) {
+                    withFeats.withSandboxPolicy(pLimits.applyTo(withFeats.sandboxPolicy))
+                } else {
+                    withFeats
+                }
+                val effectiveProfile = if (pMem.anyRequired || pMem.applyToDependencies) {
+                    withLimits.withMemoryExplicitness(pMem)
+                } else {
+                    withLimits
+                }
+                resolvedProfiles[name] = ResolvedProfileSummary(effectiveProfile, pFeats, pLimits, pMem)
+
+                if (spec.generateBundle.get()) {
+                    val pkg = spec.generatedPackage.get()
+                    val cls = spec.generatedClassName.get()
+                    KotlPolicyResolver.validateKotlinPackage(pkg, "profile('$name').generatedPackage")
+                    KotlPolicyResolver.validateKotlinClassName(cls, "profile('$name').generatedClassName")
+                    if (!seenGeneratedFqns.add("$pkg.$cls")) {
+                        throw GradleException(
+                            "Duplicate generated Kotl bundle class '$pkg.$cls' across profiles (conflict on profile '$name')"
+                        )
+                    }
+                }
+
+                pair.checkTask.configure { task ->
+                    task.moduleCoordinates.set(coords)
+                    task.mavenRepoUrls.set(mavenRepoUrls)
+                    task.offlineMode.set(isOffline)
+                    task.gradleVerificationEnabled.set(gradleVerificationEnabled)
+                    if (lockfilePresent) task.gradleLockfile.set(lockfileRegular)
+                    task.fallbackMavenFiles.from(fallbackMavenProvider(pair.views))
+                    task.substitutionDirectories.from(subDirs)
+                    task.projectSourceDirectories.from(effectiveSources)
+                    task.resolvedFeatures.set(pFeats)
+                    task.resolvedLimits.set(pLimits)
+                    task.requireExplicitReclaim.set(pMem.requireExplicitReclaim)
+                    task.requireExplicitBorrow.set(pMem.requireExplicitBorrow)
+                    task.requireExplicitSurrender.set(pMem.requireExplicitSurrender)
+                    task.applyMemoryPolicyToDependencies.set(pMem.applyToDependencies)
+                }
+
+                // H3: Wire resolved allowedFeatures into GenerateKotlBundleTask so runtime entryExpression enforces policy!
+                pair.bundleTask.configure { task ->
+                    task.allowedFeatures.set(effectiveProfile.allowedFeatures)
+                    task.enforceAllowedFeatures.set(pFeats.hasRestrictions || spec.baseProfile.get() != CompatibilityProfiles.SANDBOX_V1_ID)
+                }
+
+                // C3: Only auto-wire generated Kotlin code when the user explicitly declared profiles!
+                if (hadExplicitProfiles && spec.generateBundle.get() && spec.autoWireSourceSet.get()) {
+                    wireBundleIntoKotlinSourceSet(project, spec.targetSourceSet.orNull, pair.bundleTask)
+                }
+            }
+
+            // Build resolved immutable policy YAML for printKotlPolicy (H7d: accurate effective values + origins!)
             printKotlPolicy.configure { task ->
-                fun memoryYaml(mem: KotlMemoryPolicySpec, inherited: KotlMemoryPolicySpec? = null): YamlVal.Map =
-                    YamlVal.Map.of(
-                        "require_explicit_reclaim" to YamlVal.Bool(mem.requireExplicitReclaim.get() || (inherited?.requireExplicitReclaim?.get() == true)),
-                        "require_explicit_borrow" to YamlVal.Bool(mem.requireExplicitBorrow.get() || (inherited?.requireExplicitBorrow?.get() == true)),
-                        "require_explicit_surrender" to YamlVal.Bool(mem.requireExplicitSurrender.get() || (inherited?.requireExplicitSurrender?.get() == true)),
-                        "apply_to_dependencies" to YamlVal.Bool(mem.applyToDependencies.get() || (inherited?.applyToDependencies?.get() == true)),
+                fun memoryYaml(mem: MemoryExplicitnessPolicy): YamlVal.Map = YamlVal.Map.of(
+                    "require_explicit_reclaim" to YamlVal.Bool(mem.requireExplicitReclaim),
+                    "require_explicit_borrow" to YamlVal.Bool(mem.requireExplicitBorrow),
+                    "require_explicit_surrender" to YamlVal.Bool(mem.requireExplicitSurrender),
+                    "apply_to_dependencies" to YamlVal.Bool(mem.applyToDependencies),
+                )
+
+                fun originsYaml(origins: Map<String, String>): YamlVal.Map =
+                    YamlVal.Map(
+                        origins.entries.sortedBy { it.key }
+                            .associateTo(LinkedHashMap()) { (k, v) -> k to YamlVal.Str(v) }
                     )
 
-                fun limitsYaml(limits: KotlEmbeddedLimitsSpec): YamlVal.Map = YamlVal.Map.of(
-                    "stack_bytes" to (limits.stackBytes.orNull?.let { YamlVal.Num(it) } ?: YamlVal.Null),
-                    "application_ram_bytes" to (limits.applicationRamBytes.orNull?.let { YamlVal.Num(it) } ?: YamlVal.Null),
+                fun embLimitsYaml(lim: ResolvedEmbeddedLimits): YamlVal.Map = YamlVal.Map.of(
+                    "stack_bytes" to (lim.stackBytes?.let { YamlVal.Num(it) } ?: YamlVal.Null),
+                    "application_ram_bytes" to (lim.applicationRamBytes?.let { YamlVal.Num(it) } ?: YamlVal.Null),
+                    "origins" to originsYaml(lim.origins),
                 )
 
-                fun featuresYaml(features: KotlEmbeddedFeaturesSpec): YamlVal.Map = YamlVal.Map.of(
-                    "recursion" to YamlVal.Bool(features.recursion.get()),
-                    "exceptions" to YamlVal.Bool(features.exceptions.get()),
-                    "floating_point" to YamlVal.Bool(features.floatingPoint.get()),
+                fun interpLimitsYaml(lim: ResolvedInterpreterLimits): YamlVal.Map = YamlVal.Map.of(
+                    "steps" to (lim.steps?.let { YamlVal.Num(it) } ?: YamlVal.Null),
+                    "host_work_units" to (lim.hostWorkUnits?.let { YamlVal.Num(it) } ?: YamlVal.Null),
+                    "call_depth" to (lim.callDepth?.let { YamlVal.Num(it.toLong()) } ?: YamlVal.Null),
+                    "allocation_bytes" to (lim.allocationBytes?.let { YamlVal.Num(it) } ?: YamlVal.Null),
+                    "max_collection_length" to (lim.maxCollectionLength?.let { YamlVal.Num(it.toLong()) } ?: YamlVal.Null),
+                    "output_bytes" to (lim.outputBytes?.let { YamlVal.Num(it) } ?: YamlVal.Null),
+                    "timeout_millis" to (lim.timeoutMillis?.let { YamlVal.Num(it) } ?: YamlVal.Null),
+                    "origins" to originsYaml(lim.origins),
                 )
+
+                fun effectiveProfileLimitsYaml(
+                    policy: com.isycat.kotl.model.SandboxPolicy,
+                    origins: Map<String, String>,
+                ): YamlVal.Map = YamlVal.Map.of(
+                    "trust_mode" to YamlVal.Str(policy.trustMode.name),
+                    "steps" to YamlVal.Num(policy.steps),
+                    "host_work_units" to YamlVal.Num(policy.hostWorkUnits),
+                    "call_depth" to YamlVal.Num(policy.callDepth.toLong()),
+                    "allocation_bytes" to YamlVal.Num(policy.allocationBytes),
+                    "max_collection_length" to YamlVal.Num(policy.maxCollectionLength.toLong()),
+                    "output_bytes" to YamlVal.Num(policy.outputBytes),
+                    "timeout_millis" to YamlVal.Num(policy.timeoutMillis),
+                    "origins" to originsYaml(origins),
+                )
+
+                fun featuresYaml(feats: ResolvedFeaturePolicy, effectiveAllowedSet: Set<String>? = null): YamlVal.Map {
+                    val rec = effectiveAllowedSet?.let { "calls.recursion" in it } ?: (feats.allowRecursion ?: false)
+                    val exc = effectiveAllowedSet?.let { "syntax.try-catch" in it } ?: (feats.allowExceptions ?: false)
+                    val flt = effectiveAllowedSet?.let { "types.float" in it || "types.double" in it } ?: (feats.allowFloatingPoint ?: false)
+                    return YamlVal.Map.of(
+                        "recursion" to YamlVal.Bool(rec),
+                        "exceptions" to YamlVal.Bool(exc),
+                        "floating_point" to YamlVal.Bool(flt),
+                        "allowed" to (
+                            feats.explicitAllowed?.let { set -> YamlVal.Seq(set.sorted().map { YamlVal.Str(it) }) }
+                                ?: YamlVal.Null
+                            ),
+                        "denied" to YamlVal.Seq(feats.denied.sorted().map { YamlVal.Str(it) }),
+                        "origins" to originsYaml(feats.origins),
+                    )
+                }
 
                 val profilesMap = LinkedHashMap<String, YamlVal>()
                 for (spec in extension.profiles.sortedBy { it.name }) {
+                    val sum = resolvedProfiles.getValue(spec.name)
                     profilesMap[spec.name] = YamlVal.Map.of(
                         "base_profile" to YamlVal.Str(spec.baseProfile.get()),
+                        "resolved_profile_id" to YamlVal.Str(sum.effectiveProfile.id),
+                        "profile_sha256" to YamlVal.Str(sum.effectiveProfile.profileSha256),
                         "verification_mode" to YamlVal.Str(spec.verificationMode.get()),
                         "granted_capabilities" to YamlVal.Seq(spec.grantedCapabilities.get().sorted().map { YamlVal.Str(it) }),
-                        "memory" to memoryYaml(spec.memory),
+                        "features" to featuresYaml(sum.features, sum.effectiveProfile.allowedFeatures),
+                        "limits" to effectiveProfileLimitsYaml(sum.effectiveProfile.sandboxPolicy, sum.limits.origins),
+                        "memory" to memoryYaml(sum.memory),
+                        "bundle_codegen" to YamlVal.Map.of(
+                            "enabled" to YamlVal.Bool(spec.generateBundle.get()),
+                            "package" to YamlVal.Str(spec.generatedPackage.get()),
+                            "object" to YamlVal.Str(spec.generatedClassName.get()),
+                        ),
                     )
                 }
 
-                val sharedMem = extension.embedded.memory
-                val policyDoc = Yaml12Writer.emit(
-                    YamlVal.Map.of(
-                        "format" to YamlVal.Num(1),
-                        "kind" to YamlVal.Str("kotl-resolved-policy"),
-                        "coordinates" to YamlVal.Str(coords),
-                        "variant" to YamlVal.Str(extension.variantName.get()),
-                        "embedded_memory" to memoryYaml(sharedMem),
-                        "profiles" to YamlVal.Map(profilesMap),
-                        "rp2040" to YamlVal.Map.of(
-                            "entry" to YamlVal.Str(extension.embedded.rp2040.entryFunction.get()),
-                            "evidence_scope" to YamlVal.Str(extension.embedded.rp2040.evidenceScope.get()),
-                            "limits" to limitsYaml(extension.embedded.rp2040.limits),
-                            "features" to featuresYaml(extension.embedded.rp2040.features),
-                            "memory" to memoryYaml(extension.embedded.rp2040.memory, sharedMem),
-                        ),
-                        "rp2350" to YamlVal.Map.of(
-                            "entry" to YamlVal.Str(extension.embedded.rp2350.entryFunction.get()),
-                            "core" to YamlVal.Str(extension.embedded.rp2350.core.get()),
-                            "evidence_scope" to YamlVal.Str(extension.embedded.rp2350.evidenceScope.get()),
-                            "limits" to limitsYaml(extension.embedded.rp2350.limits),
-                            "features" to featuresYaml(extension.embedded.rp2350.features),
-                            "memory" to memoryYaml(extension.embedded.rp2350.memory, sharedMem),
-                        ),
-                        "esp32c3" to YamlVal.Map.of(
-                            "entry" to YamlVal.Str(extension.embedded.esp32c3.entryFunction.get()),
-                            "evidence_scope" to YamlVal.Str("application-only"),
-                            "bounded_queue_capacity" to YamlVal.Num(extension.embedded.esp32c3.boundedQueueCapacity.get().toLong()),
-                            "limits" to limitsYaml(extension.embedded.esp32c3.limits),
-                            "memory" to memoryYaml(extension.embedded.esp32c3.memory, sharedMem),
-                        ),
-                        "esp32c6" to YamlVal.Map.of(
-                            "entry" to YamlVal.Str(extension.embedded.esp32c6.entryFunction.get()),
-                            "evidence_scope" to YamlVal.Str("application-only"),
-                            "bounded_queue_capacity" to YamlVal.Num(extension.embedded.esp32c6.boundedQueueCapacity.get().toLong()),
-                            "limits" to limitsYaml(extension.embedded.esp32c6.limits),
-                            "memory" to memoryYaml(extension.embedded.esp32c6.memory, sharedMem),
-                        ),
+                val sharedEmbMem = KotlPolicyResolver.resolveMemoryPolicy(
+                    listOf("kotl" to extension.memory, "kotl.embedded" to extension.embedded.memory)
+                )
+                val policyEntries = linkedMapOf<String, YamlVal>(
+                    "format" to YamlVal.Num(1),
+                    "kind" to YamlVal.Str("kotl-resolved-policy"),
+                    "coordinates" to YamlVal.Str(coords),
+                    "variant" to YamlVal.Str(extension.variantName.get()),
+                    "features" to featuresYaml(rootFeatures),
+                    "limits" to interpLimitsYaml(rootLimits),
+                    "memory" to memoryYaml(rootMemory),
+                    "embedded_memory" to memoryYaml(sharedEmbMem),
+                    "substitutions" to YamlVal.Seq(extension.substitutions.localDirectories.get().keys.sorted().map { YamlVal.Str(it) }),
+                    "profiles" to YamlVal.Map(profilesMap),
+                    "rp2040" to YamlVal.Map.of(
+                        "entry" to YamlVal.Str(extension.embedded.rp2040.entryFunction.get()),
+                        "evidence_scope" to YamlVal.Str(extension.embedded.rp2040.evidenceScope.get()),
+                        "limits" to embLimitsYaml(rp2040Limits),
+                        "features" to featuresYaml(rp2040Feats),
+                        "memory" to memoryYaml(rp2040Mem),
+                    ),
+                    "rp2350" to YamlVal.Map.of(
+                        "entry" to YamlVal.Str(extension.embedded.rp2350.entryFunction.get()),
+                        "core" to YamlVal.Str(extension.embedded.rp2350.core.get()),
+                        "evidence_scope" to YamlVal.Str(extension.embedded.rp2350.evidenceScope.get()),
+                        "limits" to embLimitsYaml(rp2350Limits),
+                        "features" to featuresYaml(rp2350Feats),
+                        "memory" to memoryYaml(rp2350Mem),
+                    ),
+                    "esp32c3" to YamlVal.Map.of(
+                        "entry" to YamlVal.Str(extension.embedded.esp32c3.entryFunction.get()),
+                        "evidence_scope" to YamlVal.Str("application-only"),
+                        "bounded_queue_capacity" to YamlVal.Num(extension.embedded.esp32c3.boundedQueueCapacity.get().toLong()),
+                        "limits" to embLimitsYaml(esp32c3Limits),
+                        "features" to featuresYaml(esp32c3Feats),
+                        "memory" to memoryYaml(esp32c3Mem),
+                    ),
+                    "esp32c6" to YamlVal.Map.of(
+                        "entry" to YamlVal.Str(extension.embedded.esp32c6.entryFunction.get()),
+                        "evidence_scope" to YamlVal.Str("application-only"),
+                        "bounded_queue_capacity" to YamlVal.Num(extension.embedded.esp32c6.boundedQueueCapacity.get().toLong()),
+                        "limits" to embLimitsYaml(esp32c6Limits),
+                        "features" to featuresYaml(esp32c6Feats),
+                        "memory" to memoryYaml(esp32c6Mem),
                     ),
                 )
-                task.policyYaml.set(policyDoc)
-            }
-
-            for ((_, checkTask) in checkTaskProviders) {
-                checkTask.configure { task ->
-                    task.moduleCoordinates.set(coords)
-                    task.mavenRepoUrls.set(mavenRepoUrls)
-                    task.offlineMode.set(isOffline)
-                    if (lockfilePresent) task.gradleLockfile.set(lockfileRegular)
-                    task.fallbackMavenFiles.from(fallbackMavenInputs)
-                    task.projectSourceDirectories.from(effectiveSources)
+                for (reg in keyboardMcuRegs) {
+                    val (lim, feats, mem) = resolvedKeyboardMcus.getValue(reg.dslKey)
+                    policyEntries[reg.outDirName.replace('-', '_')] = YamlVal.Map.of(
+                        "entry" to YamlVal.Str(reg.spec.entryFunction.get()),
+                        "evidence_scope" to YamlVal.Str(reg.spec.evidenceScope.get()),
+                        "limits" to embLimitsYaml(lim),
+                        "features" to featuresYaml(feats),
+                        "memory" to memoryYaml(mem),
+                    )
                 }
+                task.policyYaml.set(Yaml12Writer.emit(YamlVal.Map(policyEntries)))
             }
 
-            // Expose local project source directories lazily on kotlProjectSourcesElements (supporting generated sources)
+            // Expose local project source directories lazily on kotlProjectSourcesElements
             if (extension.sourceDirectories.from.isNotEmpty()) {
                 for (raw in extension.sourceDirectories.from) {
                     kotlProjectSourcesElements.outgoing.artifact(raw)
@@ -588,7 +1200,7 @@ class KotlGradlePlugin : Plugin<Project> {
                 }
             }
 
-            // Attach kotl.yaml sidecar selectively to matching Maven publications with exact per-publication coordinates (PUB-3 & PUB-4)!
+            // Attach kotl.yaml sidecar selectively to matching Maven publications
             project.plugins.withId("maven-publish") {
                 val allowedPubs = extension.compatibility.publicationNames.get()
                 project.extensions.configure(PublishingExtension::class.java) { publishing ->
@@ -602,7 +1214,6 @@ class KotlGradlePlugin : Plugin<Project> {
                                 pub.name.equals("mavenJava", ignoreCase = true)
                         }
                     }
-                    // SEC-1: Gate Maven publish tasks selectively on verifyKotlCompatibility when publicationNames is scoped!
                     val selectedPubNames = selectedPubs.map { it.name }.toSet()
                     project.tasks.withType(PublishToMavenRepository::class.java).configureEach { pubTask ->
                         if (allowedPubs.isEmpty() || pubTask.publication?.name in selectedPubNames) {
@@ -614,8 +1225,6 @@ class KotlGradlePlugin : Plugin<Project> {
                             pubTask.dependsOn(verifyKotlCompatibility)
                         }
                     }
-                    // PUB-4: Expose kotlMetadataElements as an optional GMM variant on AdhocComponentWithVariants
-                    // when a single publication publishes the component cleanly with project coordinates.
                     val attachViaComponentVariant = allowedPubs.isEmpty() &&
                         selectedPubs.size == 1 &&
                         allMavenPubs.size == 1 &&
@@ -628,6 +1237,9 @@ class KotlGradlePlugin : Plugin<Project> {
                     if (attachViaComponentVariant) {
                         project.components.withType(AdhocComponentWithVariants::class.java).configureEach { component ->
                             component.addVariantsFromConfiguration(kotlMetadataElements) { details ->
+                                details.mapToOptional()
+                            }
+                            component.addVariantsFromConfiguration(kotlSourcesElements) { details ->
                                 details.mapToOptional()
                             }
                         }
@@ -671,11 +1283,86 @@ class KotlGradlePlugin : Plugin<Project> {
             }
             if (hadExplicitProfiles) {
                 checkLifecycle.configure {
-                    for ((_, tp) in checkTaskProviders) {
-                        it.dependsOn(tp)
+                    for ((_, pair) in profileTasks) {
+                        it.dependsOn(pair.checkTask)
+                        if (pair.spec.generateBundle.get()) {
+                            it.dependsOn(pair.bundleTask)
+                        }
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Auto-wires [GenerateKotlBundleTask.outputDir] into the host Kotlin JVM or KMP project's
+     * source set (`commonMain` for KMP, `main` for Kotlin/JVM, or [explicitSourceSet]) using
+     * live `configureEach` so intermediate KMP hierarchy source sets created later still wire
+     * cleanly, and fails in `projectsEvaluated` if an explicit [explicitSourceSet] does not exist (M3).
+     */
+    private fun wireBundleIntoKotlinSourceSet(
+        project: Project,
+        explicitSourceSet: String?,
+        bundleTask: TaskProvider<GenerateKotlBundleTask>,
+    ) {
+        val kotlinExt = project.extensions.findByName("kotlin")
+        if (kotlinExt == null) {
+            if (!explicitSourceSet.isNullOrBlank()) {
+                throw GradleException(
+                    "Configured targetSourceSet = '$explicitSourceSet', but no Kotlin plugin extension ('kotlin') is applied"
+                )
+            }
+            return
+        }
+        val sourceSetsObj = runCatching {
+            kotlinExt.javaClass.getMethod("getSourceSets").invoke(kotlinExt)
+        }.getOrNull() as? NamedDomainObjectContainer<*> ?: return
+
+        val matched = AtomicBoolean(false)
+        val outDirProvider = bundleTask.flatMap { it.outputDir }
+
+        fun attachToSourceSet(ss: Any) {
+            val kotlinSrcDirSet = ss.javaClass.getMethod("getKotlin").invoke(ss)
+            val srcDirMethod = kotlinSrcDirSet?.javaClass?.methods?.firstOrNull { m ->
+                m.name == "srcDir" && m.parameterCount == 1
+            }
+            srcDirMethod?.invoke(kotlinSrcDirSet, outDirProvider)
+        }
+
+        if (!explicitSourceSet.isNullOrBlank()) {
+            sourceSetsObj.matching { ss ->
+                runCatching { ss.javaClass.getMethod("getName").invoke(ss) as? String }.getOrNull() == explicitSourceSet
+            }.configureEach { ss ->
+                if (matched.compareAndSet(false, true)) {
+                    attachToSourceSet(ss)
+                }
+            }
+            project.gradle.projectsEvaluated {
+                if (!matched.get()) {
+                    throw GradleException(
+                        "Configured Kotl targetSourceSet '$explicitSourceSet' was not found in project '${project.path}' Kotlin sourceSets"
+                    )
+                }
+            }
+        } else {
+            val targetName = listOf("commonMain", "main").firstOrNull { sourceSetsObj.findByName(it) != null } ?: return
+            sourceSetsObj.named(targetName).configure { ss ->
+                attachToSourceSet(ss)
+            }
+        }
+    }
+
+    private fun createDeclarableConfiguration(
+        project: Project,
+        name: String,
+        description: String,
+        vararg parents: Configuration,
+    ): Configuration = project.configurations.create(name) { cfg ->
+        cfg.description = description
+        cfg.isCanBeResolved = false
+        cfg.isCanBeConsumed = false
+        if (parents.isNotEmpty()) {
+            cfg.extendsFrom(*parents)
         }
     }
 
@@ -691,10 +1378,12 @@ class KotlGradlePlugin : Plugin<Project> {
             cfg.isCanBeConsumed = false
             cfg.extendsFrom(parent)
             cfg.attributes { attrs ->
-                attrs.attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage::class.java, Usage.JAVA_RUNTIME))
+                attrs.attribute(
+                    Usage.USAGE_ATTRIBUTE,
+                    objects.named(Usage::class.java, KotlSourceResolver.KOTL_SOURCE_GRAPH_USAGE),
+                )
                 attrs.attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category::class.java, Category.LIBRARY))
             }
-            // Built-in Kotlin standard library APIs resolve to Kotl's own AllStdLibModules, never host classpath JARs
             cfg.exclude(mapOf("group" to "org.jetbrains.kotlin", "module" to "kotlin-stdlib"))
             cfg.exclude(mapOf("group" to "org.jetbrains.kotlin", "module" to "kotlin-stdlib-common"))
             cfg.exclude(mapOf("group" to "org.jetbrains.kotlin", "module" to "kotlin-stdlib-jdk7"))
@@ -704,7 +1393,10 @@ class KotlGradlePlugin : Plugin<Project> {
     }
 
     private data class ArtifactViewsBundle(
+        val configurationName: String,
         val graphProvider: Provider<ResolvedGraphSnapshot>,
+        val kotlSourcesMapProvider: Provider<ResolvedArtifactMapSnapshot>,
+        val kmpCommonSourcesMapProvider: Provider<ResolvedArtifactMapSnapshot>,
         val jvmSourcesMapProvider: Provider<ResolvedArtifactMapSnapshot>,
         val genericSourcesMapProvider: Provider<ResolvedArtifactMapSnapshot>,
         val projectSourcesMapProvider: Provider<ResolvedArtifactMapSnapshot>,
@@ -716,6 +1408,31 @@ class KotlGradlePlugin : Plugin<Project> {
         val objects = project.objects
         val graphProvider = resolvable.incoming.resolutionResult.rootComponent.map { root ->
             KotlSourceResolver.captureGraphSnapshot(root)
+        }
+
+        val kotlSourcesView = resolvable.incoming.artifactView { view ->
+            view.lenient(true)
+            view.withVariantReselection()
+            view.attributes { attrs ->
+                attrs.attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category::class.java, Category.DOCUMENTATION))
+                attrs.attribute(
+                    DocsType.DOCS_TYPE_ATTRIBUTE,
+                    objects.named(DocsType::class.java, KotlSourceResolver.KOTL_SOURCES_DOCS_TYPE),
+                )
+                attrs.attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling::class.java, Bundling.EXTERNAL))
+            }
+        }
+
+        // H1: Dedicated KMP metadata/common sources view avoids AmbiguousVariantSelectionException on multi-target KMP libs!
+        val kmpCommonSourcesView = resolvable.incoming.artifactView { view ->
+            view.lenient(true)
+            view.withVariantReselection()
+            view.attributes { attrs ->
+                attrs.attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category::class.java, Category.DOCUMENTATION))
+                attrs.attribute(DocsType.DOCS_TYPE_ATTRIBUTE, objects.named(DocsType::class.java, DocsType.SOURCES))
+                attrs.attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling::class.java, Bundling.EXTERNAL))
+                attrs.attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage::class.java, "kotlin-metadata"))
+            }
         }
 
         val jvmSourcesView = resolvable.incoming.artifactView { view ->
@@ -765,6 +1482,8 @@ class KotlGradlePlugin : Plugin<Project> {
         }
 
         val allFiles = project.files(
+            kotlSourcesView.files,
+            kmpCommonSourcesView.files,
             jvmSourcesView.files,
             genericSourcesView.files,
             projectSourcesView.files,
@@ -772,18 +1491,25 @@ class KotlGradlePlugin : Plugin<Project> {
         )
 
         return ArtifactViewsBundle(
+            configurationName = resolvable.name,
             graphProvider = graphProvider,
+            kotlSourcesMapProvider = kotlSourcesView.artifacts.resolvedArtifacts.map {
+                KotlSourceResolver.captureArtifactMap(it)
+            },
+            kmpCommonSourcesMapProvider = kmpCommonSourcesView.artifacts.resolvedArtifacts.map {
+                KotlSourceResolver.captureArtifactMap(it)
+            },
             jvmSourcesMapProvider = jvmSourcesView.artifacts.resolvedArtifacts.map {
-                KotlSourceResolver.captureArtifactMap(it, jvmSourcesView.artifacts.failures)
+                KotlSourceResolver.captureArtifactMap(it)
             },
             genericSourcesMapProvider = genericSourcesView.artifacts.resolvedArtifacts.map {
-                KotlSourceResolver.captureArtifactMap(it, genericSourcesView.artifacts.failures)
+                KotlSourceResolver.captureArtifactMap(it)
             },
             projectSourcesMapProvider = projectSourcesView.artifacts.resolvedArtifacts.map {
-                KotlSourceResolver.captureArtifactMap(it, projectSourcesView.artifacts.failures)
+                KotlSourceResolver.captureArtifactMap(it)
             },
             sidecarMapProvider = sidecarView.artifacts.resolvedArtifacts.map {
-                KotlSourceResolver.captureArtifactMap(it, sidecarView.artifacts.failures)
+                KotlSourceResolver.captureArtifactMap(it)
             },
             allArtifactFiles = allFiles,
         )

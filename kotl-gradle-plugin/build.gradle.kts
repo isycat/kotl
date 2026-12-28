@@ -17,7 +17,13 @@ gradlePlugin {
             id = "com.isycat.kotl"
             implementationClass = "com.isycat.kotl.gradle.KotlGradlePlugin"
             displayName = "Kotl Automatic Source Dependency & Compatibility Plugin"
-            description = "Resolves Kotlin source dependencies, verifies Kotl compatibility profiles, publishes verified Kotl YAML manifests, and builds verified embedded firmware."
+            description = "Resolves Kotlin source dependencies, verifies Kotl compatibility profiles, emits zero-YAML bundles, publishes verified Kotl YAML manifests, and builds verified embedded firmware."
+        }
+        register("kotlApplication") {
+            id = "com.isycat.kotl.application"
+            implementationClass = "com.isycat.kotl.gradle.KotlApplicationGradlePlugin"
+            displayName = "Kotl Application Plugin"
+            description = "Dedicated Kotl-only application plugin exposing standard implementation/api dependency buckets backed by the Kotl source dependency & embedded toolchain."
         }
     }
 }

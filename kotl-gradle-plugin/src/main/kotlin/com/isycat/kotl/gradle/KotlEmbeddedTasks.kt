@@ -4,6 +4,8 @@ import com.isycat.kotl.board.esp32.Esp32C3BoardProfile
 import com.isycat.kotl.board.esp32.Esp32C6BoardProfile
 import com.isycat.kotl.board.esp32.Esp32ComponentBuilder
 import com.isycat.kotl.board.esp32.EspIdfTaskStackBudget
+import com.isycat.kotl.board.mcus.KeyboardMcuFirmwareBuilder
+import com.isycat.kotl.board.mcus.KeyboardMcuProfiles
 import com.isycat.kotl.board.pico.BoardTargetDefinition
 import com.isycat.kotl.board.pico.EvidenceScope
 import com.isycat.kotl.board.pico.PicoFirmwareBuilder
@@ -119,6 +121,10 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
     abstract val applyMemoryPolicyToDependencies: Property<Boolean>
 
     @get:Input
+    @get:Optional
+    abstract val resolvedFeatures: Property<ResolvedFeaturePolicy>
+
+    @get:Input
     abstract val moduleCoordinates: Property<String>
 
     @get:Input
@@ -126,6 +132,12 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
 
     @get:Input
     abstract val graphSnapshot: Property<ResolvedGraphSnapshot>
+
+    @get:Internal
+    abstract val kotlSourcesMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val kmpCommonSourcesMap: Property<ResolvedArtifactMapSnapshot>
 
     @get:Internal
     abstract val jvmSourcesMap: Property<ResolvedArtifactMapSnapshot>
@@ -138,6 +150,26 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
 
     @get:Internal
     abstract val sidecarViewMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val localSubstitutions: MapProperty<String, String>
+
+    @get:Input
+    @get:Optional
+    abstract val substitutedCoordinates: SetProperty<String>
+
+    @get:Input
+    @get:Optional
+    abstract val gradleVerificationEnabled: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val resolvableConfigurationName: Property<String>
+
+    @get:InputFiles
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val substitutionDirectories: ConfigurableFileCollection
 
     @get:Input
     abstract val mavenRepoUrls: ListProperty<String>
@@ -219,12 +251,14 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
         val cache = LocalIndexCache(cacheRoot)
         val metrics = MetricsCollector()
         val lockedCoords = gradleLockfile.orNull?.asFile?.let {
-            KotlSourceResolver.parseGradleLockfileCoordinates(it)
+            KotlSourceResolver.parseGradleLockfileCoordinates(it, resolvableConfigurationName.orNull)
         }.orEmpty()
 
         val graph = graphSnapshot.get()
         val (depModules, _) = KotlSourceResolver.resolveAndIndexDependencies(
             graph = graph,
+            kotlSourcesMap = kotlSourcesMap.orNull ?: ResolvedArtifactMapSnapshot(emptyMap(), emptyMap()),
+            kmpCommonSourcesMap = kmpCommonSourcesMap.orNull ?: ResolvedArtifactMapSnapshot(emptyMap(), emptyMap()),
             jvmSourcesMap = jvmSourcesMap.get(),
             genericSourcesMap = genericSourcesMap.get(),
             projectSourcesMap = projectSourcesMap.get(),
@@ -238,6 +272,8 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
             cacheDir = cacheRoot,
             cache = cache,
             metrics = metrics,
+            localSubstitutions = localSubstitutions.orNull.orEmpty(),
+            gradleVerificationEnabled = gradleVerificationEnabled.orNull == true,
         )
 
         val rootDeps = graph.components.firstOrNull { it.id == graph.rootId }?.dependencyIds.orEmpty()
@@ -348,7 +384,13 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
             verifyHints = verifyManifestHints.get(),
             failOnIntegrityMismatch = failOnManifestIntegrityMismatch.get(),
         )
-        val modules = EmbeddedModulePreparer.prepareEmbeddedModules(localMod, depModules, profile, hintPolicy)
+        val modules = EmbeddedModulePreparer.prepareEmbeddedModules(
+            localMod = localMod,
+            depModules = depModules,
+            profile = profile,
+            hintPolicy = hintPolicy,
+            resolvedFeatures = resolvedFeatures.orNull,
+        )
 
         val outDirFile = outputDir.get().asFile
         if (outDirFile.exists()) {
@@ -389,7 +431,15 @@ abstract class BuildKotlRp2040Task : DefaultTask() {
 
         val compiledIr = fw.compiledIr
             ?: throw GradleException("Internal error: PicoFirmwareBuilder did not return CompiledIrResult")
-        val budgets = profile.toStorageBudgetConfig(fw.actualClangFlags).copy(memoryExplicitness = xmmPolicy)
+        val baseBudgets = profile.toStorageBudgetConfig(fw.actualClangFlags).copy(memoryExplicitness = xmmPolicy)
+        val budgets = if (customAppRam != null) {
+            baseBudgets.copy(
+                maxStaticRamBytes = minOf(baseBudgets.maxStaticRamBytes, customAppRam),
+                maxTotalRamBytes = minOf(baseBudgets.maxTotalRamBytes, customAppRam),
+            )
+        } else {
+            baseBudgets
+        }
 
         val storageRes = StorageAnalyzer.analyze(
             module = compiledIr.module,
@@ -508,8 +558,10 @@ internal object EmbeddedModulePreparer {
         depModules: List<IndexedModuleInput>,
         profile: BoardTargetDefinition,
         hintPolicy: ManifestHintPolicy,
+        resolvedFeatures: ResolvedFeaturePolicy? = null,
     ): List<ModuleUnit> {
-        if (depModules.isEmpty()) {
+        val hasCustomFeaturePolicy = resolvedFeatures != null && resolvedFeatures.hasRestrictions
+        if (depModules.isEmpty() && !hasCustomFeaturePolicy) {
             return listOf(
                 ModuleUnit(
                     moduleId = localMod.moduleId,
@@ -615,10 +667,18 @@ internal object EmbeddedModulePreparer {
             listOf(stubModule) + augmentedInputs
         }
 
+        val effectiveProfile = if (hasCustomFeaturePolicy) {
+            CompatibilityProfiles.SANDBOX_V1.withNarrowedFeatures(
+                explicitAllowed = resolvedFeatures.explicitAllowed,
+                denied = resolvedFeatures.denied,
+            )
+        } else {
+            CompatibilityProfiles.SANDBOX_V1
+        }
         val verification = ReachabilityVerifier.verifyConsumption(
             consumerModuleId = localMod.moduleId,
             modules = modulesForVerification,
-            profile = CompatibilityProfiles.SANDBOX_V1,
+            profile = effectiveProfile,
             mode = VerificationMode.SELECTIVE,
             hintPolicy = hintPolicy,
         )
@@ -900,6 +960,12 @@ abstract class BuildKotlEsp32Task : DefaultTask() {
     abstract val graphSnapshot: Property<ResolvedGraphSnapshot>
 
     @get:Internal
+    abstract val kotlSourcesMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val kmpCommonSourcesMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
     abstract val jvmSourcesMap: Property<ResolvedArtifactMapSnapshot>
 
     @get:Internal
@@ -910,6 +976,26 @@ abstract class BuildKotlEsp32Task : DefaultTask() {
 
     @get:Internal
     abstract val sidecarViewMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val localSubstitutions: MapProperty<String, String>
+
+    @get:Input
+    @get:Optional
+    abstract val substitutedCoordinates: SetProperty<String>
+
+    @get:Input
+    @get:Optional
+    abstract val gradleVerificationEnabled: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val resolvableConfigurationName: Property<String>
+
+    @get:InputFiles
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val substitutionDirectories: ConfigurableFileCollection
 
     @get:Input
     abstract val mavenRepoUrls: ListProperty<String>
@@ -1000,6 +1086,22 @@ abstract class BuildKotlEsp32Task : DefaultTask() {
     @get:Optional
     abstract val applyMemoryPolicyToDependencies: Property<Boolean>
 
+    @get:Input
+    @get:Optional
+    abstract val allowRecursion: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val allowExceptions: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val allowFloatingPoint: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val resolvedFeatures: Property<ResolvedFeaturePolicy>
+
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
@@ -1015,11 +1117,13 @@ abstract class BuildKotlEsp32Task : DefaultTask() {
         val cache = LocalIndexCache(cacheRoot)
         val metrics = MetricsCollector()
         val lockedCoords = gradleLockfile.orNull?.asFile?.let {
-            KotlSourceResolver.parseGradleLockfileCoordinates(it)
+            KotlSourceResolver.parseGradleLockfileCoordinates(it, resolvableConfigurationName.orNull)
         }.orEmpty()
         val graph = graphSnapshot.get()
         val (depModules, _) = KotlSourceResolver.resolveAndIndexDependencies(
             graph = graph,
+            kotlSourcesMap = kotlSourcesMap.orNull ?: ResolvedArtifactMapSnapshot(emptyMap(), emptyMap()),
+            kmpCommonSourcesMap = kmpCommonSourcesMap.orNull ?: ResolvedArtifactMapSnapshot(emptyMap(), emptyMap()),
             jvmSourcesMap = jvmSourcesMap.get(),
             genericSourcesMap = genericSourcesMap.get(),
             projectSourcesMap = projectSourcesMap.get(),
@@ -1033,6 +1137,8 @@ abstract class BuildKotlEsp32Task : DefaultTask() {
             cacheDir = cacheRoot,
             cache = cache,
             metrics = metrics,
+            localSubstitutions = localSubstitutions.orNull.orEmpty(),
+            gradleVerificationEnabled = gradleVerificationEnabled.orNull == true,
         )
         val rootDeps = graph.components.firstOrNull { it.id == graph.rootId }?.dependencyIds.orEmpty()
         val localMod = TaskSourceLoader.loadLocalModule(
@@ -1051,6 +1157,21 @@ abstract class BuildKotlEsp32Task : DefaultTask() {
             "esp32c3", "esp32-c3" -> Esp32C3BoardProfile.DEFINITION
             "esp32c6", "esp32-c6" -> Esp32C6BoardProfile.DEFINITION
             else -> throw GradleException("Unsupported ESP32 chipKind '${chipKind.get()}' (expected esp32c3 or esp32c6)")
+        }
+        if (allowFloatingPoint.orNull == true && baseProfile.noFloat) {
+            throw GradleException(
+                "Configured features.floatingPoint = true is forbidden on no-float embedded target '${baseProfile.boardId}' (${baseProfile.chip})."
+            )
+        }
+        if (allowRecursion.orNull == true) {
+            throw GradleException(
+                "Configured features.recursion = true is forbidden on strict bounded-stack embedded target '${baseProfile.boardId}' (${baseProfile.chip})."
+            )
+        }
+        if (allowExceptions.orNull == true) {
+            throw GradleException(
+                "Configured features.exceptions = true is forbidden on strict bounded-stack embedded target '${baseProfile.boardId}' (${baseProfile.chip})."
+            )
         }
         val usableSram = baseProfile.sramSizeBytes - baseProfile.boardReservedRamBytes
         val customStack = stackBytesLimit.orNull
@@ -1084,7 +1205,13 @@ abstract class BuildKotlEsp32Task : DefaultTask() {
             verifyHints = verifyManifestHints.get(),
             failOnIntegrityMismatch = failOnManifestIntegrityMismatch.get(),
         )
-        val modules = EmbeddedModulePreparer.prepareEmbeddedModules(localMod, depModules, profile, hintPolicy)
+        val modules = EmbeddedModulePreparer.prepareEmbeddedModules(
+            localMod = localMod,
+            depModules = depModules,
+            profile = profile,
+            hintPolicy = hintPolicy,
+            resolvedFeatures = resolvedFeatures.orNull,
+        )
         val outDirFile = outputDir.get().asFile
         if (outDirFile.exists()) {
             outDirFile.listFiles()?.forEach { it.deleteRecursively() }
@@ -1113,5 +1240,365 @@ abstract class BuildKotlEsp32Task : DefaultTask() {
         } catch (e: RuntimeException) {
             throw GradleException("${profile.chip} component build failed: ${e.message}", e)
         }
+    }
+}
+
+/**
+ * `buildKotlDropCtrlV1`, `buildKotlDropCtrlV2`, `buildKotlGmmkProRev1`, `buildKotlGmmkProRev2`,
+ * `buildKotlAk820Pro`, `buildKotlAk820ProRadio`: opt-in configuration-cache-safe bare-metal
+ * firmware build & verification tasks for all 6 Drop CTRL / dittoKEYS `:board-mcus` targets.
+ */
+@CacheableTask
+abstract class BuildKotlKeyboardMcuTask : DefaultTask() {
+    @get:Input
+    abstract val targetKey: Property<String>
+
+    @get:Input
+    @get:Optional
+    abstract val toolchainFingerprint: Property<String>
+
+    @get:Input
+    @get:Optional
+    abstract val stackBytesLimit: Property<Long>
+
+    @get:Input
+    @get:Optional
+    abstract val applicationRamBytesLimit: Property<Long>
+
+    @get:Input
+    @get:Optional
+    abstract val allowRecursion: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val allowExceptions: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val allowFloatingPoint: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val resolvedFeatures: Property<ResolvedFeaturePolicy>
+
+    @get:Input
+    @get:Optional
+    abstract val requireExplicitReclaim: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val requireExplicitBorrow: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val requireExplicitSurrender: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val applyMemoryPolicyToDependencies: Property<Boolean>
+
+    @get:Input
+    abstract val moduleCoordinates: Property<String>
+
+    @get:Input
+    abstract val variantName: Property<String>
+
+    @get:Input
+    abstract val graphSnapshot: Property<ResolvedGraphSnapshot>
+
+    @get:Internal
+    abstract val kotlSourcesMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val kmpCommonSourcesMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val jvmSourcesMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val genericSourcesMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val projectSourcesMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val sidecarViewMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val localSubstitutions: MapProperty<String, String>
+
+    @get:Input
+    @get:Optional
+    abstract val substitutedCoordinates: SetProperty<String>
+
+    @get:Input
+    @get:Optional
+    abstract val gradleVerificationEnabled: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val resolvableConfigurationName: Property<String>
+
+    @get:InputFiles
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val substitutionDirectories: ConfigurableFileCollection
+
+    @get:Input
+    abstract val mavenRepoUrls: ListProperty<String>
+
+    @get:Input
+    abstract val offlineMode: Property<Boolean>
+
+    @get:Input
+    abstract val trustedArchiveDigests: MapProperty<String, String>
+
+    @get:Input
+    abstract val requireLockOrDigests: Property<Boolean>
+
+    @get:Input
+    abstract val verifyManifestHints: Property<Boolean>
+
+    @get:Input
+    abstract val failOnManifestIntegrityMismatch: Property<Boolean>
+
+    @get:InputFile
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val gradleLockfile: RegularFileProperty
+
+    @get:Input
+    abstract val maxCompressedBytes: Property<Long>
+
+    @get:Input
+    abstract val maxExpandedBytes: Property<Long>
+
+    @get:Input
+    abstract val maxExpansionRatio: Property<Double>
+
+    @get:Input
+    abstract val maxEntryCount: Property<Int>
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val resolvedSourceFiles: ConfigurableFileCollection
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val fallbackMavenFiles: ConfigurableFileCollection
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val projectSourceDirectories: ConfigurableFileCollection
+
+    @get:LocalState
+    abstract val cacheDir: DirectoryProperty
+
+    @get:Input
+    abstract val entryFunction: Property<String>
+
+    @get:Input
+    abstract val evidenceScope: Property<String>
+
+    @get:Input
+    abstract val excludedExternalComponents: ListProperty<String>
+
+    @get:Input
+    abstract val excludedExternalSymbolPrefixes: SetProperty<String>
+
+    @get:Input
+    abstract val requireTier1PostLink: Property<Boolean>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun buildKeyboardMcuFirmware() {
+        val baseTarget = try {
+            KeyboardMcuProfiles.resolveByKey(targetKey.get())
+        } catch (e: IllegalArgumentException) {
+            throw GradleException(e.message ?: "Unknown keyboard MCU target", e)
+        }
+        val baseDef = baseTarget.definition
+        val chipLabel = baseDef.chip
+
+        if (allowFloatingPoint.orNull == true && baseDef.noFloat) {
+            throw GradleException(
+                "Configured features.floatingPoint = true is forbidden on no-float embedded target '${baseDef.boardId}' ($chipLabel)."
+            )
+        }
+        if (allowRecursion.orNull == true) {
+            throw GradleException(
+                "Configured features.recursion = true is forbidden on strict bounded-stack embedded target '${baseDef.boardId}' ($chipLabel)."
+            )
+        }
+        if (allowExceptions.orNull == true) {
+            throw GradleException(
+                "Configured features.exceptions = true is forbidden on strict bounded-stack embedded target '${baseDef.boardId}' ($chipLabel)."
+            )
+        }
+
+        val customStack = stackBytesLimit.orNull
+        if (customStack != null && (customStack <= 0L || customStack > baseDef.mainStackReservationBytes)) {
+            throw GradleException(
+                "Configured limits.stackBytes ($customStack B) must be in 1..${baseDef.mainStackReservationBytes} B for ${baseDef.boardId}"
+            )
+        }
+        val usableSram = baseDef.sramSizeBytes - baseDef.boardReservedRamBytes
+        val customAppRam = applicationRamBytesLimit.orNull
+        if (customAppRam != null && (customAppRam <= 0L || customAppRam > usableSram)) {
+            throw GradleException(
+                "Configured limits.applicationRamBytes ($customAppRam B) must be in 1..$usableSram B for ${baseDef.boardId}"
+            )
+        }
+        val narrowedDef = baseDef.copy(
+            mainStackReservationBytes = customStack ?: baseDef.mainStackReservationBytes,
+            boardReservedRamBytes = if (customAppRam != null) {
+                baseDef.sramSizeBytes - customAppRam
+            } else {
+                baseDef.boardReservedRamBytes
+            },
+        )
+        val narrowedTarget = baseTarget.copy(definition = narrowedDef)
+
+        val parsedScope = when (evidenceScope.get().trim().lowercase(Locale.ROOT)) {
+            EvidenceScope.WHOLE_IMAGE_STRICT.wireValue -> EvidenceScope.WHOLE_IMAGE_STRICT
+            EvidenceScope.APPLICATION_ONLY.wireValue -> EvidenceScope.APPLICATION_ONLY
+            else -> throw GradleException(
+                "Unsupported $chipLabel evidenceScope '${evidenceScope.get()}'; expected 'whole-image-strict' or 'application-only'"
+            )
+        }
+        val extComponents = excludedExternalComponents.get()
+        val extPrefixes = excludedExternalSymbolPrefixes.get()
+        if (parsedScope == EvidenceScope.APPLICATION_ONLY && extComponents.isEmpty()) {
+            throw GradleException("$chipLabel evidenceScope 'application-only' requires non-empty excludedExternalComponents")
+        }
+        if (parsedScope == EvidenceScope.WHOLE_IMAGE_STRICT && (extComponents.isNotEmpty() || extPrefixes.isNotEmpty())) {
+            throw GradleException("$chipLabel evidenceScope 'whole-image-strict' forbids excludedExternalComponents / excludedExternalSymbolPrefixes")
+        }
+
+        val limits = TaskSourceLoader.buildArchiveLimits(
+            maxCompressedBytes.get(),
+            maxExpandedBytes.get(),
+            maxExpansionRatio.get(),
+            maxEntryCount.get(),
+        )
+        val cacheRoot = cacheDir.get().asFile
+        val cache = LocalIndexCache(cacheRoot)
+        val metrics = MetricsCollector()
+        val lockedCoords = gradleLockfile.orNull?.asFile?.let {
+            KotlSourceResolver.parseGradleLockfileCoordinates(it, resolvableConfigurationName.orNull)
+        }.orEmpty()
+        val graph = graphSnapshot.get()
+        val (depModules, _) = KotlSourceResolver.resolveAndIndexDependencies(
+            graph = graph,
+            kotlSourcesMap = kotlSourcesMap.orNull ?: ResolvedArtifactMapSnapshot(emptyMap(), emptyMap()),
+            kmpCommonSourcesMap = kmpCommonSourcesMap.orNull ?: ResolvedArtifactMapSnapshot(emptyMap(), emptyMap()),
+            jvmSourcesMap = jvmSourcesMap.get(),
+            genericSourcesMap = genericSourcesMap.get(),
+            projectSourcesMap = projectSourcesMap.get(),
+            sidecarViewMap = sidecarViewMap.get(),
+            mavenRepoUrls = mavenRepoUrls.get(),
+            offlineMode = offlineMode.get(),
+            trustedArchiveDigests = trustedArchiveDigests.get(),
+            requireLockOrDigests = requireLockOrDigests.get(),
+            lockedCoordinates = lockedCoords,
+            archiveLimits = limits,
+            cacheDir = cacheRoot,
+            cache = cache,
+            metrics = metrics,
+            localSubstitutions = localSubstitutions.orNull.orEmpty(),
+            gradleVerificationEnabled = gradleVerificationEnabled.orNull == true,
+        )
+        val rootDeps = graph.components.firstOrNull { it.id == graph.rootId }?.dependencyIds.orEmpty()
+        val localMod = TaskSourceLoader.loadLocalModule(
+            moduleId = moduleCoordinates.get(),
+            variant = variantName.get(),
+            sourceRoots = projectSourceDirectories.files,
+            dependencies = rootDeps,
+            limits = limits,
+            cache = cache,
+            metrics = metrics,
+        )
+        if (localMod.files.isEmpty()) {
+            throw GradleException("No Kotlin source files found for $chipLabel build of '${moduleCoordinates.get()}'")
+        }
+
+        val hintPolicy = ManifestHintPolicy(
+            verifyHints = verifyManifestHints.get(),
+            failOnIntegrityMismatch = failOnManifestIntegrityMismatch.get(),
+        )
+        val modules = EmbeddedModulePreparer.prepareEmbeddedModules(
+            localMod = localMod,
+            depModules = depModules,
+            profile = narrowedDef,
+            hintPolicy = hintPolicy,
+            resolvedFeatures = resolvedFeatures.orNull,
+        )
+
+        val outDirFile = outputDir.get().asFile
+        if (outDirFile.exists()) {
+            outDirFile.listFiles()?.forEach { it.deleteRecursively() }
+        }
+        outDirFile.mkdirs()
+
+        val xmmPolicy = MemoryExplicitnessPolicy.of(
+            requireExplicitReclaim = requireExplicitReclaim.orNull == true,
+            requireExplicitBorrow = requireExplicitBorrow.orNull == true,
+            requireExplicitSurrender = requireExplicitSurrender.orNull == true,
+            applyToDependencies = applyMemoryPolicyToDependencies.orNull == true,
+        )
+
+        val result = try {
+            KeyboardMcuFirmwareBuilder.buildApplication(
+                target = narrowedTarget,
+                outputDir = outDirFile.toPath(),
+                modules = modules,
+                entryFunctionName = entryFunction.get(),
+                memoryExplicitness = xmmPolicy,
+                evidenceScope = parsedScope,
+                excludedExternalComponents = extComponents,
+                excludedExternalSymbolPrefixes = extPrefixes,
+                requireTier1PostLink = requireTier1PostLink.get(),
+                toolchains = ToolchainDiscovery.discover(),
+            )
+        } catch (t: Throwable) {
+            listOf(
+                "kotl_app.elf",
+                "kotl_app.o",
+                "kotl_app_rt.o",
+                "kotl_app.map",
+                "${narrowedDef.boardId}.bin",
+                "${narrowedDef.boardId}.uf2",
+                "${narrowedDef.boardId}-qualification-evidence.yaml",
+            ).forEach { File(outDirFile, it).delete() }
+            if (t is GradleException) throw t
+            throw GradleException("$chipLabel firmware build failed: ${t.message}", t)
+        }
+
+        val pinningPolicy = if (requireLockOrDigests.get()) "locked-or-digest-pinned" else "standard"
+        val plan = result.storagePlan
+        val evidenceNode = YamlVal.Map.of(
+            "format" to YamlVal.Num(1),
+            "kind" to YamlVal.Str("kotl-${narrowedDef.boardId}-qualification-evidence"),
+            "board_id" to YamlVal.Str(narrowedDef.boardId),
+            "chip" to YamlVal.Str(narrowedDef.chip),
+            "reference_board" to YamlVal.Str(narrowedTarget.referenceBoard),
+            "bootloader" to YamlVal.Str(narrowedTarget.bootloader.bootloaderName),
+            "profile_sha256" to YamlVal.Str(narrowedDef.profileSha256),
+            "contracts_sha256" to YamlVal.Str(plan.contractsFingerprint),
+            "ir_sha256" to YamlVal.Str(plan.irFingerprintSha256),
+            "storage_plan_sha256" to YamlVal.Str(plan.planFingerprintSha256),
+            "compiler_flags_sha256" to YamlVal.Str(plan.compilerFlagsFingerprint),
+            "evidence_scope" to YamlVal.Str(parsedScope.wireValue),
+            "dependency_pinning_policy" to YamlVal.Str(pinningPolicy),
+            "tier1_verified" to YamlVal.Bool(result.tier1Verified),
+            "bootloader_verified" to YamlVal.Bool(result.bootloaderCheck?.passed == true),
+            "uf2_emitted" to YamlVal.Bool(result.uf2Path != null),
+        )
+        LocalIndexCache.writeBytesAtomically(
+            File(outDirFile, "${narrowedDef.boardId}-qualification-evidence.yaml"),
+            Yaml12Writer.emitBytes(evidenceNode),
+        )
     }
 }

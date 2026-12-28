@@ -3,6 +3,7 @@ package com.isycat.kotl.gradle
 import com.isycat.kotl.model.MemoryExplicitnessPolicy
 import com.isycat.kotl.sourceindex.ArchiveLimits
 import com.isycat.kotl.sourceindex.BoundedZipReader
+import com.isycat.kotl.sourceindex.CheckResultStatus
 import com.isycat.kotl.sourceindex.CheckScope
 import com.isycat.kotl.sourceindex.CompatibilityProfiles
 import com.isycat.kotl.sourceindex.ExpectedComponentBinding
@@ -144,6 +145,12 @@ abstract class IndexKotlSourcesTask : DefaultTask() {
     abstract val graphSnapshot: Property<ResolvedGraphSnapshot>
 
     @get:Internal
+    abstract val kotlSourcesMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val kmpCommonSourcesMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
     abstract val jvmSourcesMap: Property<ResolvedArtifactMapSnapshot>
 
     @get:Internal
@@ -154,6 +161,26 @@ abstract class IndexKotlSourcesTask : DefaultTask() {
 
     @get:Internal
     abstract val sidecarViewMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val localSubstitutions: MapProperty<String, String>
+
+    @get:Input
+    @get:Optional
+    abstract val substitutedCoordinates: SetProperty<String>
+
+    @get:Input
+    @get:Optional
+    abstract val gradleVerificationEnabled: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val resolvableConfigurationName: Property<String>
+
+    @get:InputFiles
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val substitutionDirectories: ConfigurableFileCollection
 
     @get:Input
     abstract val mavenRepoUrls: ListProperty<String>
@@ -217,12 +244,14 @@ abstract class IndexKotlSourcesTask : DefaultTask() {
         val cache = LocalIndexCache(cacheRoot)
         val metrics = MetricsCollector()
         val lockedCoords = gradleLockfile.orNull?.asFile?.let {
-            KotlSourceResolver.parseGradleLockfileCoordinates(it)
+            KotlSourceResolver.parseGradleLockfileCoordinates(it, resolvableConfigurationName.orNull)
         }.orEmpty()
 
         val graph = graphSnapshot.get()
         val (depModules, provenance) = KotlSourceResolver.resolveAndIndexDependencies(
             graph = graph,
+            kotlSourcesMap = kotlSourcesMap.orNull ?: ResolvedArtifactMapSnapshot(emptyMap(), emptyMap()),
+            kmpCommonSourcesMap = kmpCommonSourcesMap.orNull ?: ResolvedArtifactMapSnapshot(emptyMap(), emptyMap()),
             jvmSourcesMap = jvmSourcesMap.get(),
             genericSourcesMap = genericSourcesMap.get(),
             projectSourcesMap = projectSourcesMap.get(),
@@ -236,6 +265,8 @@ abstract class IndexKotlSourcesTask : DefaultTask() {
             cacheDir = cacheRoot,
             cache = cache,
             metrics = metrics,
+            localSubstitutions = localSubstitutions.orNull.orEmpty(),
+            gradleVerificationEnabled = gradleVerificationEnabled.orNull == true,
         )
 
         val rootDeps = graph.components.firstOrNull { it.id == graph.rootId }?.dependencyIds.orEmpty()
@@ -323,6 +354,14 @@ abstract class CheckKotlTask : DefaultTask() {
     abstract val applyMemoryPolicyToDependencies: Property<Boolean>
 
     @get:Input
+    @get:Optional
+    abstract val resolvedFeatures: Property<ResolvedFeaturePolicy>
+
+    @get:Input
+    @get:Optional
+    abstract val resolvedLimits: Property<ResolvedInterpreterLimits>
+
+    @get:Input
     abstract val moduleCoordinates: Property<String>
 
     @get:Input
@@ -330,6 +369,12 @@ abstract class CheckKotlTask : DefaultTask() {
 
     @get:Input
     abstract val graphSnapshot: Property<ResolvedGraphSnapshot>
+
+    @get:Internal
+    abstract val kotlSourcesMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val kmpCommonSourcesMap: Property<ResolvedArtifactMapSnapshot>
 
     @get:Internal
     abstract val jvmSourcesMap: Property<ResolvedArtifactMapSnapshot>
@@ -342,6 +387,26 @@ abstract class CheckKotlTask : DefaultTask() {
 
     @get:Internal
     abstract val sidecarViewMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val localSubstitutions: MapProperty<String, String>
+
+    @get:Input
+    @get:Optional
+    abstract val substitutedCoordinates: SetProperty<String>
+
+    @get:Input
+    @get:Optional
+    abstract val gradleVerificationEnabled: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val resolvableConfigurationName: Property<String>
+
+    @get:InputFiles
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val substitutionDirectories: ConfigurableFileCollection
 
     @get:Input
     abstract val mavenRepoUrls: ListProperty<String>
@@ -421,12 +486,14 @@ abstract class CheckKotlTask : DefaultTask() {
         val cache = LocalIndexCache(cacheRoot)
         val metrics = MetricsCollector()
         val lockedCoords = gradleLockfile.orNull?.asFile?.let {
-            KotlSourceResolver.parseGradleLockfileCoordinates(it)
+            KotlSourceResolver.parseGradleLockfileCoordinates(it, resolvableConfigurationName.orNull)
         }.orEmpty()
 
         val graph = graphSnapshot.get()
         val (depModules, provenance) = KotlSourceResolver.resolveAndIndexDependencies(
             graph = graph,
+            kotlSourcesMap = kotlSourcesMap.orNull ?: ResolvedArtifactMapSnapshot(emptyMap(), emptyMap()),
+            kmpCommonSourcesMap = kmpCommonSourcesMap.orNull ?: ResolvedArtifactMapSnapshot(emptyMap(), emptyMap()),
             jvmSourcesMap = jvmSourcesMap.get(),
             genericSourcesMap = genericSourcesMap.get(),
             projectSourcesMap = projectSourcesMap.get(),
@@ -440,6 +507,8 @@ abstract class CheckKotlTask : DefaultTask() {
             cacheDir = cacheRoot,
             cache = cache,
             metrics = metrics,
+            localSubstitutions = localSubstitutions.orNull.orEmpty(),
+            gradleVerificationEnabled = gradleVerificationEnabled.orNull == true,
         )
 
         val rootDeps = graph.components.firstOrNull { it.id == graph.rootId }?.dependencyIds.orEmpty()
@@ -456,6 +525,21 @@ abstract class CheckKotlTask : DefaultTask() {
         val baseProfile = CompatibilityProfiles.resolve(baseProfileId.get())
         val extraCaps = grantedCapabilities.get()
         val withCaps = if (extraCaps.isEmpty()) baseProfile else baseProfile.withGrantedCapabilities(baseProfile.allowedCapabilities + extraCaps)
+        val featPolicy = resolvedFeatures.orNull
+        val withFeats = if (featPolicy != null && featPolicy.hasRestrictions) {
+            withCaps.withNarrowedFeatures(
+                explicitAllowed = featPolicy.explicitAllowed,
+                denied = featPolicy.denied,
+            )
+        } else {
+            withCaps
+        }
+        val limPolicy = resolvedLimits.orNull
+        val withLimits = if (limPolicy != null && !limPolicy.isEmpty()) {
+            withFeats.withSandboxPolicy(limPolicy.applyTo(withFeats.sandboxPolicy))
+        } else {
+            withFeats
+        }
         val xmmPolicy = MemoryExplicitnessPolicy.of(
             requireExplicitReclaim = requireExplicitReclaim.orNull == true,
             requireExplicitBorrow = requireExplicitBorrow.orNull == true,
@@ -463,9 +547,9 @@ abstract class CheckKotlTask : DefaultTask() {
             applyToDependencies = applyMemoryPolicyToDependencies.orNull == true,
         )
         val profile = if (xmmPolicy.anyRequired || xmmPolicy.applyToDependencies) {
-            withCaps.withMemoryExplicitness(xmmPolicy)
+            withLimits.withMemoryExplicitness(xmmPolicy)
         } else {
-            withCaps
+            withLimits
         }
         val mode = when (verificationMode.get().lowercase()) {
             "full-reference", "full" -> VerificationMode.FULL_REFERENCE
@@ -571,7 +655,33 @@ abstract class VerifyKotlCompatibilityTask : DefaultTask() {
     abstract val promises: ListProperty<CompatibilityPromiseSpec>
 
     @get:Input
+    @get:Optional
+    abstract val resolvedFeatures: Property<ResolvedFeaturePolicy>
+
+    @get:Input
+    @get:Optional
+    abstract val requireExplicitReclaim: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val requireExplicitBorrow: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val requireExplicitSurrender: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val applyMemoryPolicyToDependencies: Property<Boolean>
+
+    @get:Input
     abstract val graphSnapshot: Property<ResolvedGraphSnapshot>
+
+    @get:Internal
+    abstract val kotlSourcesMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val kmpCommonSourcesMap: Property<ResolvedArtifactMapSnapshot>
 
     @get:Internal
     abstract val jvmSourcesMap: Property<ResolvedArtifactMapSnapshot>
@@ -584,6 +694,26 @@ abstract class VerifyKotlCompatibilityTask : DefaultTask() {
 
     @get:Internal
     abstract val sidecarViewMap: Property<ResolvedArtifactMapSnapshot>
+
+    @get:Internal
+    abstract val localSubstitutions: MapProperty<String, String>
+
+    @get:Input
+    @get:Optional
+    abstract val substitutedCoordinates: SetProperty<String>
+
+    @get:Input
+    @get:Optional
+    abstract val gradleVerificationEnabled: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val resolvableConfigurationName: Property<String>
+
+    @get:InputFiles
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val substitutionDirectories: ConfigurableFileCollection
 
     @get:Input
     abstract val mavenRepoUrls: ListProperty<String>
@@ -653,7 +783,7 @@ abstract class VerifyKotlCompatibilityTask : DefaultTask() {
         val cache = LocalIndexCache(cacheRoot)
         val metrics = MetricsCollector()
         val lockedCoords = gradleLockfile.orNull?.asFile?.let {
-            KotlSourceResolver.parseGradleLockfileCoordinates(it)
+            KotlSourceResolver.parseGradleLockfileCoordinates(it, resolvableConfigurationName.orNull)
         }.orEmpty()
 
         val coords = moduleCoordinates.get()
@@ -666,6 +796,8 @@ abstract class VerifyKotlCompatibilityTask : DefaultTask() {
         val graph = graphSnapshot.get()
         val (depModules, _) = KotlSourceResolver.resolveAndIndexDependencies(
             graph = graph,
+            kotlSourcesMap = kotlSourcesMap.orNull ?: ResolvedArtifactMapSnapshot(emptyMap(), emptyMap()),
+            kmpCommonSourcesMap = kmpCommonSourcesMap.orNull ?: ResolvedArtifactMapSnapshot(emptyMap(), emptyMap()),
             jvmSourcesMap = jvmSourcesMap.get(),
             genericSourcesMap = genericSourcesMap.get(),
             projectSourcesMap = projectSourcesMap.get(),
@@ -679,6 +811,8 @@ abstract class VerifyKotlCompatibilityTask : DefaultTask() {
             cacheDir = cacheRoot,
             cache = cache,
             metrics = metrics,
+            localSubstitutions = localSubstitutions.orNull.orEmpty(),
+            gradleVerificationEnabled = gradleVerificationEnabled.orNull == true,
         )
 
         val rootDeps = graph.components.firstOrNull { it.id == graph.rootId }?.dependencyIds.orEmpty()
@@ -725,14 +859,36 @@ abstract class VerifyKotlCompatibilityTask : DefaultTask() {
         val failureMessages = ArrayList<String>()
         val reportEntries = ArrayList<YamlNode>()
 
+        val rootFeatPolicy = resolvedFeatures.orNull
+        val rootXmmPolicy = MemoryExplicitnessPolicy.of(
+            requireExplicitReclaim = requireExplicitReclaim.orNull == true,
+            requireExplicitBorrow = requireExplicitBorrow.orNull == true,
+            requireExplicitSurrender = requireExplicitSurrender.orNull == true,
+            applyToDependencies = applyMemoryPolicyToDependencies.orNull == true,
+        )
+
         for (promise in declaredPromises) {
             val baseProfile = CompatibilityProfiles.resolve(promise.profileId)
-            val profile = if (promise.grantedCapabilities.isEmpty()) {
+            val withCaps = if (promise.grantedCapabilities.isEmpty()) {
                 baseProfile
             } else {
                 baseProfile.withGrantedCapabilities(baseProfile.allowedCapabilities + promise.grantedCapabilities)
             }
+            val withFeats = if (rootFeatPolicy != null && rootFeatPolicy.hasRestrictions) {
+                withCaps.withNarrowedFeatures(
+                    explicitAllowed = rootFeatPolicy.explicitAllowed,
+                    denied = rootFeatPolicy.denied,
+                )
+            } else {
+                withCaps
+            }
+            val profile = if (rootXmmPolicy.anyRequired || rootXmmPolicy.applyToDependencies) {
+                withFeats.withMemoryExplicitness(rootXmmPolicy)
+            } else {
+                withFeats
+            }
             val scope = CheckScope.fromWire(promise.scope)
+            val cleanAssumptions = promise.conditionalAssumptions.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             val pubResult = ReachabilityVerifier.verifyPublication(
                 libraryModuleId = coords,
                 modules = depModules + libMod,
@@ -741,14 +897,27 @@ abstract class VerifyKotlCompatibilityTask : DefaultTask() {
                 selectedRootIds = promise.selectedRootIds,
                 testSnippets = promise.testSnippets,
                 hintPolicy = hintPolicy,
+                conditionalAssumptions = cleanAssumptions,
+                resultStatus = if (cleanAssumptions.isNotEmpty()) {
+                    CheckResultStatus.CONDITIONAL
+                } else {
+                    CheckResultStatus.PASSED
+                },
             )
 
             reportEntries += YamlNode.Mapping(
                 linkedMapOf(
                     "profile" to YamlNode.StringValue(profile.id),
                     "scope" to YamlNode.StringValue(scope.wireValue),
+                    "promiseKind" to YamlNode.StringValue(promise.promiseKind),
                     "method" to YamlNode.StringValue(pubResult.method.wireValue),
-                    "result" to YamlNode.StringValue(if (pubResult.success) "passed" else "failed"),
+                    "result" to YamlNode.StringValue(
+                        when {
+                            !pubResult.success -> "failed"
+                            pubResult.checkRecord?.result == CheckResultStatus.CONDITIONAL -> "conditional"
+                            else -> "passed"
+                        }
+                    ),
                     "fullBodiesAnalyzed" to YamlNode.IntValue(pubResult.fullBodiesAnalyzed.toLong()),
                 )
             )
