@@ -1,9 +1,9 @@
-import com.sunnychung.lib.multiplatform.kotlite.KotliteInterpreter
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.CollectionsLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.TextLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.RangeLibModule
+import com.isycat.kotl.KotlInterpreter
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.model.IntValue
+import com.isycat.kotl.stdlib.CollectionsLibModule
+import com.isycat.kotl.stdlib.TextLibModule
+import com.isycat.kotl.stdlib.RangeLibModule
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -12,7 +12,7 @@ class MultipleUsageTest {
     @Test
     fun reuseLibrary() {
         run {
-            val interpreter = KotliteInterpreter(
+            val interpreter = KotlInterpreter(
                 filename = "<Test>",
                 code = """
                     var i = 0
@@ -33,7 +33,7 @@ class MultipleUsageTest {
         // continue to eval with a different env
 
         run {
-            val interpreter = KotliteInterpreter(
+            val interpreter = KotlInterpreter(
                 filename = "<Test>",
                 code = """
                     var i = 0
@@ -55,7 +55,7 @@ class MultipleUsageTest {
         // continue to eval with a different env
 
         run {
-            val interpreter = KotliteInterpreter(
+            val interpreter = KotlInterpreter(
                 filename = "<Test>",
                 code = """
                     var sum = 0

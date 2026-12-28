@@ -1,13 +1,13 @@
-import com.sunnychung.lib.multiplatform.kotlite.KotliteInterpreter
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionLimits
-import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
+import com.isycat.kotl.KotlInterpreter
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.model.ExecutionLimits
+import com.isycat.kotl.model.IntValue
 
 fun main() {
     val env = ExecutionEnvironment(
         limits = ExecutionLimits(steps = 10_000, callDepth = 32),
     )
-    val program = KotliteInterpreter(
+    val program = KotlInterpreter(
         filename = "area.kts",
         code = "fun area(width: Int, height: Int) = width * height\narea(6, 7)",
         executionEnvironment = env,

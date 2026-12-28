@@ -20,7 +20,7 @@ val library = ExecutionEnvironment.sandboxed(policy) {
 }
 
 val programEnv = library.forProgram()
-val interpreter = KotliteInterpreter("script.kts", code, programEnv)
+val interpreter = KotlInterpreter("script.kts", code, programEnv)
 val result = interpreter.eval()
 ----
 

@@ -15,16 +15,16 @@ Kotl does not promise to compile every Kotlin program or load arbitrary JVM libr
 
 ## Run a script in a host
 
-The runtime API retains the original Kotlite package names for ABI compatibility and provides `ExecutionEnvironment.sandboxed()` with bounded frontend, runtime, memory and output limits (see [Security.adoc](doc/usermanual/Security.adoc) for the full threat model and sandbox guarantees).
+The runtime API lives under `com.isycat.kotl` and provides `ExecutionEnvironment.sandboxed()` with bounded frontend, runtime, memory and output limits (see [Security.adoc](doc/usermanual/Security.adoc) for the full threat model and sandbox guarantees).
 
 ```kotlin
-import com.sunnychung.lib.multiplatform.kotlite.KotliteInterpreter
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
+import com.isycat.kotl.KotlInterpreter
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.model.IntValue
 
 fun checkScript() {
     val env = ExecutionEnvironment.sandboxed()
-    val program = KotliteInterpreter(
+    val program = KotlInterpreter(
         filename = "area.kts",
         code = """
             fun area(width: Int, height: Int) = width * height
@@ -86,4 +86,4 @@ CI runs `./gradlew check --parallel -PCICD=GitHubActions` on Linux, Windows and 
 
 ## Origins
 
-Kotl is a fork of [Kotlite](https://github.com/sunny-chung/kotlite) by Sunny Chung, under the [MIT license](LICENSE). The [inherited manual](doc/usermanual/) and [upstream documentation](https://sunny-chung.github.io/kotlite/) describe an earlier feature set and are retained as historical reference where superseded by the [feature matrix](doc/design/feature-matrix.md) and [Security.adoc](doc/usermanual/Security.adoc). Consult the fork's [interpreter tests](interpreter/src/commonTest/kotlin/com/sunnychung/lib/multiplatform/kotlite/test) and [standard library tests](stdlib/src/commonTest/kotlin) for current examples.
+Kotl is a fork of [Kotlite](https://github.com/sunny-chung/kotlite) by Sunny Chung, under the [MIT license](LICENSE). The [inherited manual](doc/usermanual/) and [upstream documentation](https://sunny-chung.github.io/kotlite/) describe an earlier feature set and are retained as historical reference where superseded by the [feature matrix](doc/design/feature-matrix.md) and [Security.adoc](doc/usermanual/Security.adoc). Consult the fork's [interpreter tests](interpreter/src/commonTest/kotlin/com/isycat/kotl/test) and [standard library tests](stdlib/src/commonTest/kotlin) for current examples.

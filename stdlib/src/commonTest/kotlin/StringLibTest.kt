@@ -1,9 +1,9 @@
-import com.sunnychung.lib.multiplatform.kotlite.model.BooleanValue
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
-import com.sunnychung.lib.multiplatform.kotlite.model.StringValue
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.CollectionsLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.TextLibModule
+import com.isycat.kotl.model.BooleanValue
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.model.IntValue
+import com.isycat.kotl.model.StringValue
+import com.isycat.kotl.stdlib.CollectionsLibModule
+import com.isycat.kotl.stdlib.TextLibModule
 import kotlin.test.Test
 import kotlin.test.assertEquals
 

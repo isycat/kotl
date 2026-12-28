@@ -1,0 +1,3 @@
+package com.isycat.kotl.error.controlflow
+
+actual open class NormalControlFlowException actual constructor(message: String) : Exception(message, null)

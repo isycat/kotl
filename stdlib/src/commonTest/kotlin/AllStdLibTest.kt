@@ -1,13 +1,13 @@
-import com.sunnychung.lib.multiplatform.kotlite.KotliteInterpreter
-import com.sunnychung.lib.multiplatform.kotlite.MermaidFlowchartDirection
-import com.sunnychung.lib.multiplatform.kotlite.error.SemanticException
-import com.sunnychung.lib.multiplatform.kotlite.evalKotliteExpression
-import com.sunnychung.lib.multiplatform.kotlite.kotliteAstNodeMermaidDiagram
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
-import com.sunnychung.lib.multiplatform.kotlite.model.LongValue
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.AllStdLibModules
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.IOLibModule
+import com.isycat.kotl.KotlInterpreter
+import com.isycat.kotl.MermaidFlowchartDirection
+import com.isycat.kotl.error.SemanticException
+import com.isycat.kotl.evalKotlExpression
+import com.isycat.kotl.kotlAstNodeMermaidDiagram
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.model.IntValue
+import com.isycat.kotl.model.LongValue
+import com.isycat.kotl.stdlib.AllStdLibModules
+import com.isycat.kotl.stdlib.IOLibModule
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -22,7 +22,7 @@ class AllStdLibTest {
                 console.append(it)
             }))
         }
-        val interpreter = KotliteInterpreter(
+        val interpreter = KotlInterpreter(
             filename = "<Test>",
             code = """
                 println("Hello world!")
@@ -41,7 +41,7 @@ class AllStdLibTest {
         val env = ExecutionEnvironment().apply {
             install(AllStdLibModules())
         }
-        val result: IntValue = evalKotliteExpression(
+        val result: IntValue = evalKotlExpression(
             filename = "Calculate",
             code = "(1..10).fold(0) { acc, it -> acc + it }",
             executionEnvironment = env,
@@ -62,7 +62,7 @@ class AllStdLibTest {
         ).apply {
             install(AllStdLibModules())
         }
-        val interpreter = KotliteInterpreter(
+        val interpreter = KotlInterpreter(
             filename = "<Test>",
             code = """
                 val a = (1..10).fold(0) { acc, it -> acc + it }
@@ -88,7 +88,7 @@ class AllStdLibTest {
             install(AllStdLibModules())
         }
         assertFailsWith<SemanticException> {
-            KotliteInterpreter(
+            KotlInterpreter(
                 filename = "<Test>",
                 code = """
                     val a = mutableListOf(1, 2, 3)
@@ -114,12 +114,12 @@ class AllStdLibTest {
             }
             val a = fib(19) // 4181L
         """.trimIndent()
-        println(kotliteAstNodeMermaidDiagram(code, MermaidFlowchartDirection.LeftToRight))
+        println(kotlAstNodeMermaidDiagram(code, MermaidFlowchartDirection.LeftToRight))
 
         val env = ExecutionEnvironment().apply {
             install(AllStdLibModules())
         }
-        val interpreter = KotliteInterpreter(filename = "Fib", code = code, executionEnvironment = env)
+        val interpreter = KotlInterpreter(filename = "Fib", code = code, executionEnvironment = env)
         interpreter.eval()
 
         val symbolTable = interpreter.symbolTable()

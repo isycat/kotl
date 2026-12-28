@@ -1,25 +1,25 @@
 package benchmarks
 
-import com.sunnychung.lib.multiplatform.kotlite.compiler.IrLoweringException
-import com.sunnychung.lib.multiplatform.kotlite.compiler.IrVerificationException
-import com.sunnychung.lib.multiplatform.kotlite.compiler.KotlCompilerPipeline
-import com.sunnychung.lib.multiplatform.kotlite.compiler.LoweringConfig
-import com.sunnychung.lib.multiplatform.kotlite.compiler.LoweringProfile
-import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.C11EmitOptions
-import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.C11Emitter
-import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.Yaml12Writer
-import com.sunnychung.lib.multiplatform.kotlite.compiler.embedded.YamlVal
-import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StorageAnalyzer
-import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StorageBudgetConfig
-import com.sunnychung.lib.multiplatform.kotlite.compiler.storage.StoragePlanValidator
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.AllStdLibModules
-import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.CORE_REGISTRY_ID
-import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.FeatureRegistry
-import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.KotlFrontendV1
-import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.ModuleUnit
-import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.SourceUnit
+import com.isycat.kotl.compiler.IrLoweringException
+import com.isycat.kotl.compiler.IrVerificationException
+import com.isycat.kotl.compiler.KotlCompilerPipeline
+import com.isycat.kotl.compiler.LoweringConfig
+import com.isycat.kotl.compiler.LoweringProfile
+import com.isycat.kotl.compiler.embedded.C11EmitOptions
+import com.isycat.kotl.compiler.embedded.C11Emitter
+import com.isycat.kotl.compiler.embedded.Yaml12Writer
+import com.isycat.kotl.compiler.embedded.YamlVal
+import com.isycat.kotl.compiler.storage.StorageAnalyzer
+import com.isycat.kotl.compiler.storage.StorageBudgetConfig
+import com.isycat.kotl.compiler.storage.StoragePlanValidator
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.model.IntValue
+import com.isycat.kotl.stdlib.AllStdLibModules
+import com.isycat.kotl.tooling.v1.CORE_REGISTRY_ID
+import com.isycat.kotl.tooling.v1.FeatureRegistry
+import com.isycat.kotl.tooling.v1.KotlFrontendV1
+import com.isycat.kotl.tooling.v1.ModuleUnit
+import com.isycat.kotl.tooling.v1.SourceUnit
 import java.io.File
 
 /**

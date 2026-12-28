@@ -1,11 +1,11 @@
-import com.sunnychung.lib.multiplatform.kotlite.model.BooleanValue
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
-import com.sunnychung.lib.multiplatform.kotlite.model.NumberValue
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.AllStdLibModules
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.CollectionsLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.IOLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.RangeLibModule
+import com.isycat.kotl.model.BooleanValue
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.model.IntValue
+import com.isycat.kotl.model.NumberValue
+import com.isycat.kotl.stdlib.AllStdLibModules
+import com.isycat.kotl.stdlib.CollectionsLibModule
+import com.isycat.kotl.stdlib.IOLibModule
+import com.isycat.kotl.stdlib.RangeLibModule
 import kotlin.test.Test
 import kotlin.test.assertEquals
 

@@ -38,7 +38,7 @@ tasks.register<JavaExec>("exportEmbeddedCiProjects") {
     description = "Exports Kotl-compiled Tier 1 ELFs and Tier 2 Pico SDK / ESP-IDF projects for online CI builds and Unicorn/QEMU emulation"
     dependsOn(tasks.named("jar"))
     classpath(sourceSets.main.get().runtimeClasspath)
-    mainClass.set("com.sunnychung.lib.multiplatform.kotlite.board.mcus.ExportEmbeddedCiProjectsMainKt")
+    mainClass.set("com.isycat.kotl.board.mcus.ExportEmbeddedCiProjectsMainKt")
     val outProp = exportOutDirProp
     argumentProviders.add(CommandLineArgumentProvider { listOf(outProp.get()) })
 }

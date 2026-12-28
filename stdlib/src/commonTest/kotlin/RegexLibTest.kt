@@ -1,7 +1,7 @@
-import com.sunnychung.lib.multiplatform.kotlite.model.BooleanValue
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.RegexLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.TextLibModule
+import com.isycat.kotl.model.BooleanValue
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.stdlib.RegexLibModule
+import com.isycat.kotl.stdlib.TextLibModule
 import kotlin.test.Test
 import kotlin.test.assertEquals
 

@@ -1,9 +1,9 @@
 package corpus
 
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionLimits
-import com.sunnychung.lib.multiplatform.kotlite.model.GlobalProperty
-import com.sunnychung.lib.multiplatform.kotlite.model.RuntimeValue
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.model.ExecutionLimits
+import com.isycat.kotl.model.GlobalProperty
+import com.isycat.kotl.model.RuntimeValue
 
 /**
  * A reusable behavior fixture describing a Kotl program, its host environment, inputs, execution limits,

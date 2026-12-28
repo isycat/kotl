@@ -18,7 +18,7 @@ val generated = layout.buildDirectory.dir("generated/stdlib")
 val generateStdlib by tasks.registering(JavaExec::class) {
     description = "Writes the standard library's delegations from the declarations in src/kotlinheader"
     classpath = generator
-    mainClass.set("com.sunnychung.lib.multiplatform.kotlite.stdlib.generator.GenerateKt")
+    mainClass.set("com.isycat.kotl.stdlib.generator.GenerateKt")
     val (from, to) = headers to generated
     inputs.dir(from)
     outputs.dir(to)

@@ -15,7 +15,7 @@ gradlePlugin {
     plugins {
         register("kotl") {
             id = "com.isycat.kotl"
-            implementationClass = "com.sunnychung.lib.multiplatform.kotlite.gradle.KotlGradlePlugin"
+            implementationClass = "com.isycat.kotl.gradle.KotlGradlePlugin"
             displayName = "Kotl Automatic Source Dependency & Compatibility Plugin"
             description = "Resolves Kotlin source dependencies, verifies Kotl compatibility profiles, publishes verified Kotl YAML manifests, and builds verified embedded firmware."
         }

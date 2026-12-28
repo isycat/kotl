@@ -1,39 +1,39 @@
 package benchmarks
 
-import com.sunnychung.lib.multiplatform.kotlite.SemanticAnalyzer
-import com.sunnychung.lib.multiplatform.kotlite.model.ClassDefinition
-import com.sunnychung.lib.multiplatform.kotlite.model.CustomFunctionDefinition
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.model.ExtensionProperty
-import com.sunnychung.lib.multiplatform.kotlite.model.FunctionDeclarationNode
-import com.sunnychung.lib.multiplatform.kotlite.model.FunctionValueParameterModifier
-import com.sunnychung.lib.multiplatform.kotlite.model.GlobalProperty
-import com.sunnychung.lib.multiplatform.kotlite.model.LibraryModule
-import com.sunnychung.lib.multiplatform.kotlite.model.ProvidedClassDefinition
-import com.sunnychung.lib.multiplatform.kotlite.model.ScopeType
-import com.sunnychung.lib.multiplatform.kotlite.model.ScriptNode
-import com.sunnychung.lib.multiplatform.kotlite.model.SourcePosition
-import com.sunnychung.lib.multiplatform.kotlite.model.SymbolTable
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.AbstractByteLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.AbstractCollectionsLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.AbstractCoreLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.AbstractMathLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.AbstractRangeLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.AbstractRegexLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.AbstractTextLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.ArrayLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.ByteLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.CollectionsLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.CoreLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.IOLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.MathLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.NumbersLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.RandomLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.RangeLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.RegexLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.ResultLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.StringBuilderLibModule
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.TextLibModule
+import com.isycat.kotl.SemanticAnalyzer
+import com.isycat.kotl.model.ClassDefinition
+import com.isycat.kotl.model.CustomFunctionDefinition
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.model.ExtensionProperty
+import com.isycat.kotl.model.FunctionDeclarationNode
+import com.isycat.kotl.model.FunctionValueParameterModifier
+import com.isycat.kotl.model.GlobalProperty
+import com.isycat.kotl.model.LibraryModule
+import com.isycat.kotl.model.ProvidedClassDefinition
+import com.isycat.kotl.model.ScopeType
+import com.isycat.kotl.model.ScriptNode
+import com.isycat.kotl.model.SourcePosition
+import com.isycat.kotl.model.SymbolTable
+import com.isycat.kotl.stdlib.AbstractByteLibModule
+import com.isycat.kotl.stdlib.AbstractCollectionsLibModule
+import com.isycat.kotl.stdlib.AbstractCoreLibModule
+import com.isycat.kotl.stdlib.AbstractMathLibModule
+import com.isycat.kotl.stdlib.AbstractRangeLibModule
+import com.isycat.kotl.stdlib.AbstractRegexLibModule
+import com.isycat.kotl.stdlib.AbstractTextLibModule
+import com.isycat.kotl.stdlib.ArrayLibModule
+import com.isycat.kotl.stdlib.ByteLibModule
+import com.isycat.kotl.stdlib.CollectionsLibModule
+import com.isycat.kotl.stdlib.CoreLibModule
+import com.isycat.kotl.stdlib.IOLibModule
+import com.isycat.kotl.stdlib.MathLibModule
+import com.isycat.kotl.stdlib.NumbersLibModule
+import com.isycat.kotl.stdlib.RandomLibModule
+import com.isycat.kotl.stdlib.RangeLibModule
+import com.isycat.kotl.stdlib.RegexLibModule
+import com.isycat.kotl.stdlib.ResultLibModule
+import com.isycat.kotl.stdlib.StringBuilderLibModule
+import com.isycat.kotl.stdlib.TextLibModule
 import java.io.File
 
 /**
@@ -353,7 +353,7 @@ object OperationInventoryGenerator {
 
         // 2. All :stdlib modules with generated vs handwritten origin tracking
         val fullStdlibEnv = ExecutionEnvironment().apply {
-            install(com.sunnychung.lib.multiplatform.kotlite.stdlib.AllStdLibModules(outputToConsoleFunction = {}))
+            install(com.isycat.kotl.stdlib.AllStdLibModules(outputToConsoleFunction = {}))
         }
         val fullStdlibScope = SemanticAnalyzer(ScriptNode(SourcePosition.BUILTIN, emptyList()), fullStdlibEnv).builtinSymbolTable
 

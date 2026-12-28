@@ -1,7 +1,7 @@
-import com.sunnychung.lib.multiplatform.kotlite.KotliteInterpreter
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.model.StringValue
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.AllStdLibModules
+import com.isycat.kotl.KotlInterpreter
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.model.StringValue
+import com.isycat.kotl.stdlib.AllStdLibModules
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -9,7 +9,7 @@ import kotlin.test.assertEquals
 class CallableReferenceStdLibTest {
     @Test
     fun referencesAsTransformsAndPredicates() {
-        val table = KotliteInterpreter(
+        val table = KotlInterpreter(
             filename = "<Test>",
             code = """
                 fun twice(x: Int): Int = x * 2

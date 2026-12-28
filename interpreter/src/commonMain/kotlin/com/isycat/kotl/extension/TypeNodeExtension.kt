@@ -1,0 +1,85 @@
+package com.isycat.kotl.extension
+
+import com.isycat.kotl.model.FunctionTypeNode
+import com.isycat.kotl.model.SourcePosition
+import com.isycat.kotl.model.TypeNode
+import com.isycat.kotl.model.TypeParameterNode
+import com.isycat.kotl.model.TypeVariance
+
+fun TypeNode.resolveGenericParameterType(typeParameters: List<TypeParameterNode>): TypeNode {
+    if (typeParameters.isEmpty()) return this
+    return this
+}
+
+fun TypeNode.resolveGenericParameterTypeArguments(typeArguments: Map<String, TypeNode>): TypeNode {
+    return resolveGenericParameterTypeToUpperBound(typeArguments.map {
+        TypeParameterNode(it.value.position, it.key, it.value)
+    })
+}
+
+fun TypeNode.resolveGenericParameterTypeToUpperBound(typeParameters: List<TypeParameterNode>, isKeepTypeParameter: Boolean = false, isResolveRootOnly: Boolean = false): TypeNode {
+    if (typeParameters.isEmpty()) return this
+
+    fun resolve(type: TypeNode): TypeNode {
+        if (isResolveRootOnly && type !== this) {
+            return type
+        }
+        return if (type is FunctionTypeNode) {
+            FunctionTypeNode(
+                type.position,
+                type.receiverType?.let { resolve(it) },
+                type.parameterTypes?.map { resolve(it) },
+                type.returnType?.let { resolve(it) },
+                type.isNullable
+            )
+        } else {
+            // Cases:
+            // 1. A => MyPair<B, C> (use `genericResolvedType.arguments`)
+            // 2. MyPair<A, B> => MyPair<MyPair<C, D>, B> (use `type.arguments`)
+            // 3. A<B, C> => (Kotlin: Type arguments are not allowed for type parameter)
+            val genericParameter = typeParameters.firstOrNull { it.name == type.name }
+            if (genericParameter != null) { // case 1
+                val genericResolvedType = genericParameter.typeUpperBound
+                    ?: if (isKeepTypeParameter) {
+                        TypeNode(SourcePosition.NONE, type.name, null, isNullable = false)
+                    } else {
+                        TypeNode(SourcePosition.NONE, "Any", null, isNullable = true)
+                    }
+                if (genericResolvedType is FunctionTypeNode) {
+                    FunctionTypeNode(
+                        position = genericResolvedType.position,
+                        receiverType = genericResolvedType.receiverType,
+                        parameterTypes = genericResolvedType.parameterTypes,
+                        returnType = genericResolvedType.returnType,
+                        isNullable = genericResolvedType.isNullable || type.isNullable,
+                    )
+                } else {
+                    TypeNode(
+                        genericResolvedType.position,
+                        genericResolvedType.name,
+                        genericResolvedType.arguments/*?.map { resolve(it) }*/, // resolving generic type's argument may cause infinite loop, but it is not needed as there is no case 3
+                        genericResolvedType.isNullable || type.isNullable,
+                        transformedRefName = genericResolvedType.transformedRefName,
+                        variance = if (type.variance != TypeVariance.INVARIANT) type.variance else genericResolvedType.variance,
+                    )
+                }
+            } else { // case 2
+                TypeNode(
+                    type.position,
+                    type.name,
+                    type.arguments?.map { resolve(it) },
+                    type.isNullable,
+                    transformedRefName = type.transformedRefName,
+                    variance = type.variance,
+                )
+            }
+        }
+    }
+    return resolve(this)
+}
+
+fun TypeNode.unboxRepeatedType(): TypeNode = if (name == "<Repeated>") {
+    arguments!!.first()
+} else {
+    this
+}

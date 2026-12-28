@@ -1,0 +1,633 @@
+package com.isycat.kotl.model
+
+import com.isycat.kotl.extension.emptyToNull
+
+sealed interface DataType {
+
+    val name: String // fully qualified name
+    val isNullable: Boolean
+
+    val nameWithNullable get() = "$name${if (isNullable) "?" else ""}"
+
+    val descriptiveName get() = nameWithNullable
+
+    // Let class B extends A
+    // A.isAssignableFrom(B) = true
+    // A.isAssignableTo(B) = false
+    // B.isAssignableFrom(A) = false
+    // B.isAssignableTo(A) = true
+    fun isAssignableFrom(other: DataType): Boolean {
+//        val other = if (other is TypeParameterType) {
+//            other.upperBound
+//        } else other
+        if (other is NothingType && isNullable) return true
+        if (other::class == this::class) {
+            if (other.isNullable && !this.isNullable) {
+                return false
+            }
+            return true
+        }
+        return false
+    }
+
+    fun isSubTypeOf(other: DataType): Boolean = false
+
+    fun isAssignableTo(other: DataType): Boolean {
+        return other.isAssignableFrom(this)
+    }
+
+    // It is similar to `isAssignableFrom()`, except would return true for assignable type arguments
+    // e.g. List<Any>.isAssignableFrom(List<Int>) = false, but
+    // List<Any>.isConvertibleFrom(List<Int>) = true
+    fun isConvertibleFrom(other: DataType, isResolveTypeArguments: Boolean = true): Boolean {
+        return this.isAssignableFrom(other)
+    }
+
+    fun isConvertibleTo(other: DataType): Boolean {
+        return other.isConvertibleFrom(this)
+    }
+
+    /**
+     * Check a type is convertible from another type but ignore type arguments.
+     *
+     * List<Any>.isCastableFrom(List<Int>) = true
+     * List<Int>.isCastableFrom(List<Any>) = true
+     */
+    fun isCastableFrom(other: DataType): Boolean {
+        return this.isConvertibleFrom(other)
+    }
+
+    fun copyOf(isNullable: Boolean): DataType
+
+    fun toTypeNode(isResolveTypeArguments: Boolean = true) = TypeNode(SourcePosition.NONE, name, null, isNullable)
+
+    fun `is`(type: PrimitiveTypeName, isNullable: Boolean): Boolean {
+        return this is PrimitiveType && this.isNullable == isNullable && this.name == type.name
+    }
+
+    infix fun isPrimitiveTypeOf(type: PrimitiveTypeName): Boolean {
+        return this is PrimitiveType && this.name == type.name
+    }
+
+    infix fun isAnyPrimitiveTypeOf(types: Set<PrimitiveTypeName>): Boolean {
+        return this is PrimitiveType && this.name in types.map { it.name } // TODO optimize
+    }
+}
+
+data class UnitType(override val isNullable: Boolean = false) : DataType {
+    override val name: String = "Unit"
+    override fun copyOf(isNullable: Boolean) = if (this.isNullable == isNullable) this else if (isNullable) NULLABLE_UNIT_TYPE else UNIT_TYPE
+}
+data class NothingType(override val isNullable: Boolean) : DataType {
+    override val name: String = "Nothing"
+
+    override fun copyOf(isNullable: Boolean) = this
+
+    override fun isAssignableFrom(other: DataType): Boolean {
+        return if (isNullable) {
+            super.isAssignableFrom(other)
+        } else {
+            other is NothingType && !other.isNullable
+        }
+    }
+}
+
+internal val UNIT_TYPE = UnitType(isNullable = false)
+internal val NULLABLE_UNIT_TYPE = UnitType(isNullable = true)
+internal val NOTHING_TYPE = NothingType(isNullable = false)
+internal val NULLABLE_NOTHING_TYPE = NothingType(isNullable = true)
+internal val ANY_TYPE = AnyType(isNullable = false)
+internal val NULLABLE_ANY_TYPE = AnyType(isNullable = true)
+//data class AnyType(override val isNullable: Boolean = false) : DataType {
+//    override val name: String = "Any"
+//
+//    override fun copyOf(isNullable: Boolean): DataType = if (this.isNullable == isNullable) this else AnyType(isNullable)
+//
+//    override fun isAssignableFrom(other: DataType): Boolean {
+//        return isNullable || !other.isNullable
+//    }
+//}
+
+/**
+ * TODO: Dynamic runtime class instead of constant `AnyClass.clazz` should be passed in.
+ * Otherwise some states may be lost.
+ */
+class AnyType(isNullable: Boolean = false) : ObjectType(AnyClass.clazz, emptyList(), isNullable, emptyList()) {
+    override val name: String = "Any"
+    override val descriptiveName: String = "Any${if (isNullable) "?" else ""}"
+
+    override fun copyOf(isNullable: Boolean): ObjectType = if (this.isNullable == isNullable) this else if (isNullable) NULLABLE_ANY_TYPE else ANY_TYPE
+
+    override fun isAssignableFrom(other: DataType): Boolean {
+        return isNullable || !other.isNullable
+    }
+
+    override fun isConvertibleFrom(other: DataType, isResolveTypeArguments: Boolean): Boolean {
+        return isAssignableFrom(other)
+    }
+
+    override fun isCastableFrom(other: DataType): Boolean {
+        return isAssignableFrom(other)
+    }
+}
+data object StarType : DataType {
+    override val name: String = "*"
+    override val isNullable: Boolean = true
+
+    override fun copyOf(isNullable: Boolean): DataType = this
+
+    override fun isAssignableFrom(other: DataType): Boolean {
+        return other is NothingType && !other.isNullable
+    }
+}
+
+/**
+ * @param superTypes It should contain a flattened and non-repetitive list of all super classes and interfaces
+ */
+open class ObjectType(
+    val clazz: ClassDefinition,
+    val arguments: List<DataType>,
+    override val isNullable: Boolean = false,
+    val superTypes: List<ObjectType>,
+    val argumentVariances: List<TypeVariance> = emptyList(),
+) : DataType {
+    init {
+        if (superTypes.size > 1 && superTypes.distinctBy { it.name }.size != superTypes.size) {
+            throw RuntimeException("superTypes of type ${clazz.fullQualifiedName} have repeated types")
+        }
+    }
+
+    // Built from this class's own values, never from the open [name]: a subclass's override is not set yet while this
+    // constructor runs, which Kotlin/Wasm reads as a null string.
+    private val className: String = clazz.fullQualifiedName.removeSuffix("?")
+    override val name: String = className
+    override val descriptiveName: String = if (arguments.isEmpty()) {
+        if (isNullable) "$className?" else className
+    } else {
+        "${className}<${arguments.mapIndexed { idx, arg ->
+            val v = argumentVariances.getOrNull(idx) ?: TypeVariance.INVARIANT
+            val prefix = when (v) {
+                TypeVariance.OUT -> "out "
+                TypeVariance.IN -> "in "
+                TypeVariance.INVARIANT -> ""
+            }
+            "$prefix${arg.descriptiveName}"
+        }.joinToString(", ")}>${if (isNullable) "?" else ""}"
+    }
+
+    val superTypeNames: Set<String>
+        get() = superTypes.map { it.descriptiveName }.toSet()
+
+    fun copy(
+        clazz: ClassDefinition = this.clazz,
+        arguments: List<DataType> = this.arguments,
+        isNullable: Boolean = this.isNullable,
+        superTypes: List<ObjectType> = this.superTypes,
+        argumentVariances: List<TypeVariance> = this.argumentVariances,
+    ): ObjectType {
+        return ObjectType(
+            clazz = clazz,
+            arguments = arguments,
+            isNullable = isNullable,
+            superTypes = superTypes,
+            argumentVariances = argumentVariances,
+        )
+    }
+
+
+
+    override fun copyOf(isNullable: Boolean) = if (this.isNullable == isNullable) this else copy(isNullable = isNullable)
+
+    override fun isAssignableFrom(other: DataType): Boolean {
+        if (this === other) return true
+        if (other is NothingType && isNullable) return true
+        if (other is RepeatedType) return other.actualType == null || this.isAssignableFrom(other.actualType!!)
+        if (other is TypeParameterType) return this.isAssignableFrom(other.upperBound)
+        if (other !is ObjectType) return false
+        if (other.isNullable && !isNullable) return false
+        var otherType: ObjectType = other
+        if (otherType.className != className) {
+            otherType = otherType.findSuperType(className) ?: return false
+        }
+        if (otherType.className != className) return false
+        val argSize = arguments.size
+        if (otherType.arguments.size != argSize) throw RuntimeException("runtime type argument mismatch")
+        if (argSize == 0) return true
+        for (i in 0 until argSize) {
+            val expectedArg = arguments[i]
+            val otherTypeArg = otherType.arguments[i]
+            val declVar = clazz.typeParameters.getOrNull(i)?.variance ?: TypeVariance.INVARIANT
+            val useVar = argumentVariances.getOrNull(i) ?: TypeVariance.INVARIANT
+            val effectiveVar = if (useVar != TypeVariance.INVARIANT) useVar else declVar
+            val otherUseVar = otherType.argumentVariances.getOrNull(i) ?: TypeVariance.INVARIANT
+            val ok = when {
+                expectedArg == StarType -> true
+                otherTypeArg is RepeatedType && expectedArg.isAssignableFrom(otherTypeArg) -> true
+                expectedArg is TypeParameterType && (
+                    (otherTypeArg is TypeParameterType && otherTypeArg.nameWithNullable == expectedArg.nameWithNullable) ||
+                        expectedArg.upperBound.isAssignableFrom(otherTypeArg)
+                ) -> true
+                effectiveVar == TypeVariance.OUT ->
+                    otherUseVar != TypeVariance.IN && expectedArg.isAssignableFrom(otherTypeArg)
+                effectiveVar == TypeVariance.IN ->
+                    otherUseVar != TypeVariance.OUT && otherTypeArg.isAssignableFrom(expectedArg)
+                else -> otherUseVar == TypeVariance.INVARIANT && expectedArg == otherTypeArg
+            }
+            if (!ok) return false
+        }
+        return true
+    }
+
+    private fun findCastableSuperType(other: ObjectType): ObjectType? {
+        if (other.isNullable && !isNullable) return null
+        var otherType: ObjectType = other
+        if (otherType.className != className) {
+            otherType = otherType.findSuperType(className) ?: return null
+        }
+        if (otherType.className != className) return null
+        if (otherType.arguments.size != arguments.size) throw RuntimeException("runtime type argument mismatch")
+        return otherType
+    }
+
+    // e.g. open class A; class B : A()
+    // A.isConvertibleFrom(B) = true
+    // B.isConvertibleFrom(A) = false
+    override fun isConvertibleFrom(other: DataType, isResolveTypeArguments: Boolean): Boolean {
+        if (this === other) return true
+        if (other is NothingType && isNullable) return true
+        if (other is RepeatedType) return other.actualType == null || this.isConvertibleFrom(other.actualType!!, isResolveTypeArguments = false)
+        if (other is TypeParameterType) return this.isConvertibleFrom(other.upperBound)
+        if (other !is ObjectType) return false
+        val otherType = findCastableSuperType(other) ?: return false
+
+        if (!isResolveTypeArguments) {
+            return true
+        }
+        val argSize = arguments.size
+        if (argSize == 0) return true
+        for (i in 0 until argSize) {
+            val expectedArg = arguments[i]
+            val actualArg = otherType.arguments[i]
+            val declVar = clazz.typeParameters.getOrNull(i)?.variance ?: TypeVariance.INVARIANT
+            val useVar = argumentVariances.getOrNull(i) ?: TypeVariance.INVARIANT
+            val effectiveVar = if (useVar != TypeVariance.INVARIANT) useVar else declVar
+            val otherUseVar = otherType.argumentVariances.getOrNull(i) ?: TypeVariance.INVARIANT
+            val ok = when {
+                expectedArg == StarType -> true
+                effectiveVar == TypeVariance.IN ->
+                    otherUseVar != TypeVariance.OUT && actualArg.isConvertibleFrom(expectedArg)
+                effectiveVar == TypeVariance.OUT ->
+                    otherUseVar != TypeVariance.IN && expectedArg.isConvertibleFrom(actualArg)
+                else -> otherUseVar == TypeVariance.INVARIANT && expectedArg.isConvertibleFrom(actualArg)
+            }
+            if (!ok) return false
+        }
+        return true
+    }
+
+    override fun isCastableFrom(other: DataType): Boolean {
+        if (this === other) return true
+        if (other is NothingType && isNullable) return true
+        if (other is RepeatedType) return other.actualType == null || this.isConvertibleFrom(other.actualType!!, isResolveTypeArguments = false)
+        if (other is TypeParameterType) return this.isConvertibleFrom(other.upperBound)
+        if (other !is ObjectType) return false
+        return findCastableSuperType(other) != null
+    }
+
+
+    // e.g. open class A; class B : A()
+    // A.isSubTypeOf(B) = false
+    // B.isSubTypeOf(A) = true
+    override fun isSubTypeOf(other: DataType): Boolean {
+        if (other is AnyType && (other.isNullable || !isNullable)) return name != "Any"
+        if ((other !is ObjectType && other !is TypeParameterType) || other == this) return false
+        return other.isConvertibleFrom(this)
+    }
+
+    fun findSuperType(typeName: String): ObjectType? {
+        return superTypes.firstOrNull { it.name == typeName }
+    }
+
+    override fun toTypeNode(isResolveTypeArguments: Boolean): TypeNode {
+        return TypeNode(
+            position = SourcePosition.NONE,
+            name = name,
+            arguments = arguments.mapIndexed { idx, arg ->
+                val v = argumentVariances.getOrNull(idx) ?: TypeVariance.INVARIANT
+                val tn = if (isResolveTypeArguments) {
+                    arg.toTypeNode()
+                } else if (arg is RepeatedType) {
+                    TypeNode.createRepeatedTypeNode(arg.realTypeDescriptiveName)
+                } else {
+                    TypeNode.createRepeatedTypeNode(arg.nameWithNullable)
+                }
+                if (v != TypeVariance.INVARIANT) tn.withVariance(v) else tn
+            }.emptyToNull(),
+            isNullable = isNullable
+        )
+    }
+
+    fun asTypeWithErasedTypeParameters(symbolTable: SymbolTable): ObjectType {
+        return copy(arguments = arguments.mapIndexed { index, t ->
+            val tp = clazz.typeParameters[index]
+            TypeParameterType(
+                name = tp.name,
+                isNullable = t.isNullable,
+                upperBound = symbolTable.assertToDataType(tp.typeUpperBoundOrAny())
+            )
+        })
+    }
+
+    private fun varianceAt(i: Int): TypeVariance = argumentVariances.getOrNull(i) ?: TypeVariance.INVARIANT
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other is RepeatedType) {
+            return if (other.actualType != null) {
+                equals(other.actualType)
+            } else {
+                other.realTypeDescriptiveName == descriptiveName
+            }
+        }
+        if (other !is ObjectType) return false
+
+        if (clazz != other.clazz) return false
+        if (arguments != other.arguments) return false
+        if (isNullable != other.isNullable) return false
+        if (name != other.name) return false
+        for (i in arguments.indices) {
+            if (varianceAt(i) != other.varianceAt(i)) return false
+        }
+
+        return true
+    }
+
+    override fun hashCode(): Int {
+        var result = clazz.hashCode()
+        result = 31 * result + arguments.hashCode()
+        result = 31 * result + isNullable.hashCode()
+        result = 31 * result + name.hashCode()
+        for (i in arguments.indices) {
+            result = 31 * result + varianceAt(i).hashCode()
+        }
+        return result
+    }
+
+    override fun toString(): String {
+        return "ObjectType($descriptiveName)"
+    }
+}
+
+/**
+ * Only use in semantic analyzer
+ */
+data object UnresolvedType : DataType {
+    override val name: String = "Unresolved"
+    override val isNullable: Boolean = false
+    override fun copyOf(isNullable: Boolean) = this
+}
+
+data class RepeatedType(val realTypeDescriptiveName: String, override val isNullable: Boolean, var actualType: DataType? = null) : DataType {
+    override val name: String = actualType?.name ?: "<Repeated<$realTypeDescriptiveName>>"
+    override fun copyOf(isNullable: Boolean) = copy(isNullable = isNullable)
+
+    override fun isAssignableFrom(other: DataType): Boolean {
+        if (actualType == null) {
+            return realTypeDescriptiveName == other.descriptiveName
+        }
+        val other = if (other is RepeatedType) other.actualTypeOrAny() else other
+        return actualType!!.isAssignableFrom(other)
+    }
+
+    fun actualTypeOrAny(): DataType = actualType ?: AnyType(isNullable = isNullable)
+
+    override fun isConvertibleFrom(other: DataType, isResolveTypeArguments: Boolean): Boolean {
+        if (actualType == null) return true
+        val other = if (other is RepeatedType) {
+            other.actualTypeOrAny()
+        } else {
+            other
+        }
+        return actualType!!.isConvertibleFrom(other, isResolveTypeArguments = false)
+
+//        if (other is RepeatedType) {
+//            return realTypeDescriptiveName == other.realTypeDescriptiveName
+//        }
+//        return other.descriptiveName == realTypeDescriptiveName ||
+//                (other is ObjectType && name in other.superTypeNames)
+    }
+
+    override fun toTypeNode(isResolveTypeArguments: Boolean): TypeNode {
+        actualType?.toTypeNode(isResolveTypeArguments = false)?.let { return it }
+        return TypeNode(SourcePosition.NONE, "<Repeated>", listOf(TypeNode(SourcePosition.NONE, realTypeDescriptiveName, null, false)), isNullable)
+    }
+
+    // override to avoid infinite loop for cases like `T : Comparable<T>`
+    override fun equals(other: Any?): Boolean {
+        if (other is RepeatedType) {
+            return true
+        }
+        return if (actualType != null) {
+            actualType == other
+        } else if (other is DataType) {
+            realTypeDescriptiveName == other.descriptiveName
+        } else {
+            false
+        }
+    }
+
+    // override to avoid infinite loop for cases like `T : Comparable<T>`
+    override fun hashCode(): Int {
+        var result = realTypeDescriptiveName.hashCode()
+        result = 31 * result + isNullable.hashCode()
+        return result
+    }
+}
+
+data class TypeParameterType(
+    override val name: String,
+    override val isNullable: Boolean = false,
+    val upperBound: DataType
+) : DataType {
+    override val nameWithNullable: String
+        get() = "<$name>${if (isNullable) "?" else ""}"
+
+    override fun copyOf(isNullable: Boolean) = if (this.isNullable == isNullable) this else copy(isNullable = isNullable)
+
+    override fun isConvertibleFrom(other: DataType, isResolveTypeArguments: Boolean): Boolean {
+        if (isAssignableFrom(other)) return true
+        return upperBound.copyOf(isNullable = upperBound.isNullable || isNullable).isConvertibleFrom(other, isResolveTypeArguments)
+    }
+
+    override fun isAssignableFrom(other: DataType): Boolean {
+        if (other is NothingType && (isNullable || upperBound.isNullable)) return true
+        if (other is RepeatedType) {
+            return other.realTypeDescriptiveName == "$name${if (isNullable) "?" else ""}"
+        }
+        return other is TypeParameterType &&
+                other.name == name &&
+                (isNullable || !other.isNullable) &&
+                other.upperBound == upperBound
+    }
+}
+
+data class FunctionType(val arguments: List<DataType>, val returnType: DataType, override val isNullable: Boolean, val receiverType: DataType? = null) : DataType {
+    override val name: String = "Function"
+
+    override val nameWithNullable: String
+        get() = "Function<${(arguments + returnType).joinToString(", ") { it.descriptiveName }}>".let {
+            if (isNullable) "($it)?" else it
+        }
+
+    override fun copyOf(isNullable: Boolean) = if (this.isNullable == isNullable) this else copy(isNullable = isNullable)
+
+    override fun isAssignableFrom(other: DataType): Boolean {
+        if (this === other) return true
+        if (other is NothingType && isNullable) return true
+        if (!super.isAssignableFrom(other) || other !is FunctionType) return false
+
+        if (returnType is UnresolvedType || other.returnType is UnresolvedType) return true
+
+        if ((receiverType == null) != (other.receiverType == null)) return false
+        if (receiverType != null && receiverType !is UnresolvedType && other.receiverType !is UnresolvedType) {
+            if (!other.receiverType!!.isAssignableFrom(receiverType)) return false
+        }
+
+        // val f: (Int) -> Any = (g as (Int) -> Int) (covariant return)
+        if (!returnType.isAssignableFrom(other.returnType)) return false
+        if (arguments.size != other.arguments.size) return false
+        arguments.forEachIndexed { i, _ ->
+            if (arguments[i] is UnresolvedType || other.arguments[i] is UnresolvedType) return@forEachIndexed
+            // Contravariant parameters: `(Int) -> R` accepts `(Any) -> R`, NOT vice versa!
+            if (!other.arguments[i].isAssignableFrom(arguments[i])) {
+                return false
+            }
+        }
+        return true
+    }
+
+    override fun isConvertibleFrom(other: DataType, isResolveTypeArguments: Boolean): Boolean {
+        if (this === other) return true
+        if (other is NothingType && isNullable) return true
+        if (other !is FunctionType) return false
+        if (other.isNullable && !isNullable) return false
+
+        if (returnType is UnresolvedType || other.returnType is UnresolvedType) return true
+
+        if ((receiverType == null) != (other.receiverType == null)) return false
+        if (receiverType != null && receiverType !is UnresolvedType && other.receiverType !is UnresolvedType) {
+            val recvOk = if (receiverType is TypeParameterType || receiverType is RepeatedType) {
+                receiverType.isConvertibleFrom(other.receiverType!!, isResolveTypeArguments)
+            } else {
+                other.receiverType!!.isConvertibleFrom(receiverType, isResolveTypeArguments)
+            }
+            if (!recvOk) return false
+        }
+
+        if (!returnType.isConvertibleFrom(other.returnType, isResolveTypeArguments)) return false
+        if (arguments.size != other.arguments.size) return false
+        arguments.forEachIndexed { i, _ ->
+            val expectedParam = arguments[i]
+            val actualParam = other.arguments[i]
+            if (expectedParam is UnresolvedType || actualParam is UnresolvedType) return@forEachIndexed
+            val paramOk = if (expectedParam is TypeParameterType || expectedParam is RepeatedType) {
+                expectedParam.isConvertibleFrom(actualParam, isResolveTypeArguments)
+            } else {
+                actualParam.isConvertibleFrom(expectedParam, isResolveTypeArguments)
+            }
+            if (!paramOk) {
+                return false
+            }
+        }
+
+        return true
+    }
+
+    override fun toTypeNode(isResolveTypeArguments: Boolean): TypeNode {
+        return FunctionTypeNode(
+            position = SourcePosition.NONE,
+            receiverType = receiverType?.toTypeNode(isResolveTypeArguments),
+            parameterTypes = arguments.map {
+                if (isResolveTypeArguments) {
+                    it.toTypeNode()
+                } else if (it is RepeatedType) {
+                    TypeNode.createRepeatedTypeNode(it.realTypeDescriptiveName)
+                } else {
+                    TypeNode.createRepeatedTypeNode(it.nameWithNullable)
+                }
+            }, // parameterTypes should be non-null, as type inference does not take place here
+            returnType = returnType.toTypeNode(),
+            isNullable = isNullable,
+        )
+    }
+}
+
+fun TypeNode.toPrimitiveDataType(symbolTable: SymbolTable) = when(this.name) {
+    "Int" -> if (isNullable) symbolTable.NullableIntType else symbolTable.IntType
+    "Long" -> if (isNullable) symbolTable.NullableLongType else symbolTable.LongType
+    "Double" -> if (isNullable) symbolTable.NullableDoubleType else symbolTable.DoubleType
+    "Boolean" -> if (isNullable) symbolTable.NullableBooleanType else symbolTable.BooleanType
+    "String" -> if (isNullable) symbolTable.NullableStringType else symbolTable.StringType
+    "Char" -> if (isNullable) symbolTable.NullableCharType else symbolTable.CharType
+    "Byte" -> if (isNullable) symbolTable.NullableByteType else symbolTable.ByteType
+    "Short" -> if (isNullable) symbolTable.NullableShortType else symbolTable.ShortType
+    "Float" -> if (isNullable) symbolTable.NullableFloatType else symbolTable.FloatType
+    "UByte" -> if (isNullable) symbolTable.NullableUByteType else symbolTable.UByteType
+    "UShort" -> if (isNullable) symbolTable.NullableUShortType else symbolTable.UShortType
+    "UInt" -> if (isNullable) symbolTable.NullableUIntType else symbolTable.UIntType
+    "ULong" -> if (isNullable) symbolTable.NullableULongType else symbolTable.ULongType
+    "Unit" -> if (isNullable) NULLABLE_UNIT_TYPE else UNIT_TYPE
+    "Any" -> if (isNullable) NULLABLE_ANY_TYPE else ANY_TYPE
+    "Nothing" -> if (isNullable) NULLABLE_NOTHING_TYPE else NOTHING_TYPE
+    else -> null //ObjectType(clazz = clazz!!, isNullable = isNullable)
+}
+
+fun DataType.isNonNullNumberType() = when ((this as? PrimitiveType)?.typeName) {
+    PrimitiveTypeName.Double, PrimitiveTypeName.Float, PrimitiveTypeName.Int, PrimitiveTypeName.Long, PrimitiveTypeName.Byte, PrimitiveTypeName.Short -> !isNullable
+    else -> false
+}
+
+fun DataType.isNonNullNumberTypeOrByte() = isNonNullNumberType()
+
+fun DataType.isNonNullSignedIntegralType() = when ((this as? PrimitiveType)?.typeName) {
+    PrimitiveTypeName.Byte, PrimitiveTypeName.Short, PrimitiveTypeName.Int, PrimitiveTypeName.Long -> !isNullable
+    else -> false
+}
+
+fun DataType.isNonNullIntegralType() = isNonNullSignedIntegralType()
+
+fun DataType.isNonNullUnsignedType() = when ((this as? PrimitiveType)?.typeName) {
+    PrimitiveTypeName.UByte, PrimitiveTypeName.UShort, PrimitiveTypeName.UInt, PrimitiveTypeName.ULong -> !isNullable
+    else -> false
+}
+
+fun DataType.isNonNullFloatingType() = when ((this as? PrimitiveType)?.typeName) {
+    PrimitiveTypeName.Float, PrimitiveTypeName.Double -> !isNullable
+    else -> false
+}
+
+fun DataType.toTypeNode(): TypeNode = when (this) {
+    is TypeParameterType -> upperBound.toTypeNode()
+    is ObjectType -> TypeNode(
+        SourcePosition.NONE,
+        name,
+        arguments.map { it.toTypeNode() }.emptyToNull(),
+        isNullable
+    )
+    else -> TypeNode(
+        SourcePosition.NONE,
+        name,
+        null,
+        isNullable
+    )
+}
+
+fun TypeNode.isPrimitiveWithValue() = when (name) {
+    "Int", "Double", "Long", "Float", "Short", "Byte", "UByte", "UShort", "UInt", "ULong", "Boolean", "String", "Char" -> true
+    else -> false
+}
+
+fun TypeNode.isPrimitive() = when (name) {
+    "Int", "Double", "Long", "Float", "Short", "Byte", "UByte", "UShort", "UInt", "ULong", "Boolean", "String", "Char", "Unit", "Nothing", "Any" -> true
+    else -> false
+}

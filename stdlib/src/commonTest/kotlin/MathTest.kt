@@ -1,7 +1,7 @@
-import com.sunnychung.lib.multiplatform.kotlite.model.DoubleValue
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.MathLibModule
+import com.isycat.kotl.model.DoubleValue
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.model.IntValue
+import com.isycat.kotl.stdlib.MathLibModule
 import kotlin.math.exp
 import kotlin.math.log10
 import kotlin.math.log2

@@ -1,8 +1,8 @@
-import com.sunnychung.lib.multiplatform.kotlite.KotliteInterpreter
-import com.sunnychung.lib.multiplatform.kotlite.error.SemanticException
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.model.StringValue
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.AllStdLibModules
+import com.isycat.kotl.KotlInterpreter
+import com.isycat.kotl.error.SemanticException
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.model.StringValue
+import com.isycat.kotl.stdlib.AllStdLibModules
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -10,7 +10,7 @@ import kotlin.test.assertFailsWith
 /** Sums, reductions, neighbours, comparators and builders, as Kotlin's standard library has them. */
 class CollectionFunctionsTest {
     private fun texts(code: String, vararg names: String): List<String> {
-        val table = KotliteInterpreter(
+        val table = KotlInterpreter(
             filename = "<Test>",
             code = code.trimIndent(),
             executionEnvironment = ExecutionEnvironment().apply { install(AllStdLibModules(outputToConsoleFunction = {})) },

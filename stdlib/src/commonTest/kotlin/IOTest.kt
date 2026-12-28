@@ -1,5 +1,5 @@
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.IOLibModule
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.stdlib.IOLibModule
 import kotlin.test.Test
 import kotlin.test.assertEquals
 

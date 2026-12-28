@@ -1,18 +1,18 @@
-import com.sunnychung.lib.multiplatform.kotlite.KotliteInterpreter
-import com.sunnychung.lib.multiplatform.kotlite.model.BooleanValue
-import com.sunnychung.lib.multiplatform.kotlite.model.DoubleValue
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.model.FloatValue
-import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
-import com.sunnychung.lib.multiplatform.kotlite.model.LongValue
-import com.sunnychung.lib.multiplatform.kotlite.model.SandboxPolicy
-import com.sunnychung.lib.multiplatform.kotlite.model.StringValue
-import com.sunnychung.lib.multiplatform.kotlite.model.UIntValue
-import com.sunnychung.lib.multiplatform.kotlite.model.ULongValue
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.AllStdLibModules
-import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.KotlFrontendV1
-import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.ModuleUnit
-import com.sunnychung.lib.multiplatform.kotlite.tooling.v1.SourceUnit
+import com.isycat.kotl.KotlInterpreter
+import com.isycat.kotl.model.BooleanValue
+import com.isycat.kotl.model.DoubleValue
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.model.FloatValue
+import com.isycat.kotl.model.IntValue
+import com.isycat.kotl.model.LongValue
+import com.isycat.kotl.model.SandboxPolicy
+import com.isycat.kotl.model.StringValue
+import com.isycat.kotl.model.UIntValue
+import com.isycat.kotl.model.ULongValue
+import com.isycat.kotl.stdlib.AllStdLibModules
+import com.isycat.kotl.tooling.v1.KotlFrontendV1
+import com.isycat.kotl.tooling.v1.ModuleUnit
+import com.isycat.kotl.tooling.v1.SourceUnit
 import kotlin.random.Random
 import kotlin.random.nextInt
 import kotlin.random.nextLong
@@ -26,7 +26,7 @@ import kotlin.test.assertTrue
 class RandomTest {
 
     private fun evalScript(code: String, allowAmbient: Boolean = false) =
-        KotliteInterpreter(
+        KotlInterpreter(
             filename = "random-test.kts",
             code = code,
             executionEnvironment = if (allowAmbient) {

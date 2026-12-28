@@ -1,8 +1,8 @@
-import com.sunnychung.lib.multiplatform.kotlite.KotliteInterpreter
-import com.sunnychung.lib.multiplatform.kotlite.error.ParseException
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.AllStdLibModules
+import com.isycat.kotl.KotlInterpreter
+import com.isycat.kotl.error.ParseException
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.model.IntValue
+import com.isycat.kotl.stdlib.AllStdLibModules
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -10,7 +10,7 @@ import kotlin.test.assertFailsWith
 /** `lazy { ... }`, at the top level and in a class, and a class's own delegated properties. */
 class LazyAndMemberDelegationTest {
     private fun ints(code: String, vararg names: String): List<Int> {
-        val table = KotliteInterpreter(
+        val table = KotlInterpreter(
             filename = "<Test>",
             code = code.trimIndent(),
             executionEnvironment = ExecutionEnvironment().apply { install(AllStdLibModules(outputToConsoleFunction = {})) },

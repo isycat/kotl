@@ -1,11 +1,11 @@
-import com.sunnychung.lib.multiplatform.kotlite.KotliteInterpreter
-import com.sunnychung.lib.multiplatform.kotlite.error.EvaluateRuntimeException
-import com.sunnychung.lib.multiplatform.kotlite.error.ParseException
-import com.sunnychung.lib.multiplatform.kotlite.error.SemanticException
-import com.sunnychung.lib.multiplatform.kotlite.error.TypeMismatchException
-import com.sunnychung.lib.multiplatform.kotlite.model.ExecutionEnvironment
-import com.sunnychung.lib.multiplatform.kotlite.model.IntValue
-import com.sunnychung.lib.multiplatform.kotlite.stdlib.AllStdLibModules
+import com.isycat.kotl.KotlInterpreter
+import com.isycat.kotl.error.EvaluateRuntimeException
+import com.isycat.kotl.error.ParseException
+import com.isycat.kotl.error.SemanticException
+import com.isycat.kotl.error.TypeMismatchException
+import com.isycat.kotl.model.ExecutionEnvironment
+import com.isycat.kotl.model.IntValue
+import com.isycat.kotl.stdlib.AllStdLibModules
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -16,7 +16,7 @@ class ErrorMessagesTest {
     private fun environment() = ExecutionEnvironment().apply { install(AllStdLibModules(outputToConsoleFunction = {})) }
 
     private fun failure(code: String): Throwable = try {
-        KotliteInterpreter(filename = "<Test>", code = code, executionEnvironment = environment()).eval()
+        KotlInterpreter(filename = "<Test>", code = code, executionEnvironment = environment()).eval()
         fail("`$code` ran")
     } catch (failure: ParseException) {
         failure
@@ -109,7 +109,7 @@ class ErrorMessagesTest {
         assertEquals("too wide" to "error", told("error(\"too wide\")"))
         assertEquals("`w` has no value yet: give it one before reading it" to "w", told("var w: Int\nval x = w + 1"))
         assertEquals("[", told("val a = listOf(1)[3]").second, "the index is where the list is read")
-        val caught = KotliteInterpreter(
+        val caught = KotlInterpreter(
             filename = "<Test>",
             code = "val r = try { 1 / 0 } catch (e: Throwable) { -1 }",
             executionEnvironment = environment(),
